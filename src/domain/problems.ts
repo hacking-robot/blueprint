@@ -86,6 +86,15 @@ export const problems = {
       issues,
     }),
 
+  /** A document header that the service refuses (FR-H2): one issue per field, each with its place in the file. */
+  headerValidation: (issues: readonly ProblemIssue[]) =>
+    new Problem({
+      status: 422,
+      type: problemTypes.validation,
+      title: 'Header validation failed',
+      issues,
+    }),
+
   notFound: (what: string) =>
     new Problem({
       status: 404,

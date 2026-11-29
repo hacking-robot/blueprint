@@ -1,0 +1,277 @@
+import { describe, expect, test } from 'bun:test'
+import {
+  checkGuidePage,
+  type GuideAnswer,
+  type GuideCommand,
+  type GuideHandlers,
+  type GuideRequest,
+} from '../helpers/guide'
+
+/** A block of a page, as it is written in Markdown. */
+const block = (info: string, code: string): string => `\`\`\`${info}\n${code}\n\`\`\`\n`
+
+const TOKEN = 'abc123'
+const WHOAMI = 'GET /v1/whoami\nAuthorization: Bearer <token>'
+const OK = '200 OK\nContent-Type: application/json\n\n{\n  "name": "ci",\n  "id": "<id>"\n}'
+
+/** What the shell and the service answer in these tests, and what they were asked. */
+function fake(answer: Partial<GuideAnswer> = {}, output = `token: ${TOKEN}\n`, exitCode = 0) {
+  const commands: GuideCommand[] = []
+  const requests: GuideRequest[] = []
+  const handlers: GuideHandlers = {
+    command: async (command) => {
+      commands.push(command)
+      return { output, exitCode }
+    },
+    request: async (request) => {
+      requests.push(request)
+      return {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+        body: '{"name":"ci","id":"0193x"}',
+        ...answer,
+      }
+    },
+  }
+  return { handlers, commands, requests }
+}
+
+const PAGE = [
+  '# A page',
+  '',
+  block('sh', 'bun run make-token'),
+  block('output', 'token: <token>'),
+  block('http', WHOAMI),
+  block('http', OK),
+].join('\n')
+
+describe('the examples of the guide', () => {
+  test('pass when the commands and the service give the answers the page shows', async () => {
+    const { handlers, commands, requests } = fake()
+    const values = new Map<string, string>()
+    expect(await checkGuidePage('docs/guide/page.md', PAGE, handlers, values)).toEqual([])
+    // The request carried the token that the output gave, and the values are remembered.
+    expect(requests).toEqual([
+      { method: 'GET', path: '/v1/whoami', headers: { authorization: `Bearer ${TOKEN}` } },
+    ])
+    expect(commands).toEqual([{ command: 'bun run make-token' }])
+    expect(Object.fromEntries(values)).toEqual({ token: TOKEN, id: '0193x' })
+  })
+
+  test('fail when an answer changed: its status, a header, a value, a missing field or its form', async () => {
+    const faultsOf = (answer: Partial<GuideAnswer>) =>
+      checkGuidePage('docs/guide/page.md', PAGE, fake(answer).handlers)
+    expect(await faultsOf({ status: 401 })).toEqual([
+      expect.stringContaining('the service answers 401, not 200'),
+    ])
+    expect(await faultsOf({ headers: { 'content-type': 'text/plain' } })).toEqual([
+      expect.stringContaining('the content-type header is "text/plain", not "application/json"'),
+    ])
+    expect(await faultsOf({ headers: {} })).toEqual([
+      expect.stringContaining('no content-type header in the answer'),
+    ])
+    expect(await faultsOf({ body: '{"name":"ci2","id":"0193x"}' })).toEqual([
+      expect.stringContaining('the answer differs: $.name: "ci2", not "ci"'),
+    ])
+    expect(await faultsOf({ body: '{"name":"ci"}' })).toEqual([
+      expect.stringContaining('the answer differs: $.id: not in the answer'),
+    ])
+    expect(await faultsOf({ body: 'not json at all' })).toEqual([
+      expect.stringContaining('the answer has another number of lines'),
+    ])
+  })
+
+  test('fail on a list where the page shows a block, and the other way round', async () => {
+    const listed = fake({ body: '{"items":{"a":1}}' })
+    const page = `${block('http', 'GET /v1/things')}${block('http', '200 OK\n\n{ "items": [1] }')}`
+    expect(await checkGuidePage('p.md', page, listed.handlers)).toEqual([
+      expect.stringContaining('the answer differs: $.items: not a list'),
+    ])
+    const blocked = fake({ body: '{"items":[1]}' })
+    const other = `${block('http', 'GET /v1/things')}${block('http', '200 OK\n\n{ "items": {"a": 1} }')}`
+    expect(await checkGuidePage('p.md', other, blocked.handlers)).toEqual([
+      expect.stringContaining('the answer differs: $.items: not a block'),
+    ])
+  })
+
+  test('pass when the answer holds more than the page shows', async () => {
+    const { handlers } = fake({ body: '{"name":"ci","id":"0193x","more":1}' })
+    expect(await checkGuidePage('docs/guide/page.md', PAGE, handlers)).toEqual([])
+  })
+
+  test('fail on an answer with a body where the page shows none', async () => {
+    const page = `${block('http', 'DELETE /v1/clients/<id>')}${block('http', '204 No Content')}`
+    const { handlers } = fake({ status: 204, body: 'left over' })
+    const values = new Map([['id', '0193x']])
+    expect(await checkGuidePage('p.md', page, handlers, values)).toEqual([
+      'p.md:4: the answer has a body: left over',
+    ])
+  })
+
+  test('let a value in angle brackets stand for a number, without remembering it', async () => {
+    const page = [
+      block('http', 'GET /healthz'),
+      block('http', '200 OK\n\n{ "uptime": "<uptime>" }'),
+    ].join('\n')
+    const { handlers } = fake({ body: '{"uptime":941}' })
+    const values = new Map<string, string>()
+    expect(await checkGuidePage('docs/guide/page.md', page, handlers, values)).toEqual([])
+    expect(values.has('uptime')).toBe(false)
+  })
+
+  test('need the same value everywhere a name appears', async () => {
+    const page = [
+      block('http', 'POST /v1/clients'),
+      block('http', '201 Created\nLocation: /v1/clients/<id>\n\n{ "id": "<id>" }'),
+    ].join('\n')
+    const same = fake({
+      status: 201,
+      headers: { location: '/v1/clients/0193x' },
+      body: '{"id":"0193x"}',
+    })
+    expect(await checkGuidePage('docs/guide/page.md', page, same.handlers)).toEqual([])
+    const other = fake({
+      status: 201,
+      headers: { location: '/v1/clients/0193y' },
+      body: '{"id":"0193x"}',
+    })
+    // The header comes first and gives the id its value; the body then disagrees with it.
+    expect(await checkGuidePage('docs/guide/page.md', page, other.handlers)).toEqual([
+      expect.stringContaining('the answer differs: $.id: "0193x", which is not the value of <id>'),
+    ])
+  })
+
+  test('fail on a request without its answer, and on an answer without its request', async () => {
+    const { handlers } = fake()
+    expect(await checkGuidePage('p.md', block('http', WHOAMI), handlers)).toEqual([
+      'p.md:1: a request without its answer after it',
+    ])
+    const proseBetween = `${block('http', WHOAMI)}Text.\n\n\`\`\`json\n{}\n\`\`\`\n`
+    expect(await checkGuidePage('p.md', proseBetween, handlers)).toEqual([
+      'p.md:1: a request without its answer after it',
+    ])
+    expect(await checkGuidePage('p.md', block('http', OK), handlers)).toEqual([
+      'p.md:1: an answer without a request before it',
+    ])
+  })
+
+  test('fail on an output without its command, and on several commands with one output', async () => {
+    const { handlers, commands } = fake()
+    expect(await checkGuidePage('p.md', block('output', 'x'), handlers)).toEqual([
+      'p.md:1: an output without a command before it',
+    ])
+    const several = `${block('sh', 'bun install\nbun run dev')}${block('output', 'x')}`
+    expect(await checkGuidePage('p.md', several, handlers)).toEqual([
+      'p.md:1: several commands with one output',
+    ])
+    expect(commands).toEqual([])
+  })
+
+  test('do not run a command that is shown alone, such as one that does not end', async () => {
+    const { handlers, commands } = fake()
+    const page = `# A page\n\n${block('sh', 'bun install\nbun run dev')}\nIt starts.\n`
+    expect(await checkGuidePage('p.md', page, handlers)).toEqual([])
+    expect(commands).toEqual([])
+  })
+
+  test('fail on a command that ends badly, and on an output that differs', async () => {
+    const failed = fake({}, 'something is wrong', 1)
+    // The request after it asks for the token that the output would have given.
+    expect(await checkGuidePage('p.md', PAGE, failed.handlers)).toEqual([
+      'p.md:3: the command ends with 1: something is wrong',
+      'p.md:11: a value is asked for that no answer gave yet',
+    ])
+    // A value in angle brackets matches anything; it is the rest of the line that has to be the same.
+    // When an output is not matched, its values are not remembered, and the request that needs them fails too.
+    const other = fake({}, 'token is: something else\n')
+    expect(await checkGuidePage('p.md', PAGE, other.handlers)).toEqual([
+      'p.md:7: the output differs on line 1: "token is: something else", not "token: <token>"',
+      'p.md:11: a value is asked for that no answer gave yet',
+    ])
+    const longer = fake({}, `token: ${TOKEN}\nand more\n`)
+    expect(await checkGuidePage('p.md', PAGE, longer.handlers)).toEqual([
+      'p.md:7: the command prints 2 lines, and 1 are shown',
+      'p.md:11: a value is asked for that no answer gave yet',
+    ])
+  })
+
+  test('fail on a request that asks for a value no answer gave', async () => {
+    const { handlers, requests } = fake()
+    const page = `${block('http', WHOAMI)}${block('http', OK)}`
+    expect(await checkGuidePage('p.md', page, handlers)).toEqual([
+      'p.md:1: a value is asked for that no answer gave yet',
+    ])
+    expect(requests).toEqual([])
+  })
+
+  test('type on the standard input of a command what the page says before it', async () => {
+    const { handlers, commands } = fake({}, 'alice:scrypt$65536$8$1$c2FsdA$aGFzaA\n')
+    const page = [
+      '<!-- check: { "stdin": "a password\\n" } -->',
+      '',
+      block('sh', 'bun run hash-password --name alice'),
+      block('output', 'alice:scrypt$65536$8$1$<salt>$<hash>'),
+    ].join('\n')
+    const values = new Map<string, string>()
+    expect(await checkGuidePage('p.md', page, handlers, values)).toEqual([])
+    expect(commands).toEqual([
+      { command: 'bun run hash-password --name alice', stdin: 'a password\n' },
+    ])
+    expect(Object.fromEntries(values)).toEqual({ salt: 'c2FsdA', hash: 'aGFzaA' })
+  })
+
+  test('name the line of the page where an example is', async () => {
+    const { handlers } = fake({ status: 500 })
+    const page = `# A page\n\nText.\n\n${block('http', WHOAMI)}\nText.\n\n${block('http', OK)}`
+    const values = new Map([['token', TOKEN]])
+    expect(await checkGuidePage('p.md', page, handlers, values)).toEqual([
+      'p.md:12: the service answers 500, not 200: {"name":"ci","id":"0193x"}',
+    ])
+  })
+
+  test('compare an answer that is not JSON line by line, with values in angle brackets', async () => {
+    const page = [
+      block('http', 'GET /v1/clients/<id>/content'),
+      block('http', '200 OK\nContent-Type: text/markdown\n\n# A title\n\nWritten on <day>.'),
+    ].join('\n')
+    const same = fake({
+      headers: { 'content-type': 'text/markdown' },
+      body: '# A title\n\nWritten on Monday.',
+    })
+    const values = new Map([['id', '0193x']])
+    expect(await checkGuidePage('p.md', page, same.handlers, values)).toEqual([])
+    // The full stop after the angle brackets is part of the line, not of the value.
+    expect(values.get('day')).toBe('Monday')
+    const other = fake({
+      headers: { 'content-type': 'text/markdown' },
+      body: '# Another title\n\nWritten on Monday.',
+    })
+    expect(await checkGuidePage('p.md', page, other.handlers, new Map([['id', '0193x']]))).toEqual([
+      'p.md:5: the answer differs on line 1: "# Another title", not "# A title"',
+    ])
+  })
+
+  test('fail on a command that asks for a value no output gave', async () => {
+    const { handlers, commands } = fake()
+    const page = `${block('sh', 'bun run show-client --id <id>')}${block('output', 'my-pipeline')}`
+    expect(await checkGuidePage('p.md', page, handlers)).toEqual([
+      'p.md:1: a value is asked for that no output gave yet',
+    ])
+    expect(commands).toEqual([])
+  })
+
+  test('fail on a list of another length, and on a number that differs', async () => {
+    const page = [
+      block('http', 'GET /v1/clients'),
+      block('http', '200 OK\n\n{ "clients": [1, 2], "status": 200 }'),
+    ].join('\n')
+    const shorter = fake({ body: '{"clients":[1],"status":200}' })
+    expect(await checkGuidePage('p.md', page, shorter.handlers)).toEqual([
+      'p.md:5: the answer differs: $.clients: 1 items, not 2',
+    ])
+    const number = fake({ body: '{"clients":[1,2],"status":201}' })
+    expect(await checkGuidePage('p.md', page, number.handlers)).toEqual([
+      'p.md:5: the answer differs: $.status: 201, not 200',
+    ])
+  })
+})

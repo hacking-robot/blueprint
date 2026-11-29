@@ -10,9 +10,11 @@ import {
   anyCredentials,
   authenticationProblems,
   bodyProblems,
+  EXAMPLES,
   internalProblem,
   jsonContent,
   problemResponseDocument,
+  requestExample,
 } from './openapi'
 import { jsonOnly, onInvalid } from './validation'
 
@@ -32,14 +34,17 @@ export const clientSchema = z
 
 const clientListSchema = z.object({ clients: z.array(clientSchema) }).meta({ ref: 'ClientList' })
 
-const createClientRequest = z
-  .object({
-    name: z
-      .string()
-      .regex(CLIENT_NAME, 'must be lowercase letters, digits and hyphens, at most 63 characters'),
-    scopes: z.array(z.enum(scopes)).min(1, 'at least one scope is needed'),
-  })
-  .meta({ ref: 'CreateClientRequest' })
+const createClientRequest = requestExample(
+  z
+    .object({
+      name: z
+        .string()
+        .regex(CLIENT_NAME, 'must be lowercase letters, digits and hyphens, at most 63 characters'),
+      scopes: z.array(z.enum(scopes)).min(1, 'at least one scope is needed'),
+    })
+    .meta({ ref: 'CreateClientRequest' }),
+  EXAMPLES.request,
+)
 
 const createdClientSchema = z
   .object({
@@ -70,7 +75,10 @@ export function clientRoutes(deps: { auth: AuthService }): Hono<AppEnv> {
       tags: ['Clients'],
       security: anyCredentials,
       responses: {
-        200: { description: 'The clients.', content: jsonContent(clientListSchema) },
+        200: {
+          description: 'The clients.',
+          content: jsonContent(clientListSchema, { clients: [EXAMPLES.client] }),
+        },
         ...authenticationProblems,
         500: internalProblem,
       },
@@ -95,7 +103,10 @@ export function clientRoutes(deps: { auth: AuthService }): Hono<AppEnv> {
       responses: {
         201: {
           description: 'The client, and its token in this answer only.',
-          content: jsonContent(createdClientSchema),
+          content: jsonContent(createdClientSchema, {
+            client: EXAMPLES.client,
+            token: EXAMPLES.token,
+          }),
         },
         ...bodyProblems,
         ...authenticationProblems,

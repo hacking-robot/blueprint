@@ -8,7 +8,7 @@ owners: [blueprint]
 authors: [david]
 created: 2026-11-29
 updated: 2026-11-29
-revision: 7
+revision: 8
 tags: [plan, releases, roadmap, blueprint]
 classification: internal
 summary: >-
@@ -17,6 +17,8 @@ summary: >-
   API and the portal, the documentation that ships with them, the work the
   releases do not schedule, and the decisions still open. The task list with
   its status is in tasks.md.
+guide:
+  applies_to: [applications/blueprint]
 ---
 
 # Blueprint — Implementation plan
@@ -30,7 +32,7 @@ Requirements are in [prd.md](prd.md), the design in [architecture.md](architectu
 | Release | State on 2026-11-29 |
 |---|---|
 | R0, the skeleton | Built, committed and pushed on 2026-11-29 (`77c8abd`). The CI workflow was green on its first run on GitHub |
-| R1, Store | Started on 2026-11-29. R1.1, principals, is built and pushed (`a09fad9`), and the CI workflow was green on it; the other slices are open |
+| R1, Store | Started on 2026-11-29. R1.1, principals, is built and pushed (`a09fad9`), and the CI workflow was green on it. R1.2, the header module, and R1.D1, the home of the documentation, are built on 2026-11-29 and not committed yet. The other slices are open |
 | R2, Retrieve | Not started |
 | R3, Connect | Not started |
 
@@ -110,13 +112,15 @@ The order has four reasons. Principals come first because every write must recor
 
 Three documents, one for each kind of user (prd.md, section 8.15). The **API reference** is generated from the code and shown at `/docs`. The **developer guide** and the **user manual** are written by hand.
 
-The reference has been served since R0.5, with a snapshot test. It describes seven operations today, each without an example, and its introduction is one sentence. It is a scaffold, not yet a document to integrate from.
+The reference has been served since R0.5, with a snapshot test. Since R1.D1 (2026-11-29) each of its seven operations has a summary, a description and an example, a test refuses an operation without them, and another sends each example to the service and checks that the answer has its shape. Its introduction is still one sentence, which R1.D2 writes.
+
+The **developer guide** lives in `docs/guide/` and the **user manual** in `docs/manual/`, as Markdown in this repository, read on GitHub (decision 11, built on its proposal). The README links to the three documents. Three checks run with the code, as `bun test`: every link of the README and of `docs/` resolves, to a file and to a heading; every example of the guide gets the answer it shows; and the reference is complete as above. The conventions of an example are in the guide's index page.
 
 R1.D1 comes before R1.3, the first slice that adds routes. From there on every route and every screen is documented in the slice that adds it, and the checks refuse one that is not. The other three close each document for R1, once what it describes exists.
 
 | # | Slice | Requirements | Depends on | It proves |
 |---|---|---|---|---|
-| R1.D1 | The home of the documentation: where the manual and the guide live, how they are read, and the checks that run on them in CI. Every link resolves, every example of the guide gets the answer it shows, and every operation of the reference has a summary, a description and an example. The README links to the three documents | FR-G1, G5 | A decision of section 10 | A change to a page is checked like a change to the code |
+| R1.D1 | The home of the documentation: where the manual and the guide live, how they are read, and the checks that run on them in CI. Every link resolves, every example of the guide gets the answer it shows, and every operation of the reference has a summary, a description and an example. The README links to the three documents. Built on 2026-11-29 | FR-G1, G5 | Decision 11, for where the manual is read; built on its proposal | A change to a page is checked like a change to the code |
 | R1.D2 | The API reference of R1: the errors each operation can give, the operations grouped as the areas of prd.md section 9, and an introduction: credentials, scopes, errors, concurrency and pagination | FR-G3 | R1.1 to R1.13, R1.D1 | A developer finds every route of R1 on the page, and understands each without reading the source |
 | R1.D3 | The developer guide of R1: quick start, credentials and scopes, the header, documents, versions and concurrency, listing and search, assets, errors, and how to generate a typed client from the OpenAPI document | FR-G2 | R1.D2 | Every request in the guide is sent by a test and gets the answer the guide shows. A coding agent that has not seen the code integrates a sample application from the guide alone |
 | R1.D4 | The user manual of R1: signing in, finding and reading, writing a document and filling its header, versions, assets, approving, collections, clients and deleted documents | FR-G4 | P3 to P6, R1.D1 | A person who did not build the portal completes each flow of P7 with the manual alone |
@@ -179,7 +183,7 @@ Also in R2, outside the slices: the golden query set is collected during the pil
 - A call to the real Bedrock service. First task of R2.
 - Everything of the portal. Nothing is built. The sign-in page and the CloudFront settings of ui.md are a design.
 - The portal's proposed libraries (ui.md, section 13.2). No alternative was weighed, and none has been tried under Bun. The bundler, the router and the API client are first tried in P3; the editor, the renderer, the code highlighter, the diagrams and the difference view before P5.
-- The documentation. `/docs` is served and its document is snapshotted, but it has seven operations, no example and an introduction of one sentence, and nobody has tried to integrate from it. Its page loads Scalar from jsDelivr (architecture.md, D-02), so it has not been seen on a network that cannot reach the CDN. The user manual and the developer guide do not exist.
+- The documentation. Nobody has tried to integrate from the guide alone, which is what the pilot examines (section 8). The guide has one page, the quick start, and the manual a first page that says what is to come. The reference page loads Scalar from jsDelivr (architecture.md, D-02), so it has not been seen on a network that cannot reach the CDN.
 - The index of the folder listing. A prefix match on `path` is an index scan only under collation `C`, or with the `text_pattern_ops` operator class (architecture.md, section 9). Read in the documentation of PostgreSQL, not run. R1.7 builds it with a check on the plan of the query, and R1.14 measures it.
 - The managed database: which PostgreSQL version with which pgvector version it offers. NFR-8 sets the floor at PostgreSQL 17 with pgvector 0.7.
 

@@ -335,6 +335,15 @@
         "required": [
           "name",
           "scopes"
+        ],
+        "examples": [
+          {
+            "name": "my-pipeline",
+            "scopes": [
+              "docs:read",
+              "docs:write"
+            ]
+          }
         ]
       }
     }
@@ -355,6 +364,13 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Health"
+                },
+                "example": {
+                  "status": "ok",
+                  "service": "blueprint",
+                  "version": "0.0.0",
+                  "role": "api",
+                  "uptime_seconds": 941
                 }
               }
             }
@@ -387,6 +403,22 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Readiness"
+                },
+                "example": {
+                  "status": "ok",
+                  "checks": [
+                    {
+                      "name": "database",
+                      "ok": true,
+                      "duration_ms": 2
+                    },
+                    {
+                      "name": "object store",
+                      "ok": true,
+                      "duration_ms": 41,
+                      "versioning": "Enabled"
+                    }
+                  ]
                 }
               }
             }
@@ -407,6 +439,22 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Readiness"
+                },
+                "example": {
+                  "status": "unavailable",
+                  "checks": [
+                    {
+                      "name": "database",
+                      "ok": true,
+                      "duration_ms": 2
+                    },
+                    {
+                      "name": "object store",
+                      "ok": false,
+                      "duration_ms": 12,
+                      "detail": "Bucket versioning is required by configuration, but the bucket reports \"none\"."
+                    }
+                  ]
                 }
               }
             }
@@ -424,7 +472,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The OpenAPI document.",
+            "description": "The OpenAPI document. The example shows how it starts, not all of it.",
             "content": {
               "application/json": {
                 "schema": {
@@ -433,6 +481,21 @@
                     "type": "string"
                   },
                   "additionalProperties": {}
+                },
+                "example": {
+                  "openapi": "3.1.0",
+                  "info": {
+                    "title": "Blueprint API",
+                    "version": "0.0.0"
+                  },
+                  "paths": {
+                    "/healthz": {
+                      "get": {
+                        "summary": "Liveness",
+                        "responses": {}
+                      }
+                    }
+                  }
                 }
               }
             }
@@ -473,6 +536,14 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Principal"
+                },
+                "example": {
+                  "kind": "service",
+                  "name": "my-pipeline",
+                  "scopes": [
+                    "docs:read",
+                    "docs:write"
+                  ]
                 }
               }
             }
@@ -533,6 +604,21 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ClientList"
+                },
+                "example": {
+                  "clients": [
+                    {
+                      "id": "0193f3a0-6c1e-7c52-9b2e-3f6a9d0b1111",
+                      "name": "my-pipeline",
+                      "scopes": [
+                        "docs:read",
+                        "docs:write"
+                      ],
+                      "created_at": "2026-11-29T19:04:05.000Z",
+                      "revoked_at": null,
+                      "last_used_at": "2026-11-29T19:10:02.000Z"
+                    }
+                  ]
                 }
               }
             }
@@ -602,6 +688,20 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/CreatedClient"
+                },
+                "example": {
+                  "client": {
+                    "id": "0193f3a0-6c1e-7c52-9b2e-3f6a9d0b1111",
+                    "name": "my-pipeline",
+                    "scopes": [
+                      "docs:read",
+                      "docs:write"
+                    ],
+                    "created_at": "2026-11-29T19:04:05.000Z",
+                    "revoked_at": null,
+                    "last_used_at": "2026-11-29T19:10:02.000Z"
+                  },
+                  "token": "bp_YW4gZXhhbXBsZSBvZiBhIHRva2VuLCBub3QgYSByZWF"
                 }
               }
             }

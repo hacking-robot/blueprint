@@ -1,0 +1,797 @@
+import { describe, expect, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
+import {
+  type HeaderContext,
+  type HeaderIssue,
+  processMarkdownHeader,
+  type StoredHeader,
+} from '../../src/markdown/header'
+import { PARAGRAPH_WINDOW_BYTES } from '../../src/markdown/parse'
+import {
+  afterHeader,
+  decode,
+  encode,
+  fakeHeaderContext,
+  MINIMAL_DOCUMENT,
+  NEW_ID,
+  NOW_STAMPED,
+  type PrdExample,
+  prdExamples,
+  writtenHeaderOf,
+} from '../helpers/header'
+
+const BOM = '\uFEFF'
+const SERVICE_LINE = /^(id|created|updated|revision|approved_by|approved_at):.*\n/gm
+const STORED: StoredHeader = {
+  id: NEW_ID,
+  created: '2026-11-29',
+  updated: '2026-11-29T10:15:30Z',
+  revision: 1,
+  aliases: [],
+}
+const APPROVAL = { by: 'alice', at: new Date('2026-11-20T09:12:00Z') }
+
+/** A text with CRLF line endings. */
+const crlf = (text: string): string => text.replace(/\n/g, '\r\n')
+
+/** The bytes after the header of a file: from the end of the last line of the header's text. */
+function afterHeaderBytes(bytes: Uint8Array, text: string): Uint8Array {
+  return bytes.subarray(encode(text.slice(0, text.length - afterHeader(text).length)).length)
+}
+
+/** Where a piece of text stands in a file: its line and its first column, both counted from 1. */
+function place(text: string, needle: string): { line: number; column: number } {
+  const offset = text.indexOf(needle)
+  if (offset === -1) throw new Error(`"${needle}" is not in the text`)
+  const before = text.slice(0, offset)
+  return { line: before.split('\n').length, column: offset - before.lastIndexOf('\n') }
+}
+
+/** The line and the column of a piece of text, as an issue names them. */
+function points(text: string, needle: string): [number, number] {
+  const where = place(text, needle)
+  return [where.line, where.column]
+}
+
+/** What the service holds about the document a file describes, read from the service fields the file shows. */
+function storedOf(text: string): StoredHeader {
+  const field = (key: string): string | undefined =>
+    new RegExp(`^${key}: (\\S+)`, 'm').exec(text)?.[1]
+  const approved = text.includes('status: approved')
+  return {
+    id: field('id') ?? NEW_ID,
+    created: field('created') ?? '2026-11-29',
+    updated: field('updated') ?? NOW_STAMPED,
+    revision: Number(field('revision') ?? 1),
+    // An example that says the document is approved describes a document a person approved.
+    approvedBy: field('approved_by') ?? (approved ? 'alice' : undefined),
+    approvedAt: field('approved_at') ?? (approved ? '2026-11-20T09:12:00Z' : undefined),
+    aliases: [],
+  }
+}
+
+/** The issues of a file that is refused. Fails when it is accepted. */
+async function refusals(
+  text: string,
+  extra: Partial<HeaderContext> = {},
+  missing: { collections?: string[]; documents?: string[] } = {},
+): Promise<HeaderIssue[]> {
+  const fake = fakeHeaderContext(extra)
+  for (const address of missing.collections ?? []) fake.missing.collections.add(address)
+  for (const reference of missing.documents ?? []) fake.missing.documents.add(reference)
+  const result = await processMarkdownHeader(encode(text), fake.context)
+  if (result.ok) throw new Error(`accepted: ${JSON.stringify(result.header)}`)
+  return result.issues
+}
+
+/** A file that passes. Fails when it is refused. */
+async function accepted(text: string, extra: Partial<HeaderContext> = {}) {
+  const fake = fakeHeaderContext(extra)
+  const result = await processMarkdownHeader(encode(text), fake.context)
+  if (!result.ok) throw new Error(`refused: ${JSON.stringify(result.issues)}`)
+  return {
+    header: result.header,
+    warnings: result.warnings,
+    bytes: result.content,
+    content: decode(result.content),
+  }
+}
+
+/** Where each issue is, as `[line, column]`. */
+const at = (issues: readonly HeaderIssue[]): (number | undefined)[][] =>
+  issues.map(({ line, column }) => [line, column])
+
+/** Each issue as `[path, line, column]`. */
+const fields = (issues: readonly HeaderIssue[]): (string | number | undefined)[][] =>
+  issues.map(({ path, line, column }) => [path, line, column])
+
+describe('the three examples of prd.md, section 7.7', () => {
+  const examples = prdExamples()
+
+  test('are three, read from the document', () => {
+    expect(examples.map((example) => example.name)).toEqual([
+      'PRD',
+      'Architecture document',
+      'ADR (body follows MADR)',
+    ])
+  })
+
+  /** The example as a document is created from it: the service fields are left to the service, and an approval it records is made by the person who creates it. */
+  function asNew(example: PrdExample): { text: string; extra: Partial<HeaderContext> } {
+    return {
+      text: example.text.replace(SERVICE_LINE, ''),
+      extra: { approval: example.text.includes('status: approved') ? APPROVAL : undefined },
+    }
+  }
+
+  for (const example of examples) {
+    describe(example.name, () => {
+      test('is accepted when a document is created from it, and its body comes back as it came', async () => {
+        const { text, extra } = asNew(example)
+        const result = await accepted(text, extra)
+        expect(afterHeader(result.content)).toBe(afterHeader(text))
+        expect(result.header.revision).toBe(1)
+      })
+
+      test('is accepted as the file of the document it describes, and its body comes back as it came', async () => {
+        const result = await accepted(example.text, { stored: storedOf(example.text) })
+        expect(afterHeader(result.content)).toBe(afterHeader(example.text))
+        expect(result.header.revision).toBe(storedOf(example.text).revision + 1)
+      })
+
+      test('is accepted with CRLF line endings and a byte order mark, and everything after the text of the header is the same bytes', async () => {
+        const text = `${BOM}${crlf(example.text)}`
+        const result = await accepted(text, { stored: storedOf(example.text) })
+        expect(result.bytes.subarray(0, 3)).toEqual(Uint8Array.from([0xef, 0xbb, 0xbf]))
+        expect(afterHeaderBytes(result.bytes, result.content)).toEqual(
+          afterHeaderBytes(encode(text), text),
+        )
+      })
+    })
+  }
+
+  // Each change turns one field of an example into an invalid one: what is said of it, what is replaced, by what, the text at which the issue points, and what does not exist.
+  type Change = [string, string, string, string, { collections?: string[] }?]
+  const changes: Record<string, Change[]> = {
+    PRD: [
+      ['the status is misspelt', 'status: in-review', 'status: appproved', 'status: appproved'],
+      ['the type is unknown', 'type: prd', 'type: pdr', 'type: pdr'],
+      [
+        'the title is a number',
+        'title: "Checkout v2: asynchronous payment reconciliation"',
+        'title: 2026',
+        'title: 2026',
+      ],
+      [
+        'the collection is not an address',
+        'collection: applications/checkout',
+        'collection: checkout',
+        'collection: checkout',
+      ],
+      ['there is no owner', 'owners: [payments-platform]', 'owners: []', 'owners: []'],
+      ['the milestone is a number', 'milestone: "2027-Q1"', 'milestone: 1.10', 'milestone: 1.10'],
+      [
+        'a link has a type that is not one of the six',
+        'type: repo }',
+        'type: repository }',
+        'type: repository',
+      ],
+      ['the priority is lowercase', 'priority: P1', 'priority: p1', 'priority: p1'],
+      [
+        'the initiative is an application',
+        'initiative: initiatives/psd2',
+        'initiative: applications/checkout',
+        'initiative: applications/checkout',
+      ],
+      [
+        'a field of the block is unknown',
+        '  priority: P1\n',
+        '  priority: P1\n  priorities: [P1]\n',
+        'priorities:',
+      ],
+      [
+        "another type's block is present",
+        'related:\n',
+        'adr:\n  date: 2026-11-12\nrelated:\n',
+        'adr:',
+      ],
+      [
+        'a reviewer is repeated',
+        'reviewers: [alice, bob]',
+        'reviewers: [alice, bob, "alice"]',
+        '"alice"]',
+      ],
+      [
+        'the block of the type is missing',
+        'prd:\n  priority: P1\n  initiative: initiatives/psd2\n  applications: [applications/checkout, applications/ledger]\n  infrastructure: [infrastructure/kafka]\n  stakeholders: [finance, risk]\n',
+        '',
+        '',
+      ],
+      [
+        'the summary is too long',
+        '  flow so that checkout no longer blocks on gateway latency.',
+        `  ${'a'.repeat(501)}.`,
+        'summary: >-',
+      ],
+      [
+        'the status is superseded and nothing replaces it',
+        'status: in-review',
+        'status: superseded',
+        'status: superseded',
+      ],
+    ],
+    'Architecture document': [
+      ['the level is not one of the three', 'level: container', 'level: code', 'level: code'],
+      [
+        'a view is in capitals',
+        'views: [container, runtime',
+        'views: [Container, runtime',
+        'Container, runtime',
+      ],
+      [
+        'an infrastructure is an application',
+        'infrastructure: [infrastructure/kafka, infrastructure/aws-eu-west-1]',
+        'infrastructure: [infrastructure/kafka, applications/checkout]',
+        'applications/checkout]',
+      ],
+      [
+        'a decision is a number',
+        '- applications/checkout/adr/2026-11-12-use-outbox-for-events.md',
+        '- 5 # the decision',
+        '5 # the decision',
+      ],
+      [
+        'a collection it names does not exist',
+        'applications: [applications/checkout, applications/ledger]',
+        'applications: [applications/checkout, applications/ghost]',
+        'applications/ghost',
+        { collections: ['applications/ghost'] },
+      ],
+      [
+        'a field of the header is unknown',
+        'classification: confidential\n',
+        'classification: confidential\nstatu: approved\n',
+        'statu:',
+      ],
+    ],
+    'ADR (body follows MADR)': [
+      [
+        'the date has a time',
+        'date: 2026-11-12',
+        'date: 2026-11-12T10:00:00Z',
+        'date: 2026-11-12T10',
+      ],
+      [
+        'there is no decision maker',
+        'decision_makers: [david, alice]',
+        'decision_makers: []',
+        'decision_makers: []',
+      ],
+      ['a consulted party has capitals', 'consulted: [bob]', 'consulted: [Bob]', 'Bob]'],
+      ['the type is a runbook and the block an adr', 'type: adr', 'type: runbook', 'adr:'],
+    ],
+  }
+
+  for (const example of examples) {
+    for (const [name, from, to, pointsAt, missing] of changes[example.name] ?? []) {
+      test(`${example.name}: is refused when ${name}`, async () => {
+        const { text, extra } = asNew(example)
+        if (!text.includes(from)) throw new Error(`"${from}" is not in the example`)
+        const changed = text.replace(from, to)
+        const issues = await refusals(changed, extra, missing)
+        expect(issues.length).toBeGreaterThan(0)
+        if (pointsAt !== '') expect(at(issues)).toContainEqual(points(changed, pointsAt))
+      })
+    }
+  }
+
+  test('names the field it refuses, as the example of architecture.md, section 9 shows', async () => {
+    const { text } = asNew(examples[0] as PrdExample)
+    const misspelt = text.replace('status: in-review', 'status: appproved')
+    expect(await refusals(misspelt)).toEqual([
+      {
+        path: 'status',
+        message:
+          'must be one of: draft, in-review, approved, rejected, withdrawn, superseded, deprecated',
+        line: place(misspelt, 'status: appproved').line,
+        column: place(misspelt, 'status: appproved').column,
+      },
+    ])
+    const nested = text.replace('priority: P1', 'priority: p1')
+    expect(await refusals(nested)).toEqual([
+      {
+        path: 'prd.priority',
+        message: 'must be one of: P0, P1, P2, P3',
+        line: place(nested, 'priority: p1').line,
+        column: place(nested, 'priority: p1').column,
+      },
+    ])
+  })
+})
+
+describe('stamping the service fields into a file', () => {
+  const stamped = [
+    `id: ${NEW_ID}`,
+    'created: 2026-11-29',
+    `updated: ${NOW_STAMPED}`,
+    'revision: 1',
+    '',
+  ]
+
+  test('adds a line for each one the file lacks, before the closing fence and in a fixed order', async () => {
+    const result = await accepted(MINIMAL_DOCUMENT)
+    expect(writtenHeaderOf(result.content).split('\n').slice(-5)).toEqual(stamped)
+  })
+
+  test('gives the body back byte for byte', async () => {
+    const result = await accepted(MINIMAL_DOCUMENT)
+    expect(afterHeaderBytes(result.bytes, result.content)).toEqual(
+      afterHeaderBytes(encode(MINIMAL_DOCUMENT), MINIMAL_DOCUMENT),
+    )
+  })
+
+  test('keeps the line endings of the file for the lines it adds, and the rest of the bytes', async () => {
+    const text = crlf(MINIMAL_DOCUMENT)
+    const result = await accepted(text)
+    expect(writtenHeaderOf(result.content).split('\r\n').slice(-5)).toEqual(stamped)
+    expect(afterHeaderBytes(result.bytes, result.content)).toEqual(
+      afterHeaderBytes(encode(text), text),
+    )
+  })
+
+  test('keeps a byte order mark', async () => {
+    const result = await accepted(`${BOM}${MINIMAL_DOCUMENT}`)
+    expect(result.bytes.subarray(0, 3)).toEqual(Uint8Array.from([0xef, 0xbb, 0xbf]))
+  })
+
+  test('replaces a value where it stands, and keeps what else is on its line', async () => {
+    const text = MINIMAL_DOCUMENT.replace(
+      'owners: [payments-platform]\n',
+      `owners: [payments-platform]\nid: ${NEW_ID}   # stamped by the service\ncreated: 2026-11-20   # stamped by the service\nupdated: 2026-11-29T10:15:30Z   # stamped by the service\nrevision: 3   # stamped by the service\n`,
+    )
+    const result = await accepted(text, {
+      stored: { ...STORED, created: '2026-11-20', revision: 3 },
+    })
+    expect(writtenHeaderOf(result.content).split('\n').slice(-5)).toEqual([
+      `id: ${NEW_ID}   # stamped by the service`,
+      'created: 2026-11-20   # stamped by the service',
+      `updated: ${NOW_STAMPED}   # stamped by the service`,
+      'revision: 4   # stamped by the service',
+      '',
+    ])
+  })
+
+  test('writes a quoted value as plain text', async () => {
+    const text = MINIMAL_DOCUMENT.replace(
+      'owners: [payments-platform]\n',
+      `owners: [payments-platform]\nid: "${NEW_ID}"\ncreated: "2026-11-29"\nupdated: "2026-11-29T10:15:30Z"\nrevision: 3\n`,
+    )
+    const result = await accepted(text, { stored: { ...STORED, revision: 3 } })
+    expect(writtenHeaderOf(result.content).split('\n').slice(-5)).toEqual(
+      stamped.map((line) => line.replace('revision: 1', 'revision: 4')),
+    )
+  })
+
+  test('writes the approval when a person approves in this write', async () => {
+    const approved = MINIMAL_DOCUMENT.replace('type: runbook', 'status: approved\ntype: runbook')
+    const result = await accepted(approved, {
+      approval: { by: 'alice', at: new Date('2026-11-29T14:30:00.500Z') },
+    })
+    expect(writtenHeaderOf(result.content)).toContain(
+      `approved_by: alice\napproved_at: ${NOW_STAMPED}\n`,
+    )
+    expect(result.header).toMatchObject({ approved_by: 'alice', approved_at: NOW_STAMPED })
+  })
+
+  test('writes nothing about approval while the document was never approved', async () => {
+    const result = await accepted(MINIMAL_DOCUMENT)
+    expect(writtenHeaderOf(result.content)).not.toContain('approved_')
+    expect(result.header.approved_by).toBeUndefined()
+  })
+
+  test('changes nothing else when the file already holds the service fields', async () => {
+    const first = await accepted(MINIMAL_DOCUMENT)
+    const again = await accepted(first.content, { stored: { ...STORED, updated: NOW_STAMPED } })
+    expect(afterHeader(again.content)).toBe(afterHeader(first.content))
+    expect(writtenHeaderOf(again.content)).toContain('revision: 2')
+    expect(writtenHeaderOf(again.content).replace('revision: 2', 'revision: 1')).toBe(
+      writtenHeaderOf(first.content),
+    )
+  })
+
+  test('accepts spaces after the fences and a file that ends with the closing fence', async () => {
+    const text = MINIMAL_DOCUMENT.replace(/^---\n/, '--- \n').replace(/\n---\n[\s\S]*$/, '\n---  ')
+    const result = await accepted(text)
+    expect(result.content.startsWith('--- \n')).toBe(true)
+    expect(result.content.endsWith('\n---  ')).toBe(true)
+  })
+})
+
+describe('where an issue says it is', () => {
+  const withLine = (line: string): string =>
+    MINIMAL_DOCUMENT.replace(
+      'owners: [payments-platform]\n',
+      `owners: [payments-platform]\n${line}\n`,
+    )
+
+  test('is the line of the field and its first column', async () => {
+    const text = MINIMAL_DOCUMENT.replace('type: runbook', 'type: runbookk')
+    expect(fields(await refusals(text))).toEqual([['type', ...points(text, 'type: runbookk')]])
+  })
+
+  test('is where an item of a list stands', async () => {
+    const text = MINIMAL_DOCUMENT.replace(
+      'owners: [payments-platform]',
+      'owners: [payments-platform, David]',
+    )
+    expect(fields(await refusals(text))).toEqual([['owners.1', ...points(text, 'David')]])
+  })
+
+  test('is where an item of a list in a block stands, indentation included', async () => {
+    const text = MINIMAL_DOCUMENT.replace(
+      'runbook: {}',
+      'runbook:\n  applications: [infrastructure/kafka]',
+    )
+    expect(fields(await refusals(text))).toEqual([
+      ['runbook.applications.0', ...points(text, 'infrastructure/kafka')],
+    ])
+  })
+
+  test('is the line of a label', async () => {
+    const text = withLine('labels: { team: "a b" }')
+    // The issue is at the label itself, not at the line of the field.
+    expect(fields(await refusals(text))).toEqual([['labels.team', ...points(text, 'team:')]])
+  })
+
+  test('is the first line of the file for a field that is missing', async () => {
+    const noOwners = MINIMAL_DOCUMENT.replace('owners: [payments-platform]\n', '')
+    expect(fields(await refusals(noOwners))).toEqual([['owners', 1, 1]])
+    const noBlock = MINIMAL_DOCUMENT.replace('runbook: {}\n', '')
+    expect(fields(await refusals(noBlock))).toEqual([['runbook', 1, 1]])
+  })
+
+  test('is where the YAML reader stopped, in the field it was reading', async () => {
+    const text = withLine('summary: "unterminated')
+    const issues = await refusals(text)
+    // The reader gives up at the end of the header, which is where the closing fence stands.
+    expect(fields(issues)).toEqual([['summary', ...points(text, '---\n\n# Reconcile payments')]])
+    expect(issues[0]?.message).toContain('Missing closing "quote')
+  })
+
+  test('is the line of the second key when a key appears twice', async () => {
+    const text = withLine('status: in-review\nstatus: draft')
+    const issues = await refusals(text)
+    expect(issues.map(({ path, message }) => [path, message])).toEqual([
+      ['status', 'appears more than once. A field may appear once in the header'],
+    ])
+    expect(at(issues)).toEqual([points(text, 'status: draft')])
+  })
+
+  test('lists the issues from the first line of the file to the last', async () => {
+    const text = MINIMAL_DOCUMENT.replace('type: runbook', 'statu: 1\ntype: runbookk').replace(
+      'owners: [payments-platform]',
+      'owners: []',
+    )
+    expect(at(await refusals(text))).toEqual([
+      points(text, 'statu:'),
+      points(text, 'type: runbookk'),
+      points(text, 'owners: []'),
+    ])
+  })
+})
+
+describe('a service field the service could not write into', () => {
+  const forms: [string, string][] = [
+    ['a value over two lines', 'updated: 2026-11-29T10:15:30Z\n  and more'],
+    ['a block scalar', 'updated: |-\n  2026-11-29T10:15:30Z'],
+    ['a list', 'updated: [2026-11-29T10:15:30Z]'],
+    ['a block', 'updated:\n  at: 2026-11-29T10:15:30Z'],
+    ['an anchored value', 'updated: &u 2026-11-29T10:15:30Z'],
+    ['an alias', 'x_a: &u 2026-11-29T10:15:30Z\nupdated: *u'],
+    ['an explicit key', '? updated\n: 2026-11-29T10:15:30Z'],
+  ]
+  for (const [name, form] of forms) {
+    test(`refuses ${name}`, async () => {
+      const text = MINIMAL_DOCUMENT.replace(
+        'owners: [payments-platform]\n',
+        `owners: [payments-platform]\n${form}\n`,
+      )
+      const issues = await refusals(text, { stored: STORED })
+      const issue = issues.find(({ path }) => path === 'updated')
+      expect(issue?.message.startsWith('cannot be written by the service')).toBe(true)
+      expect(issue && [issue.line, issue.column]).toEqual(points(text, 'updated'))
+    })
+  }
+})
+
+describe('the YAML of a header', () => {
+  const body = '\n# Title\n\nText.\n'
+  /** A header text with the lines it needs, followed by whatever the test adds. */
+  const header = (lines: string[]): string =>
+    [
+      '---',
+      'title: "Outbox"',
+      'type: runbook',
+      'runbook: {}',
+      'collection: applications/checkout',
+      'owners: [ops]',
+      ...lines,
+      '---',
+      body,
+    ].join('\n')
+
+  test('reads a header that is empty as one that is missing everything', async () => {
+    expect((await refusals(`---\n---${body}`))[0]).toMatchObject({
+      path: 'header',
+      line: 1,
+      column: 1,
+      message: expect.stringMatching(/^is empty\. A header needs/),
+    })
+  })
+
+  test('refuses a header that is a list or a single value', async () => {
+    expect((await refusals(`---\n- title: a\n---${body}`))[0]?.message).toBe(
+      'is not a block of `key: value` lines',
+    )
+    expect((await refusals(`---\ntitle\n---${body}`))[0]?.message).toBe(
+      'is not a block of `key: value` lines',
+    )
+  })
+
+  test('refuses a tag, which could give a value the service cannot store', async () => {
+    const text = MINIMAL_DOCUMENT.replace('type: runbook', 'type: !!str runbook')
+    const issues = await refusals(text)
+    expect(issues.map(({ path }) => path)).toEqual(['type'])
+    expect(issues[0]?.message).toContain('tags are not supported')
+    expect(at(issues)).toEqual([points(text, 'runbook')])
+  })
+
+  test('refuses an alias whose anchor is never set, where it stands', async () => {
+    const text = MINIMAL_DOCUMENT.replace('owners: [payments-platform]', 'owners: *people')
+    const issues = await refusals(text)
+    expect(issues.map(({ path, message }) => [path, message])).toEqual([
+      ['owners', 'is an alias to "*people", and no anchor of that name is set before it'],
+    ])
+    expect(at(issues)).toEqual([points(text, '*people')])
+  })
+
+  test('refuses aliases that expand too far', async () => {
+    const bomb = ['a: &a [1, 1, 1, 1, 1, 1, 1, 1, 1, 1]']
+    for (const [name, previous] of [
+      ['b', 'a'],
+      ['c', 'b'],
+      ['d', 'c'],
+      ['e', 'd'],
+    ] as const) {
+      bomb.push(
+        `${name}: &${name} [${Array.from({ length: 10 }, () => `*${previous}`).join(', ')}]`,
+      )
+    }
+    bomb.push(`f: [${Array.from({ length: 10 }, () => '*e').join(', ')}]`)
+    const issues = await refusals(header(bomb))
+    expect(issues.map(({ path, message }) => [path, message])).toEqual([
+      [
+        'header',
+        'follows its aliases more than 100 times. Anchors and aliases are allowed, but not to that extent',
+      ],
+    ])
+  })
+
+  test('refuses a key that is a list or a block', async () => {
+    const issues = await refusals(`---\n? [a, b]\n: c\n---${body}`)
+    expect(issues.map(({ message }) => message)).toEqual([
+      'has a key that is not a single value. Each field of the header is one `key: value` line',
+    ])
+  })
+
+  test('refuses a structure nested deeper than 64 levels, under an x_ key', async () => {
+    const issues = await refusals(header([`x_deep: ${'['.repeat(70)}${']'.repeat(70)}`]))
+    expect(issues).toHaveLength(1)
+    expect(issues[0]?.path.split('.')).toHaveLength(65)
+  })
+
+  test('takes anchors and aliases for the other fields', async () => {
+    const text = MINIMAL_DOCUMENT.replace(
+      'owners: [payments-platform]',
+      'owners: &people [payments-platform]\nreviewers: *people',
+    )
+    expect((await accepted(text)).header.reviewers).toEqual(['payments-platform'])
+  })
+
+  test('reads dates, and words like yes and no, as text', async () => {
+    const header_ = (await accepted(header(['milestone: "2027-Q1"', 'labels: { no: "on" }'])))
+      .header
+    expect([header_.milestone, header_.labels]).toEqual(['2027-Q1', { no: 'on' }])
+  })
+
+  test('refuses a value under an x_ key that is not a finite number', async () => {
+    const text = header(['x_score: .inf'])
+    expect(fields(await refusals(text))).toEqual([['x_score', ...points(text, 'x_score:')]])
+  })
+
+  test('refuses bytes that are not UTF-8 in the header, naming the line', async () => {
+    const bytes = new Uint8Array([...encode('---\ntitle: "Caf'), 0xe9, ...encode('"\n---\n')])
+    const result = await processMarkdownHeader(bytes, fakeHeaderContext().context)
+    expect(result.ok ? [] : at(result.issues)).toEqual([[2, 1]])
+  })
+
+  test('passes bytes that are not UTF-8 in the body through', async () => {
+    const garbage = Uint8Array.from([0x00, 0xff, 0xfe, 0x80, 0x0a])
+    const text = MINIMAL_DOCUMENT.replace('\n# Reconcile payments\n', '\n')
+    const result = await processMarkdownHeader(
+      new Uint8Array([...encode(text), ...garbage]),
+      fakeHeaderContext().context,
+    )
+    if (!result.ok) throw new Error(JSON.stringify(result.issues))
+    expect(result.content.subarray(result.content.length - garbage.length)).toEqual(garbage)
+  })
+
+  test('keeps a character outside the Basic Multilingual Plane and finds the fields after it', async () => {
+    const text = MINIMAL_DOCUMENT.replace('"Reconcile payments"', '"Reconcile 😀 payments"')
+    expect((await accepted(text)).header.title).toBe('Reconcile 😀 payments')
+    const wrong = text.replace('[payments-platform]', '[David]')
+    expect(at(await refusals(wrong))).toEqual([points(wrong, 'David')])
+  })
+
+  test('refuses a file that starts a header and never closes it, and one without a header', async () => {
+    expect((await refusals(`---\ntitle: a\n${body}`))[0]).toMatchObject({
+      line: 1,
+      column: 1,
+      message: expect.stringMatching(/^is not closed/),
+    })
+    expect((await refusals(`# Title\n${body}`))[0]).toMatchObject({
+      line: 1,
+      column: 1,
+      message: expect.stringMatching(/^is missing/),
+    })
+  })
+
+  test('refuses a file whose first line ends with a lone carriage return', async () => {
+    expect((await refusals('---\rtitle: a\r---\r\r# Title\r'))[0]).toEqual({
+      path: 'header',
+      message:
+        'starts with a line that ends with a lone carriage return. Line endings must be LF or CRLF',
+      line: 1,
+      column: 1,
+    })
+  })
+
+  test('files an error inside an item of a list under that item', async () => {
+    const issues = await refusals(header(['related:\n  - "unterminated']))
+    expect(issues.map(({ path }) => path)).toEqual(['related.0'])
+    expect(issues[0]?.message).toContain('Missing closing "quote')
+  })
+
+  test('names a tag of another kind as it is written', async () => {
+    const issues = await refusals(header(['x_note: !mytag a note']))
+    expect(issues.map(({ message }) => message)).toEqual([
+      'uses the YAML tag !mytag, and tags are not supported in the header. Write the value as plain YAML',
+    ])
+  })
+
+  test('says plainly that a header nested too deeply cannot be read, in little time', async () => {
+    const started = Date.now()
+    const issues = await refusals(header(['{'.repeat(60_000)]))
+    expect(issues.map(({ path, message }) => [path, message])).toEqual([
+      ['header', 'is nested too deeply to be read'],
+    ])
+    expect(Date.now() - started).toBeLessThan(5_000)
+  })
+
+  test('lists a hundred issues at most, in the order of the file, and says how many are left out', async () => {
+    const keys = Array.from({ length: 150 }, () => 'k000: 1')
+    const issues = await refusals(header(keys))
+    expect(issues).toHaveLength(101)
+    // The first key is repeated 149 times: each of those is an issue, and they come in the order of the lines.
+    expect(issues.slice(0, 100).map(({ path }) => path)).toEqual(
+      Array.from({ length: 100 }, () => 'k000'),
+    )
+    expect(issues[0]?.line).toBe(8)
+    expect(issues[99]?.line).toBe(107)
+    expect(issues[100]).toEqual({
+      path: 'header',
+      message: 'has 49 more issues that are not listed. Correct the ones above and write again',
+    })
+  })
+})
+
+describe('a file with a header larger than 64 KiB', () => {
+  test('is refused before its header is read', async () => {
+    const filler = `labels: { ${Array.from({ length: 700 }, (_, i) => `k${i}: "${'v'.repeat(120)}"`).join(', ')} }`
+    const text = MINIMAL_DOCUMENT.replace(
+      'owners: [payments-platform]',
+      `owners: [payments-platform]\n${filler}`,
+    )
+    expect((await refusals(text))[0]).toMatchObject({
+      path: 'header',
+      line: 1,
+      column: 1,
+      message: 'is larger than the 64 KiB a header may take',
+    })
+  })
+})
+
+describe('the summary of a document whose header has none', () => {
+  test('is the first paragraph of its body, as plain text', async () => {
+    const text = MINIMAL_DOCUMENT.replace(
+      '# Reconcile payments\n\nRun the reconciliation job and read its report.',
+      '# Reconcile payments\n\nRun the **reconciliation** job, [read its report](https://example.org),\nand tell the team.\n\nLater text.',
+    )
+    const result = await accepted(text)
+    expect(result.header.summary).toBe(
+      'Run the reconciliation job, read its report, and tell the team.',
+    )
+    // It is not written into the file.
+    expect(writtenHeaderOf(result.content)).not.toContain('summary')
+  })
+
+  test('stays what the header says', async () => {
+    const text = MINIMAL_DOCUMENT.replace(
+      'owners: [payments-platform]\n',
+      'owners: [payments-platform]\nsummary: Written by hand\n',
+    )
+    expect((await accepted(text)).header.summary).toBe('Written by hand')
+  })
+
+  test('is left out when the body starts with something that is not a paragraph for 8 KiB', async () => {
+    const code = ['```python', ...Array.from({ length: 1700 }, () => 'x = 1'), '```', '', ''].join(
+      '\n',
+    )
+    expect(code.length).toBeGreaterThan(PARAGRAPH_WINDOW_BYTES)
+    const result = await accepted(
+      MINIMAL_DOCUMENT.replace('# Reconcile payments', `${code}# Reconcile payments`),
+    )
+    expect(result.header.summary).toBeUndefined()
+  })
+
+  test('is left out for a body with no paragraph at all', async () => {
+    const result = await accepted(
+      '---\ntitle: "Outbox"\ntype: runbook\nrunbook: {}\ncollection: applications/checkout\nowners: [a]\n---\n# Only a heading\n',
+    )
+    expect(result.header.summary).toBeUndefined()
+  })
+})
+
+describe('a reference in a file', () => {
+  test('that names a document which does not exist is a warning with its place', async () => {
+    const text = MINIMAL_DOCUMENT.replace(
+      'owners: [payments-platform]\n',
+      'owners: [payments-platform]\nrelated:\n  - ../architecture.md\n  - ./deploy.md\n',
+    )
+    const fake = fakeHeaderContext()
+    fake.missing.documents.add('applications/checkout/architecture.md')
+    fake.missing.documents.add('applications/checkout/prd/deploy.md')
+    const result = await processMarkdownHeader(encode(text), fake.context)
+    if (!result.ok) throw new Error(JSON.stringify(result.issues))
+    expect(result.warnings.map(({ path, line, column }) => [path, line, column])).toEqual([
+      ['related.0', ...points(text, '../architecture.md')],
+      ['related.1', ...points(text, './deploy.md')],
+    ])
+  })
+})
+
+const DOCUMENTS: [string, 'prd' | 'architecture' | 'guide'][] = [
+  ['prd.md', 'prd'],
+  ['architecture.md', 'architecture'],
+  ['plan.md', 'guide'],
+  ['tasks.md', 'guide'],
+  ['ui.md', 'architecture'],
+]
+
+describe('the documents of the repository, as an import sends them', () => {
+  for (const [name, type] of DOCUMENTS) {
+    test(`${name} has a header the service takes`, async () => {
+      const text = readFileSync(new URL(`../../docs/${name}`, import.meta.url), 'utf8')
+      // An import creates the documents: the service fields are left to the service, and an approval is recorded as made.
+      const imported = text.replace(SERVICE_LINE, '')
+      const result = await accepted(imported, {
+        path: `applications/blueprint/docs/${name}`,
+        approval: text.includes('status: approved')
+          ? { by: 'david', at: new Date('2026-11-29T12:00:00Z') }
+          : undefined,
+      })
+      expect(result.header.type).toBe(type)
+      expect(afterHeader(result.content)).toBe(afterHeader(imported))
+    })
+  }
+})

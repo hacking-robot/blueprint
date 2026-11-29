@@ -44,7 +44,16 @@ export function metaRoutes(deps: { role: Config['role']; readiness: Readiness })
       description: 'Reports that the process is running. It says nothing about its dependencies.',
       tags: ['Meta'],
       responses: {
-        200: { description: 'The process is running.', content: jsonContent(healthSchema) },
+        200: {
+          description: 'The process is running.',
+          content: jsonContent(healthSchema, {
+            status: 'ok',
+            service: SERVICE_NAME,
+            version: SERVICE_VERSION,
+            role: 'api',
+            uptime_seconds: 941,
+          }),
+        },
         500: internalProblem,
       },
     }),
@@ -70,10 +79,31 @@ export function metaRoutes(deps: { role: Config['role']; readiness: Readiness })
         'Checks the database and the object store, including whether the bucket is versioned when versioning is required.',
       tags: ['Meta'],
       responses: {
-        200: { description: 'Every dependency is ready.', content: jsonContent(readinessSchema) },
+        200: {
+          description: 'Every dependency is ready.',
+          content: jsonContent(readinessSchema, {
+            status: 'ok',
+            checks: [
+              { name: 'database', ok: true, duration_ms: 2 },
+              { name: 'object store', ok: true, duration_ms: 41, versioning: 'Enabled' },
+            ],
+          }),
+        },
         503: {
           description: 'A dependency is not ready. The body says which one and why.',
-          content: jsonContent(readinessSchema),
+          content: jsonContent(readinessSchema, {
+            status: 'unavailable',
+            checks: [
+              { name: 'database', ok: true, duration_ms: 2 },
+              {
+                name: 'object store',
+                ok: false,
+                duration_ms: 12,
+                detail:
+                  'Bucket versioning is required by configuration, but the bucket reports "none".',
+              },
+            ],
+          }),
         },
         500: internalProblem,
       },

@@ -4,7 +4,13 @@ import { z } from 'zod'
 import { describePrincipal } from '../domain/auth/principal'
 import { scopes } from '../domain/auth/scopes'
 import type { AppEnv } from '../domain/http'
-import { anyCredentials, authenticationProblems, internalProblem, jsonContent } from './openapi'
+import {
+  anyCredentials,
+  authenticationProblems,
+  EXAMPLES,
+  internalProblem,
+  jsonContent,
+} from './openapi'
 
 export const whoamiSchema = z
   .object({
@@ -30,7 +36,11 @@ export function whoamiRoute(): Hono<AppEnv> {
       responses: {
         200: {
           description: 'The authenticated principal.',
-          content: jsonContent(whoamiSchema),
+          content: jsonContent(whoamiSchema, {
+            kind: 'service',
+            name: EXAMPLES.client.name,
+            scopes: EXAMPLES.client.scopes,
+          }),
         },
         ...authenticationProblems,
         500: internalProblem,

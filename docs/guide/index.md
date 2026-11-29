@@ -1,0 +1,27 @@
+# Blueprint: the developer guide
+
+This guide is for the people, and for the coding agents working for them, who build on Blueprint: an application, a pipeline, a search consumer or an agent, on the REST API or on the MCP server. It takes you from a token to a working integration.
+
+The pages are written with the code they describe, in the repository, and they change with it. A page appears here with the slice of the plan that adds what it describes.
+
+| Page | What it covers |
+|---|---|
+| [Quick start](quick-start.md) | From an empty checkout to the first calls: the first token, an account for a person, a client made over the API, who you are, and revoking a client |
+
+Still to come in release R1: credentials and scopes in depth; the header of a document; documents, versions and concurrency; listing and search; assets; errors and what to do about them; how to generate a typed client from the OpenAPI document.
+
+The other documents of Blueprint are the [product requirements](../prd.md), the [architecture](../architecture.md), and the [user manual](../manual/index.md) for the people who use the portal.
+
+## The reference of the API
+
+Every operation is described at `/docs` of a running service, with an example of a request and of its answer. It is generated from the code, so it cannot fall behind it, and it needs no credentials. The document it is shown from is kept in the repository as [openapi.json](../../test/contract/snapshots/openapi.json), which is what to read when no service is running.
+
+## How this guide is checked
+
+The tests of the repository run the guide with the code, so an example that stops getting the answer it shows fails the build:
+
+- A request is shown as the message the service receives, in a block marked `http`, and the block after it is the answer. A test sends every request to the real service, with a real database, and compares the status, the headers shown and the body.
+- A command is shown in a block marked `sh`. When a block marked `output` follows it, a test runs the command and compares what it prints. A command shown alone is not run by a test: `bun run dev` does not end.
+- A value in angle brackets, such as `<token>`, changes from one run to the next. It stands for any value in an answer or an output, and for that value in a request.
+
+So when an example and the service disagree, the example is wrong, unless the test is run against a service of another version.

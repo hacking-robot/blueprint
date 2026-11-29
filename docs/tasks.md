@@ -8,12 +8,14 @@ owners: [blueprint]
 authors: [david]
 created: 2026-11-29
 updated: 2026-11-29
-revision: 7
+revision: 8
 tags: [tasks, checklist, blueprint]
 classification: internal
 summary: >-
   Every task of the four releases of Blueprint, with its state and the check
   that ends it. It follows plan.md and is updated as tasks are done.
+guide:
+  applies_to: [applications/blueprint]
 ---
 
 # Blueprint — Task list
@@ -26,7 +28,9 @@ The order, and the reason for it, are in [plan.md](plan.md). A task is done when
 - [x] **The first run of CI.** Green on its first run on 2026-11-29: lint, types and 83 tests in 44 s; the Compose file; the image built, embedding with no network and starting with production settings, in 93 s.
 - [ ] **The decisions of plan.md section 10**, each by the time it starts to block a task. The question of the public repository is settled: it is private.
 - [ ] **The additions of 2026-11-29 that the product owner has not read yet:** the listing of folders (FR-L7, PD-24), the routes for the versions of an asset and for restoring a deleted asset (FR-A4, FR-A5), the upload states of ui.md, and its question Q9. He was told. prd.md and architecture.md stayed `approved`; he can send them back to `in-review` until he has read the changes.
-- [ ] **The documentation the product owner asked for on 2026-11-29**, which he has not read yet: section 8.15 of prd.md (FR-G1 to G5, PD-25), section 5.3 of plan.md, and the decisions on documentation of plan.md section 10. He asked for a user manual and a developer guide, and suggested an API reference. What each holds, and where the first two are read, is a proposal.
+- [ ] **The documentation the product owner asked for on 2026-11-29**, which he has not read yet: section 8.15 of prd.md (FR-G1 to G5, PD-25), section 5.3 of plan.md, and the decisions on documentation of plan.md section 10. He asked for a user manual and a developer guide, and suggested an API reference. What each holds, and where the first two are read, is a proposal. R1.D1 was built on 2026-11-29 on the proposal of decision 11, GitHub for R1: the guide is in `docs/guide/` and the manual in `docs/manual/`. The decision is still his to make or change, and it gives the manual its address, which the portal's link to it needs (P3).
+- [ ] **The rules of the header that the coding session fixed on 2026-11-29 where prd.md is silent**, which the product owner has not read yet. They are in a table in architecture.md, D-05: which fields of a type block are required, the form of a slug, of a label and of a language tag, what a new document may send of the fields the service owns, how `authors` is filled, and others. `plan.md` and `tasks.md` were given the `guide` block that FR-H6 requires of them. The rules can be moved into prd.md, section 7, once he has read them.
+- [ ] **Commit and push R1.2 and R1.D1**, built on 2026-11-29 and not committed: the header module, the home of the documentation and their tests, with the documents. No dependency was added; `bun.lock` is unchanged.
 - [x] **Everything in containers locally.** `bun run dev` starts the stack with the sources mounted, an edit on the host restarts the API, and Ctrl-C stops everything. Verified on 2026-11-29. The frontend joins the command in P2.
 
 ## R0 — the skeleton
@@ -49,8 +53,8 @@ Built on 2026-11-29.
 
 - [x] **R1.1 Principals.** Service tokens, human accounts, scope middleware, audit events, `GET /v1/whoami`, creating and revoking clients.
   Done when a token without a scope gets `403`; a production start refuses a plaintext password; `GET /v1/whoami` returns the kind, the name and the scopes of the caller. Built on 2026-11-29; all three checked, the last ones against a real PostgreSQL and in the running service.
-- [ ] **R1.2 Header module.** Parsing with positions, a schema per type, defaults, line-based stamping.
-  Done when the bytes after the closing `---` are identical before and after a header patch, with CRLF and a BOM included; every error names the field, the line and the column; each example of prd.md section 7.7 is accepted, and refused once one field is made invalid.
+- [x] **R1.2 Header module.** Parsing with positions, a schema per type, defaults, line-based stamping.
+  Done when the bytes after the closing `---` are identical before and after a header patch, with CRLF and a BOM included; every error names the field, the line and the column; each example of prd.md section 7.7 is accepted, and refused once one field is made invalid. Built on 2026-11-29; all three checked by unit tests. The three examples of prd.md, read from the document, are accepted as they stand, and each is refused by changes of one field (15, 6 and 4), every issue at the line and column of its field. The bytes after the text of the header are identical after the service writes into it, with LF, with CRLF and with a byte order mark. 313 tests; lint, types and the 463 tests of the tree pass in a clean copy.
 - [ ] **R1.3 Collections.**
   Done when an archived collection rejects a new document and a header naming an unknown collection is refused.
 - [ ] **R1.4 Documents: create, read, resolve.** The indexing job is committed in the same transaction as the version.
@@ -99,8 +103,8 @@ Built on 2026-11-29.
 
 Each slice that adds a route or a screen writes its page in the same change (plan.md, section 2).
 
-- [ ] **R1.D1 The home of the documentation.** Where the user manual and the developer guide live, how they are read, and their checks in CI. The README links to the three documents.
-  Done when the checks pass on the seven operations of today, each with an example, and fail on a broken link, on an example whose answer changed, and on an operation without a summary, a description or an example.
+- [x] **R1.D1 The home of the documentation.** Where the user manual and the developer guide live, how they are read, and their checks in CI. The README links to the three documents.
+  Done when the checks pass on the seven operations of today, each with an example, and fail on a broken link, on an example whose answer changed, and on an operation without a summary, a description or an example. Built on 2026-11-29 on the proposal of plan.md decision 11: the guide in `docs/guide/`, the manual in `docs/manual/`, both read on GitHub. All of it checked by tests: each of the seven operations has a summary, a description and an example, and the service answers with the shape of each; the check names an operation without any of them; every link of the README and of `docs/` resolves, and the check says where a broken one is; the quick start, 8 requests and 2 scripts, gets the answers it shows from the service and from a real PostgreSQL, and the check fails on an answer that changed. 35 tests.
 - [ ] **R1.D2 The API reference of R1.** Every error an operation can give, the operations grouped by area, and an introduction: credentials, scopes, errors, concurrency, pagination.
   Done when `/docs` shows every route of R1 under its area, with the errors it can give, and the introduction covers the five conventions.
 - [ ] **R1.D3 The developer guide of R1.** Quick start, credentials and scopes, the header, documents, versions and concurrency, listing and search, assets, errors, a typed client generated from the OpenAPI document.

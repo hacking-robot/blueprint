@@ -8,7 +8,7 @@ owners: [blueprint]
 authors: [david]
 created: 2026-11-29
 updated: 2026-11-29
-revision: 14
+revision: 15
 approved_by: david
 approved_at: 2026-11-29
 tags: [architecture, bun, docker, hono, mastra, postgres, s3, mcp, search, portal]
@@ -127,7 +127,7 @@ Verified in release R0 on the real project (2026-11-29): `bun check` type-checks
 
 The server is Bun's own, `Bun.serve({ port, fetch: app.fetch, maxRequestBodySize })`. Hono's `fetch` handler plugs into it directly, so `@hono/node-server` is no longer needed. The one Node-specific seam is the Mastra MCP server, whose `startHTTP()` takes Node request and response objects; section 8 shows the small adapter that bridges it. `@hono/node-server` also works inside Bun, as a fallback.
 
-API documentation comes from `hono-openapi` 1.6.0 with `@hono/standard-validator` and `@scalar/hono-api-reference`. It validates with Zod 4 and emits OpenAPI 3.1 from the same schemas. `@mastra/core` already depends on `hono-openapi`. Version 1.6 has neither `OpenAPIHono` nor `createRoute`: a route is described with `describeRoute` on a plain `Hono`, validated with `validator` and a hook, and the document is served by `openAPIRouteHandler`. Without the hook, a request that fails validation gets Hono's own `{ success, error, data }` body instead of problem details. The documentation page loads Scalar from jsDelivr, pinned to 1.85.0, so it needs a network; its content security policy allows that one script. Hono middleware in use: `request-id`, `secure-headers`, `timeout`. The `Authorization` header is parsed by the service itself (D-14). `body-limit` and `cors` come with the first route that reads a body and with the portal on another origin.
+API documentation comes from `hono-openapi` 1.6.0 with `@hono/standard-validator` and `@scalar/hono-api-reference`. It validates with Zod 4 and emits OpenAPI 3.1 from the same schemas. `@mastra/core` already depends on `hono-openapi`. Version 1.6 has neither `OpenAPIHono` nor `createRoute`: a route is described with `describeRoute` on a plain `Hono`, validated with `validator` and a hook, and the document is served by `openAPIRouteHandler`. Without the hook, a request that fails validation gets Hono's own `{ success, error, data }` body instead of problem details. **Examples in the reference (R1.D1).** Each operation carries an example of its answer, given next to its schema in `jsonContent(schema, example)`, and the example is checked against the schema when the service loads. An example of a request cannot be given there: the `validator` of a route describes the body again, and its description replaces what `describeRoute` said about that media type. It travels with the schema instead, as `examples` in the metadata of the Zod schema (`requestExample` in `src/routes/openapi.ts`), which is where the reference page shows it from. The documentation page loads Scalar from jsDelivr, pinned to 1.85.0, so it needs a network; its content security policy allows that one script. Hono middleware in use: `request-id`, `secure-headers`, `timeout`. The `Authorization` header is parsed by the service itself (D-14). `body-limit` and `cors` come with the first route that reads a body and with the portal on another origin.
 
 `Bun.serve` closes a connection after 10 seconds of silence, including while a handler has not answered yet. The service sets `idleTimeout` to 30 seconds, the same as the timeout of a request, so that a slow request gets a proper answer.
 
@@ -155,7 +155,7 @@ Mastra publishes daily. Versions are pinned exactly.
 
 | Need | Why text handling is not enough | Verified |
 |---|---|---|
-| Extract the frontmatter block with exact offsets | Trivial for well-formed files; the parser also handles BOM, CRLF and empty blocks | Yes |
+| Extract the frontmatter block with exact offsets | Trivial for well-formed files; the parser recognises a byte order mark, CRLF and empty blocks, but its offsets are not exact (below) | Partly |
 | Find every link, image and reference definition, ignoring code | A naive regex returned 2 false positives out of 8 "links" from a fenced code block and missed reference-style definitions | Yes |
 | Build the heading outline with positions | A line regex works for simple files and fails on setext headings and headings in lists | By design |
 | Rewrite link URLs without disturbing the author's formatting | Needs the exact start and end offset of each URL | Yes |
@@ -188,17 +188,68 @@ Packages: `unified` 11.0.5, `remark-parse` 11.0.0, `remark-frontmatter` 5.0.0, `
 
 Two ecosystem traps, both met while testing: `mdast-util-frontmatter` 2.0.1 exports `frontmatterFromMarkdown` (the 1.x name `frontmatterContent` is gone), and a `unist-util-visit` visitor must not return the result of `Array.push()`. A number is treated as an index action and makes the next matching node be visited twice. Check the installed `.d.ts` when upgrading.
 
+**The parser's frontmatter node is not used to find the header (R1.2).** Its offsets are not exact enough to cut a file by. With a byte order mark they are one short, because micromark skips the mark and counts from there. With a character outside the Basic Multilingual Plane in the header they are off by more. And the end offset includes the line ending of the closing fence in some files and not in others, for a reason that was not chased. The header is located by a scan of the bytes instead (`src/markdown/header/frontmatter.ts`), which follows the parser's rules for frontmatter: a first line `---`, after a byte order mark if there is one, with nothing after the dashes but spaces and tabs, closed by the first later line that is `---` with nothing after it but spaces and tabs; line endings LF or CRLF. A test holds the two together. On a corpus of files it checks that the scan and the parser agree on whether there is a header, on its text and on where the body starts. They differ in one case on purpose: a lone carriage return, which the parser takes for a line ending and prd.md, section 7.6, does not allow. The parser still parses the whole document where a tree is needed (the indexer), and it reads the first paragraph of a body for the summary (D-05).
+
 ### D-05 Header: YAML frontmatter, validated per type
 
-The vocabulary is specified in PRD section 7. Technically the header is a Zod discriminated union on `type`. One common schema and one schema per type block are combined, and `x_`-prefixed keys pass through. YAML parse errors are mapped to absolute file positions by adding the frontmatter block's offset.
+The vocabulary is specified in PRD section 7. Technically the header is one Zod schema per document type: the common fields and the block of that type, selected by `type`. Keys prefixed `x_` pass through unchanged, at the top of the header and in its block. YAML parse errors are mapped to absolute file positions.
+
+Built in R1.2 on 2026-11-29, in `src/markdown/header/`. It needs no storage, and nothing in it belongs to the service alone: the portal is to validate with the same schemas (ui.md, section 13.3).
+
+| File | Holds |
+|---|---|
+| `schema.ts` | The fields, the six type blocks and the service fields, each defined once; the schema of a submitted header and that of an effective header, by `type` |
+| `frontmatter.ts` | The scan of the bytes that finds the header (D-04), and the splice that puts a new text into it |
+| `yaml.ts` | The text read as YAML 1.2, with the place of every field kept by its path |
+| `stamp.ts` | The three rules of writing a service field into a line |
+| `issue.ts` | The shape of an issue, and the limit on how many one refusal lists |
+| `index.ts` | The order of it all: `processMarkdownHeader` for a file, `processObjectHeader` for a header sent as JSON |
+
+**Two headers.** The submitted header is what a client sends: the service fields may be left out, because the service stamps them. The effective header is what the service stores and returns (FR-H5): the same fields with the defaults applied and the service fields set.
+
+**Where an issue is.** Every issue names its field as a path from the header (`status`, `prd.applications.1`, `labels.team`) and the line and column of the field's key, counted from 1 in the file. A missing field is reported at the first line of the file, and a missing field of a block at the block. An issue about the whole header has the path `header`. The issues of a file are listed from its first line to its last. An unknown key is refused with the field it comes closest to, when one is close: `statu` gets "Did you mean `status`?". A refusal lists at most 100 issues and then says how many more there are: one header tried in the tests was wrong in 14,999 places at once.
+
+**The defaults (FR-H3).** Left out, a field takes its default: `schema_version` 1, `status` `draft`, `language` `en`, and an empty list or an empty block of labels. Three come from the write: `collection` is read from the path of the document, `classification` is the default of the collection and otherwise `internal`, and `authors` holds the acting account. The `summary`, when the header has none, is the first paragraph of the body as plain text, cut to 500 characters. It is read from the first 8 KiB of the body, which keeps the cost near 10 ms whatever the size of the document, and it is left out when no paragraph is complete within them. One limit of reading only the start of a body: a reference-style link of that paragraph whose definition stands further down stays in brackets. No default is written into the file: only the six service fields are.
 
 Six service fields are stamped into the file on every write: `id`, `created`, `updated` and `revision` always, and `approved_by` and `approved_at` once a document has been approved. Patching is line-based so the author's formatting is untouched elsewhere:
 
-1. If a service field is missing, a line is inserted before the closing `---`.
-2. If it is present as a top-level `key: value` line, that line is replaced.
-3. Any other form of a service field (nested, anchored, multi-line) is a validation error.
+1. If a service field is missing, a line is inserted before the closing `---`, in the order `id`, `created`, `updated`, `revision`, `approved_by`, `approved_at`.
+2. If it is present as a top-level `key: value` line, the value is replaced where it stands. The key, the spaces and a comment at the end of the line stay, which keeps the `# stamped by the service` of the examples of prd.md, section 7.7.
+3. Any other form of a service field (nested, anchored, multi-line, a list, a block, a tag, an explicit key) is a validation error.
 
-YAML anchors are otherwise allowed, so rule 3 is what keeps stamping simple.
+YAML anchors are otherwise allowed, so rule 3 is what keeps stamping simple. A line that is inserted takes the line ending of the file, LF or CRLF. A byte order mark is left where it is. The body is never decoded: the service rewrites the bytes between the two fences and passes on every other byte as it came, even bytes that are not UTF-8. After writing, the text of the header is read again and must give the header that was meant; if it does not, nothing is stored and the error is logged, because the fault would be in this module.
+
+**The fields the service owns (FR-H4).** A document that is created may choose its `id`, and no other service field: any other is refused with a message that says to leave it out. A document that exists may leave them out, and has them stamped again, or must send what the service holds: an `id` is compared without regard to case, and `updated` and `approved_at` as instants. The aliases follow the same rule and are never written into the file. `approved_by` and `approved_at` stay after the status leaves `approved`, because they record the most recent approval (prd.md, section 7.3). A header whose status is `approved` must have an approval: one made in this write by a person, which the service passes to the module (FR-U7), or one the document already has.
+
+**References (FR-H8).** The module is given two questions, whether a collection exists and whether a document exists, and asks each once: a collection by its address, a document by its id or by its absolute path without the leading slash, with a relative path resolved against the folder of the document. A collection that does not exist stops the write. A document that does not exist is a warning, which comes back with the write.
+
+**Rules fixed by the coding session on 2026-11-29 where prd.md is silent.** The product owner has not read them. They can be moved into prd.md, section 7, once he has.
+
+| Topic | Rule | Why |
+|---|---|---|
+| A slug: `owners`, `authors`, `reviewers`, `stakeholders`, `decision_makers`, `consulted`, `informed`, `approved_by` | One to 64 characters: lowercase letters, digits, `.`, `_` and `-`, a letter or a digit first | It is the rule the configuration has for the name of an account (section 11.1), so any account can be an author or an approver. The names of clients are a part of it |
+| The slug of a collection | Lowercase letters, digits and hyphens, a letter or a digit first, 63 characters at most | |
+| A relation that names a collection of one kind | `initiative` and `initiatives` name collections of kind `initiative`; `applications`, of kind `application`; `infrastructure`, of kind `infrastructure`; `applies_to`, of any kind | The names of the fields say the kind |
+| The fields of a type block that are required | `prd`: `priority`. `architecture`: `level`. `adr`: `date`, and `decision_makers` with one at least. `rfc`: `start_date` and `discussion`. `runbook` and `guide`: none. Every other field of a block may be left out, and its lists are then empty | prd.md, section 7.4, lists the fields without saying which are required. These are the ones a document of the type cannot be read without |
+| A value in a list | Appears once | A repeat is a slip |
+| `labels` | Kubernetes label syntax: a name of at most 63 characters, of letters, digits, `-`, `_` and `.`, starting and ending with a letter or a digit; a prefix of lowercase letters, digits, `-`, `_` and `.` may come before a slash, with 253 characters in all; a value of the same characters, at most 63, or empty | prd.md says "Kubernetes label syntax" |
+| `language` | Two to four letters, then subtags of letters and digits joined by hyphens: `en`, `en-US`, `zh-Hans`. `english-usa` is refused | The grammar of BCP 47 allows a longer first part, but no language has one; `english` is a slip to catch |
+| The address of a link, and `discussion` of an RFC | An absolute http or https address | The portal shows these as links, and no other scheme has a place there |
+| The collection of the header and the one of the path | Must agree when the header names one and the path holds one | A document lives in exactly one collection |
+| `authors` | The acting account when the header names none; a list the header names is kept as it is | FR-U3 keeps the client that acted, in the audit event, apart from the authors a header declares |
+| A field with an empty value (`milestone:`) | Refused, with a message to leave the line out or give a value | An empty value is not a default |
+| A number where a field is text (`milestone: 1.10`) | Refused with the value as YAML read it and the advice to quote it, as prd.md, section 7.6, asks | `1.10` becomes the number 1.1, which is not what was written |
+| A title, a summary and a milestone | Stored without the spaces at their ends | |
+| The values under `x_` | Any YAML that is JSON. A number that is not finite, a key called `__proto__` and nesting beyond 64 levels are refused | The header is stored and returned as JSON |
+| A YAML tag, anywhere | Refused | A tag can give a value that is not JSON: a `Date`, a `Buffer`, a `Set` |
+| A header whose `type` is missing or unknown | Its common fields are checked and its blocks are left alone | One round of correction fixes everything |
+
+**What building it found.**
+
+- Zod skips a check of a schema once an earlier issue exists, and it gives the check nothing when a field is missing altogether. A header reports all of its problems in one round, so its checks run regardless, and say nothing when they are given nothing. Without this, a header with a misspelt field name and a wrong value reported only the value.
+- A header whose keys are nested blocks takes a time that doubles with every level to turn into data: 250 `{` take 0.2 s, 500 take 3.6 s, and 1,000 take more than 12 s, where 64 KiB of `[` take 65 ms. The module never asks for the data of a header with a key that is not a single value. Measured through the module, the worst of a corpus of hostile headers of up to 64 KiB was refused in 0.6 s.
+- The reader of YAML reports an alias whose anchor is never set, and an alias bomb, only by throwing when the header is turned into data, and it prints a warning for a key that is a block. The module finds unresolved aliases itself, where they stand, and it does not turn such a header into data.
+- The reader catches its own failure on a header nested 65,000 deep and reports it with the engine's words, "Maximum call stack size exceeded". The module says instead that the header is nested too deeply to be read.
 
 ### D-06 PostgreSQL is the system of record; S3 holds bytes
 
@@ -689,13 +740,15 @@ The synchronous path does little work on purpose: header parsing and validation 
 
 ### 6.2 Header processing
 
-1. Parse the file with the Markdown pipeline. The first node is `yaml` when frontmatter is present.
-2. Parse that block with `yaml.parseDocument()`. Errors become issues with absolute positions.
-3. Validate with the Zod schema selected by `schema_version` and `type`.
-4. Apply defaults (for example `summary` from the first paragraph), then stamp the service fields (D-05).
-5. Store the validated header in `documents.header` and the stamped bytes as the new version.
+The module of D-05 does these steps. The document service hands it the file and what it knows about the document, and stores what comes back.
 
-For non-Markdown documents the header arrives as JSON in the request and steps 2 to 5 run on that object instead.
+1. Find the header in the bytes (D-04) and read its text as UTF-8, a line at a time, so that a header which is not UTF-8 is refused with the line where it fails.
+2. Read the text as YAML 1.2, keeping the place of every field. What the reader finds wrong becomes issues with absolute positions. The text is not turned into plain data unless every key is a single value (D-05).
+3. Apply the defaults and validate with the Zod schema selected by `type`. (`schema_version` has one value today, 1; another is refused.) Every issue names the field, its line and its column (FR-H2).
+4. Apply the rules that span fields, check the references, and stamp the service fields into the text of the header (D-05).
+5. Read the written header again and check that it gives the header that was meant. The document service stores that header in `documents.header` and the written bytes as the new version.
+
+For non-Markdown documents the header arrives as JSON in the request and steps 3 to 5 run on that object, without positions and without a file to write.
 
 ### 6.3 Indexing
 
@@ -964,7 +1017,10 @@ src/                 the API, at the repository root
   mcp/               MCP server, tools and resources (R2)
   domain/            types, errors, identifiers; auth/ holds scopes, principals, password hashes and service tokens
   services/          auth/ is the service for clients and tokens (R1.1); document, asset, collection and search follow
-  markdown/          parse, header, outline, references, rewrite
+  markdown/
+    parse.ts          the Markdown parser (D-04), and the first paragraph of a body
+    header/           the header module (R1.2, D-05): schema, frontmatter, yaml, stamp, issue, index
+    outline, references, rewrite follow in R1.8 and R1.11
   indexing/          pipeline, chunker, queue
   search/            keyword, semantic, fusion
   storage/           blob store, readiness; db/ holds the table definitions, the migrations runner and the queries for clients and audit events
@@ -972,8 +1028,9 @@ src/                 the API, at the repository root
 web/                 the portal: React with Mantine, on Bun; its dev server runs as the Compose service `web` (from R1; ui.md, section 13)
 packages/schemas/    header schemas and API types shared by the API and the portal (from R1)
 drizzle/             migrations
+docs/                the product's documents; guide/ is the developer guide and manual/ the user manual (R1.D1, section 12.6)
 scripts/             bootstrap (bucket), migrate, download-model, hash-password, create-client
-test/                unit, contract, integration, fixtures
+test/                unit, contract, integration, fixtures; helpers/ holds the checks of the documentation: links, reference, guide
 .github/workflows/   ci.yml: lint, types, tests, Compose file, image
 Dockerfile           one image for every role, with the portal's files from R1 on (D-16)
 compose.yaml         profiles "infra" and "app"
@@ -985,9 +1042,9 @@ bunfig.toml          test, coverage and minimumReleaseAge settings
 
 | Layer | Tool | Scope |
 |---|---|---|
-| Unit | `bun test` | Header schemas, Markdown extraction, link resolution, fusion. So far: configuration, error responses, password hashes and the credential cache, service tokens, the table definitions, and the blob store against a recording stand-in for the S3 API |
-| Contract | `bun test` | OpenAPI snapshot, MCP `tools/list` snapshot, and S3 behaviour: 19 checks of the blob store against RustFS in a container, which also run against a real bucket through `S3_CONTRACT_*` variables |
-| Integration | `bun test` with Testcontainers 12.2 and the pgvector and RustFS images | Every write and search flow against real stores, in containers started per run. Verified under Bun in R0 |
+| Unit | `bun test` | Header schemas, Markdown extraction, link resolution, fusion. So far: configuration, error responses, password hashes and the credential cache, service tokens, the table definitions, the blob store against a recording stand-in for the S3 API, and the header module: the rule of every field, the place of every issue in the file, stamping with LF, CRLF and a byte order mark, the three examples of prd.md, section 7.7, read from the document, and the headers of the five documents of `docs/` |
+| Contract | `bun test` | OpenAPI snapshot, MCP `tools/list` snapshot, and S3 behaviour: 19 checks of the blob store against RustFS in a container, which also run against a real bucket through `S3_CONTRACT_*` variables. The documentation (R1.D1, section 12.6): every operation of the reference has a summary, a description and an example, and the service answers with the shape of each; every link of the README and of `docs/` resolves |
+| Integration | `bun test` with Testcontainers 12.2 and the pgvector and RustFS images | Every write and search flow against real stores, in containers started per run. Verified under Bun in R0. Every example of the developer guide, sent to the service with a real PostgreSQL, and every command of the guide whose output is shown (R1.D1) |
 | Evaluation | `bun test` | Golden queries, nDCG@10 (R3) |
 | Coverage | `bun test --coverage` | 90 % of lines and of functions in every file, set in `bunfig.toml` |
 | Image | GitHub Actions | Lint, types and tests; the Compose file; the image builds, computes an embedding with no network, and starts with production settings |
@@ -1020,13 +1077,30 @@ bunfig.toml          test, coverage and minimumReleaseAge settings
 ### 12.5 What lands in each release
 
 The portal is built against the same releases; its screens per release are listed in ui.md, section 14.
-
 | Release | Architecture elements |
 |---|---|
 | R0 | Service skeleton on Bun, configuration, Dockerfile and Compose profiles, image build in CI, migrations, health checks, OpenAPI scaffold, **S3 contract test** (put, conditional put, streaming get, checksums, presigned URLs, versioning). Built on 2026-11-29 and pushed as `77c8abd`; the CI workflow was green on its first run on GitHub |
-| R1 | Collections, documents, header validation and stamping, versions, assets (with their versions, soft delete and restore), the queue and the indexer (sections, references, keyword rows), listing and the listing of folders, link rewriting, service tokens and audit, Basic authentication for human users and human-only approval; the portal's two settings and its serving by the API (D-17). Service tokens, human accounts, scopes and audit events are built (R1.1, 2026-11-29) |
+| R1 | Collections, documents, header validation and stamping, versions, assets (with their versions, soft delete and restore), the queue and the indexer (sections, references, keyword rows), listing and the listing of folders, link rewriting, service tokens and audit, Basic authentication for human users and human-only approval; the portal's two settings and its serving by the API (D-17). Service tokens, human accounts, scopes and audit events are built (R1.1, 2026-11-29), and so is the header module, with its validation and stamping (R1.2, 2026-11-29), and the home of the documentation with its checks (R1.D1, 2026-11-29) |
 | R2 | Embeddings (Bedrock in production, local in development) and the vector index, semantic and hybrid search, backlinks and issues, facets, reindex, blob garbage collection, MCP read tools and resources, metrics; static hosting of the portal and cross-origin calls (`PORTAL_ORIGINS`) |
 | R3 | MCP write tools, bulk import, presigned URLs, idempotent create, batch upsert, change subscriptions, search evaluation |
+
+### 12.6 The documentation, and how it is kept true
+
+Three documents, one for each kind of user (prd.md, section 8.15), all in the repository and all checked with the code (R1.D1).
+
+| Document | Where it lives | How it is read | What a test does with it |
+|---|---|---|---|
+| The API reference | Generated from the code; its document is kept as `test/contract/snapshots/openapi.json` | At `/docs` of a running service, which needs no credentials | Every operation has a summary, a description, an example of its request and an example of its answer. Each example is checked against its schema when the service loads. Each request of an example is sent to the service, and the answer must have the shape of the example: the same fields, with the same kinds of value, all the way down |
+| The developer guide | `docs/guide/`, Markdown | On GitHub (plan.md, decision 11, on its proposal) | Every link resolves. Every request of every page is sent to the service against a real PostgreSQL, and every command whose output is shown is run; the answer must be the one the page shows |
+| The user manual | `docs/manual/`, Markdown | On GitHub | Every link resolves. Its flows are checked against the portal in P7, when the portal exists |
+
+The README links to the three.
+
+**An example of the guide.** A request is a block marked `http` that starts with its request line, and the block after it is the answer, which starts with its status. The status must be the one shown; each header shown must be in the answer with the value shown; the body is compared as JSON when it is JSON. A command is a block marked `sh`. When a block marked `output` follows it, the command is run where the reader runs it, in the repository, and its output must be the one shown. A command shown alone is not run, because it may be one that does not end, like `bun run dev`. `<name>` stands for a value that changes from one run to the next: it matches anything the first time it is met, the value is remembered under its name, and the name must keep that value wherever it appears again. In a request it is replaced by the value. What a command reads on its standard input is written in a comment just before it, `<!-- check: { "stdin": "…" } -->`, which GitHub does not show.
+
+The check of the guide is `test/helpers/guide.ts`; it is given two things, a way to run a command and a way to send a request, and says what is wrong with a page. Its unit tests make it fail on an answer whose status, header, value or form changed. The other two checks are `test/helpers/links.ts` and `test/helpers/reference.ts`.
+
+**What is not checked.** The links to other sites. The page of the reference on a network that cannot reach the CDN. Whether a person can follow the guide alone: that is for the pilot (plan.md, section 8).
 
 ## 13. Capacity and risks
 
@@ -1060,6 +1134,9 @@ At 13 sections per second, 100,000 sections take about two hours per indexer pro
 | A portal hosted on another origin | Only the origins in `PORTAL_ORIGINS` are answered. The credentials are sent by the portal's own code, never in cookies, so another site cannot use a signed-in browser. None of this is built or tried |
 | The portal's files are served by the API from R1 on | They are static files with their own caching; the API's content security policy for its own pages does not apply to them, and the portal sets its own (ui.md, section 13.3) |
 | A scope check registered with `use` reaches routes it was not meant for | Each check is given to its routes by hand, and every route has a test with and without credentials (D-14) |
+| A header written to stop the process | The header is capped at 64 KiB, follows at most 100 alias expansions and 64 levels of nesting, is never turned into data while one of its keys is a block (the case that takes minutes), and lists at most 100 issues (D-05). Measured: the worst of a corpus of hostile headers of up to 64 KiB was refused in 0.6 s |
+| A page of the guide shows an answer the service no longer gives | A test sends every request of the guide to the service against a real database, runs every command whose output is shown, and compares the answers (section 12.6) |
+| An operation of the reference without a summary, a description or an example | A test reads the reference and names what is missing. An example that does not match its schema stops the service when it loads (D-02) |
 | An attacker guesses a password | Each wrong guess costs a full scrypt hash, about 70 ms at the default cost, and nothing is cached for it. Locking an account after failures comes with the rate limits of R2 |
 
 ## 14. Verification log
@@ -1109,6 +1186,17 @@ At 13 sections per second, 100,000 sections take about two hours per indexer pro
 | Hono 4.13.23 answers JSON that does not parse with a 400 of its own | Found by the tests of R1.1. The error handler keeps that status and adds the issue |
 | `bun run dev` with mounted sources, in place of Compose's watch mode | Tried on 2026-11-29 from a stopped stack: `/healthz` and `/readyz` answer 200; an edit on the host restarts the API; a token and an account made from the host work against it; Ctrl-C leaves no container running and prints no panic |
 | A prefix match on an indexed `text` column uses a B-tree index only under collation `C`, or with the `text_pattern_ops` operator class (section 9, folders) | PostgreSQL documentation, read on 2026-11-29. Not run |
+| The offsets of the parser's frontmatter node: one short with a byte order mark, off with a character outside the Basic Multilingual Plane, and not the same about the line ending of the closing fence | Measured in R1.2 with remark-parse 11.0.0 and remark-frontmatter 5.0.0. A test holds the scan of the bytes to the parser on 16 files, with one difference on purpose (D-04) |
+| The three examples of prd.md, section 7.7, are accepted as they stand, and refused once one field is made invalid: 15 changes of the PRD, 6 of the architecture document and 4 of the ADR, each with its issue at the line and column of its field | The unit tests of R1.2 read the examples from prd.md |
+| The bytes after the text of the header are the same before and after the service writes into it, with LF, with CRLF, with a byte order mark, with a file that ends with the closing fence, and with bytes in the body that are not UTF-8 | The unit tests of R1.2, on the three examples and on smaller files |
+| The headers of the five documents of `docs/` are accepted as an import sends them: the service fields left out, and an approval recorded for the two that say `approved` | The unit tests of R1.2. `plan.md` and `tasks.md` were refused until they got their `guide` block, which FR-H6 requires |
+| `yaml` 2.9.1: an error's line and column come from its `pos` and a `LineCounter` (the `line` and `col` on the error are not usable); an unresolved alias and an alias bomb are not errors of the document, the conversion to data throws for them; a key that is a block makes that conversion print a warning; a header of nested blocks as keys takes a time that grows with every level (250 `{`: 0.2 s; 500: 3.6 s; 1,000: more than 12 s) | Measured in R1.2. The module does not turn such a header into data |
+| Zod 4.6.7: a check is skipped once an earlier issue exists unless it is told to run regardless, and it is then given `undefined` for a field that is missing; an issue of a wrong type does not carry the input; the length of a string counts characters, not units; `z.uuid()` takes any version and there is no check for a language tag | Found by the tests of R1.2 |
+| Bun's coverage floor fails the run with exit code 1 and prints nothing | Met in R1.2: the run said 457 pass and 0 fail, and exited with 1, because two files were below the floor |
+| Each of the seven operations of the reference has a summary, a description and an example, and the service answers with the shape of each when the request of the example is sent | The contract tests of R1.D1. The check itself is made to fail on an operation without each of them |
+| `hono-openapi` 1.6.0 drops the example of a request given to `describeRoute` when a `validator` of the same route describes the same media type; it passes one given in the metadata of the Zod schema, as `examples` | Found in R1.D1 when the request example was missing from the document |
+| The quick start of the guide gets the answers it shows: 8 requests answered by the service with a real PostgreSQL, and 2 scripts of the repository run with their output | The integration test of R1.D1. Its first run refused the page in 8 places: a `Content-Type` written with a charset that the service does not send, and Basic credentials whose base64 had been written by hand and was wrong |
+| The check of the guide's examples finds a changed answer, in its status, a header, a value, a field or its form | The unit tests of R1.D1, each on a page written for it. Writing them found two faults in the check: a global regular expression used with `exec` missed every second `<name>`, and an answer was split at every blank line, so a body could not hold a Markdown document |
 
 ## 15. Sources
 

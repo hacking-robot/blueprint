@@ -33,6 +33,21 @@ The API takes the account entry from the environment, so start it with
 file. `bun run compose:infra` starts only the database and the object store,
 and `bun run compose:down` removes the containers and keeps their volumes.
 
+## Documentation
+
+- [The developer guide](docs/guide/index.md) is for those who build on the API
+  or on MCP. It starts with the [quick start](docs/guide/quick-start.md), from
+  an empty checkout to the first calls.
+- [The user manual](docs/manual/index.md) is for the people who use the portal.
+  It is written with the portal, screen by screen.
+- The API reference describes every operation with an example of a request and
+  of its answer. It is at `/docs` of a running service,
+  <http://localhost:3000/docs>, and needs no credentials. The document it is
+  shown from is [openapi.json](test/contract/snapshots/openapi.json).
+
+The guide's examples are checked with the code: a test sends every request of
+the guide to the service and runs every command whose output is shown.
+
 ## Check it
 
 ```sh
@@ -58,7 +73,8 @@ src/
 scripts/           bootstrap (bucket), migrate, hash-password, create-client
 drizzle/           migrations
 test/              unit, contract, integration
-docs/              requirements, architecture, portal design, plan and task list
+docs/              requirements, architecture, portal design, plan and task list;
+                   guide/ the developer guide; manual/ the user manual
 Dockerfile         one image for every role
 compose.yaml       profiles "infra" and "app"
 ```

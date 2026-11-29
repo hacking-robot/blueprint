@@ -78,8 +78,12 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
       tags: ['Meta'],
       responses: {
         200: {
-          description: 'The OpenAPI document.',
-          content: jsonContent(z.record(z.string(), z.unknown())),
+          description: 'The OpenAPI document. The example shows how it starts, not all of it.',
+          content: jsonContent(z.record(z.string(), z.unknown()), {
+            openapi: '3.1.0',
+            info: { title: 'Blueprint API', version: SERVICE_VERSION },
+            paths: { '/healthz': { get: { summary: 'Liveness', responses: {} } } },
+          }),
         },
         500: internalProblem,
       },

@@ -23,10 +23,60 @@ export const problemSchema = z
 
 const problemDocument = resolver(problemSchema)
 
-/** A JSON response described by a Zod schema. */
-export function jsonContent(schema: z.ZodType) {
-  return { 'application/json': { schema: resolver(schema) } }
+/**
+ * A JSON body in the reference, described by a Zod schema. With `example`, the
+ * body carries an example of what travels (FR-G3), and the example is checked
+ * against the schema when the service loads: an example the schema refuses
+ * stops the service before it answers. A test also checks that the service
+ * really answers with the shape of the example.
+ */
+export function jsonContent(schema: z.ZodType, example?: unknown) {
+  if (example !== undefined) checkedAgainst(schema, example)
+  return {
+    'application/json': {
+      schema: resolver(schema),
+      ...(example === undefined ? {} : { example }),
+    },
+  }
 }
+
+/**
+ * An example of a request body. It travels with the schema, as JSON Schema
+ * `examples`, which is where the reference page shows it: the validator of the
+ * route describes the body again, and its description replaces what
+ * `jsonContent` would say about it.
+ */
+export function requestExample<T extends z.ZodType>(schema: T, example: unknown): T {
+  checkedAgainst(schema, example)
+  return schema.meta({ examples: [example] })
+}
+
+/** Stops the service when an example of the reference does not match its schema. */
+function checkedAgainst(schema: z.ZodType, example: unknown): void {
+  const checked = schema.safeParse(example)
+  if (!checked.success) {
+    throw new Error(
+      `An example in the reference does not match its schema: ${checked.error.message}`,
+    )
+  }
+}
+
+/** Values the examples of the reference share, so that they tell one story. */
+export const EXAMPLES = {
+  /** A client that exists in the examples. */
+  client: {
+    id: '0193f3a0-6c1e-7c52-9b2e-3f6a9d0b1111',
+    name: 'my-pipeline',
+    scopes: ['docs:read', 'docs:write'],
+    created_at: '2026-11-29T19:04:05.000Z',
+    revoked_at: null,
+    last_used_at: '2026-11-29T19:10:02.000Z',
+  },
+  /** What creates the client of the examples. */
+  request: { name: 'my-pipeline', scopes: ['docs:read', 'docs:write'] },
+  /** The shape of a service token, and clearly not one: the base64 of a sentence. */
+  token: `bp_${Buffer.from('an example of a token, not a real one').toString('base64url').slice(0, 43)}`,
+} as const
 
 export function problemContent() {
   return { 'application/problem+json': { schema: problemDocument } }
