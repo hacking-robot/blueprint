@@ -24,5 +24,8 @@ minimumReleaseAgeExcludes = [
 # Coverage is collected when `bun test --coverage` or `bun run test:coverage` is run.
 coverageSkipTestFiles = true
 coverageReporter = ["text", "lcov"]
+# Table definitions are declarations. Their lazy callbacks run in Drizzle's tooling, and
+# what they produce is checked against a real PostgreSQL by the migration test.
+coveragePathIgnorePatterns = ["src/storage/db/schema/**"]
 # A floor against regressions, not a target. A run below it fails.
 coverageThreshold = { lines = 0.9, functions = 0.9 }

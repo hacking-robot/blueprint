@@ -32,8 +32,39 @@ export function problemContent() {
   return { 'application/problem+json': { schema: problemDocument } }
 }
 
+/** An error response with problem details. */
+export function problemResponseDocument(description: string) {
+  return { description, content: problemContent() }
+}
+
 /** The response every route can give when something unexpected fails. */
-export const internalProblem = {
-  description: 'Internal server error',
-  content: problemContent(),
+export const internalProblem = problemResponseDocument('Internal server error')
+
+/** How a caller authenticates: a service token, or an account of the configured list. */
+export const securitySchemes = {
+  bearerAuth: {
+    type: 'http',
+    scheme: 'bearer',
+    description: 'A service token. It is shown once, when the client is created.',
+  },
+  basicAuth: {
+    type: 'http',
+    scheme: 'basic',
+    description: 'An account of the configured list, as the portal sends it.',
+  },
+} as const
+
+/** Either kind of credentials. */
+export const anyCredentials: Record<string, string[]>[] = [{ bearerAuth: [] }, { basicAuth: [] }]
+
+/** The 401 and 403 responses of a route that needs credentials. */
+export const authenticationProblems = {
+  401: problemResponseDocument('No credentials, or credentials that are not recognised.'),
+  403: problemResponseDocument('The caller is valid, but is not allowed to use this route.'),
+}
+
+/** The responses of a route that reads a JSON body. */
+export const bodyProblems = {
+  400: problemResponseDocument('The path, the query or the body does not match the schema.'),
+  415: problemResponseDocument('The body was not sent as JSON.'),
 }

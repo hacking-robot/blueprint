@@ -1,9 +1,8 @@
 import { describe, expect, test } from 'bun:test'
 import { HTTPException } from 'hono/http-exception'
 import { validator } from 'hono-openapi'
-import pino from 'pino'
 import { z } from 'zod'
-import { createApp } from '../../src/app'
+import type { AppDeps } from '../../src/app'
 import {
   problemBody,
   problemResponse,
@@ -12,24 +11,11 @@ import {
   toProblem,
 } from '../../src/domain/problems'
 import { onInvalid } from '../../src/routes/validation'
-import type { Readiness, ReadinessReport } from '../../src/storage/readiness'
+import type { ReadinessReport } from '../../src/storage/readiness'
+import { createTestApp, READY, readinessWith } from '../helpers/app'
 
-const logger = pino({ level: 'silent' })
-
-function readinessWith(report: ReadinessReport): Readiness {
-  return { check: async () => report }
-}
-
-const ready: ReadinessReport = {
-  status: 'ok',
-  checks: [
-    { name: 'database', ok: true, duration_ms: 1, detail: undefined, versioning: undefined },
-    { name: 'object store', ok: true, duration_ms: 2, detail: undefined, versioning: 'Enabled' },
-  ],
-}
-
-function appWith(overrides: Partial<Parameters<typeof createApp>[0]> = {}) {
-  const app = createApp({ role: 'all', logger, readiness: readinessWith(ready), ...overrides })
+function appWith(overrides: Partial<AppDeps> = {}) {
+  const { app } = createTestApp(overrides)
   // Routes that only exist to exercise the error handling.
   app.get('/boom', () => {
     throw new Error('a database password in a message that must not leave the service')
@@ -75,7 +61,7 @@ describe('the application', () => {
   test('answers readiness with 200 when every dependency is ready', async () => {
     const response = await appWith().request('/readyz')
     expect(response.status).toBe(200)
-    expect(await response.json()).toEqual(ready)
+    expect(await response.json()).toEqual(READY)
   })
 
   test('answers readiness with 503 and the failing checks otherwise', async () => {
@@ -110,7 +96,7 @@ describe('the application', () => {
 
 describe('errors', () => {
   test('an unknown route is an RFC 9457 problem that names the request', async () => {
-    const response = await appWith().request('/v1/nothing-here')
+    const response = await appWith().request('/nothing-here')
     expect(response.status).toBe(404)
     expect(response.headers.get('Content-Type')).toBe('application/problem+json')
     expect(await response.json()).toEqual({
@@ -118,7 +104,7 @@ describe('errors', () => {
       title: 'Not found',
       status: 404,
       detail: 'No route exists at this path or identifier.',
-      instance: '/v1/nothing-here',
+      instance: '/nothing-here',
       request_id: response.headers.get('X-Request-Id'),
     })
   })
@@ -205,26 +191,42 @@ describe('the documentation routes', () => {
 
   test('publishes an OpenAPI 3.1 document that covers every route', async () => {
     // The application without the routes this file adds to exercise error handling.
-    const response = await createApp({
-      role: 'all',
-      logger,
-      readiness: readinessWith(ready),
-    }).request('/v1/openapi.json')
+    const response = await createTestApp().app.request('/v1/openapi.json')
     expect(response.status).toBe(200)
     const document = (await response.json()) as {
       openapi: string
       info: { title: string; version: string }
       paths: Record<string, Record<string, { responses: Record<string, unknown> }>>
-      components: { schemas: Record<string, unknown> }
+      components: { schemas: Record<string, unknown>; securitySchemes: Record<string, unknown> }
     }
     expect(document.openapi).toBe('3.1.0')
     expect(document.info.title).toBe('Blueprint API')
-    expect(Object.keys(document.paths).sort()).toEqual(['/healthz', '/readyz', '/v1/openapi.json'])
+    expect(Object.keys(document.paths).sort()).toEqual(
+      [
+        '/healthz',
+        '/readyz',
+        '/v1/clients',
+        '/v1/clients/{id}',
+        '/v1/openapi.json',
+        '/v1/whoami',
+      ].sort(),
+    )
     expect(document.paths['/readyz']?.get?.responses['503']).toBeDefined()
-    expect(Object.keys(document.components.schemas).sort()).toEqual([
-      'Health',
-      'Problem',
-      'Readiness',
+    expect(Object.keys(document.components.schemas).sort()).toEqual(
+      [
+        'Client',
+        'ClientList',
+        'CreateClientRequest',
+        'CreatedClient',
+        'Health',
+        'Principal',
+        'Problem',
+        'Readiness',
+      ].sort(),
+    )
+    expect(Object.keys(document.components.securitySchemes).sort()).toEqual([
+      'basicAuth',
+      'bearerAuth',
     ])
   })
 })

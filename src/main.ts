@@ -1,7 +1,10 @@
 import { createApp } from './app'
 import { type Config, ConfigError, loadConfig } from './config'
+import { createPasswordVerifier } from './domain/auth/accounts'
+import { parseStoredPassword } from './domain/auth/passwords'
 import { problemResponse, problems } from './domain/problems'
 import { createLogger } from './obs/logger'
+import { createAuthService } from './services/auth/service'
 import { S3BlobStore } from './storage/blob/s3'
 import { createS3Client } from './storage/blob/s3-client'
 import { createDatabase } from './storage/db'
@@ -35,6 +38,13 @@ async function main(): Promise<void> {
   })
 
   const database = createDatabase(config.databaseUrl, logger)
+  const verifyPassword = createPasswordVerifier(
+    config.auth.basicUsers.map((user) => ({
+      name: user.name,
+      password: parseStoredPassword(user.passwordHash),
+    })),
+  )
+  const auth = createAuthService({ database, logger })
   const blobs = new S3BlobStore({
     client: createS3Client(config.s3),
     bucket: config.s3.bucket,
@@ -47,7 +57,7 @@ async function main(): Promise<void> {
     requireVersioning: config.s3.requireVersioning,
     logger,
   })
-  const app = createApp({ role: config.role, logger, readiness })
+  const app = createApp({ role: config.role, logger, readiness, auth, verifyPassword })
 
   const server = Bun.serve({
     port: config.port,

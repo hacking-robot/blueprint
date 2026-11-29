@@ -8,6 +8,7 @@ import { S3BlobStore } from '../../src/storage/blob/s3'
 import { createS3Client } from '../../src/storage/blob/s3-client'
 import { createDatabase, type Database } from '../../src/storage/db'
 import { type CheckName, createReadiness } from '../../src/storage/readiness'
+import { fakeAuthService } from '../helpers/auth'
 import {
   LOCAL_S3_CREDENTIALS,
   LOCAL_S3_REGION,
@@ -134,7 +135,13 @@ describe('readiness against real stores', () => {
   })
 
   test('/readyz answers 503 until the bucket is versioned, then 200', async () => {
-    const app = createApp({ role: 'all', logger, readiness: readiness(true) })
+    const app = createApp({
+      role: 'all',
+      logger,
+      readiness: readiness(true),
+      auth: fakeAuthService().service,
+      verifyPassword: () => false,
+    })
     const unavailable = await app.request('/readyz')
     expect(unavailable.status).toBe(503)
     const body = (await unavailable.json()) as { status: string }

@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { parseStoredPassword } from './domain/auth/passwords'
 
 /** One configuration problem: the variable and what is wrong with its value. */
 export interface ConfigIssue {
@@ -145,8 +146,16 @@ const schema = z.object({
 
 const ACCOUNT_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/
 
-/** Reads `name:password-hash` pairs separated by commas. Reports bad entries on `issues`. */
-function parseBasicUsers(value: string, issues: ConfigIssue[]): readonly BasicUser[] {
+/**
+ * Reads `name:password-hash` pairs separated by commas. A password is a hash
+ * everywhere but in development, where plain text is tolerated (FR-U8). A
+ * message never repeats a password, so it can be shown in a log.
+ */
+function parseBasicUsers(
+  value: string,
+  issues: ConfigIssue[],
+  isProduction: boolean,
+): readonly BasicUser[] {
   const users: BasicUser[] = []
   for (const entry of value.split(',')) {
     const trimmed = entry.trim()
@@ -154,10 +163,36 @@ function parseBasicUsers(value: string, issues: ConfigIssue[]): readonly BasicUs
     const separator = trimmed.indexOf(':')
     const name = separator === -1 ? '' : trimmed.slice(0, separator)
     const passwordHash = separator === -1 ? '' : trimmed.slice(separator + 1)
-    if (!ACCOUNT_NAME.test(name) || passwordHash === '') {
+    if (separator === -1) {
       issues.push({
         name: 'AUTH_BASIC_USERS',
         message: `entry "${trimmed}" is not a name and a password hash joined by a colon`,
+      })
+      continue
+    }
+    if (!ACCOUNT_NAME.test(name)) {
+      issues.push({
+        name: 'AUTH_BASIC_USERS',
+        message: `the name "${name}" of an entry must match ${ACCOUNT_NAME}`,
+      })
+      continue
+    }
+    if (passwordHash === '') {
+      issues.push({ name: 'AUTH_BASIC_USERS', message: `the password of "${name}" is empty` })
+      continue
+    }
+    const stored = parseStoredPassword(passwordHash)
+    if (stored.kind === 'malformed') {
+      issues.push({
+        name: 'AUTH_BASIC_USERS',
+        message: `the password of "${name}" starts like a hash and is not well formed; hash it again with bun run hash-password`,
+      })
+      continue
+    }
+    if (isProduction && stored.kind === 'plaintext') {
+      issues.push({
+        name: 'AUTH_BASIC_USERS',
+        message: `the password of "${name}" is in plain text; production starts only with hashed passwords (bun run hash-password)`,
       })
       continue
     }
@@ -211,7 +246,7 @@ export function parseConfig(env: Record<string, string | undefined>): ConfigResu
     }
   }
 
-  const basicUsers = parseBasicUsers(value.AUTH_BASIC_USERS, issues)
+  const basicUsers = parseBasicUsers(value.AUTH_BASIC_USERS, issues, isProduction)
   if (issues.length > 0) return { issues }
 
   const endpoint = value.S3_ENDPOINT ?? (isProduction ? undefined : LOCAL_S3_ENDPOINT)

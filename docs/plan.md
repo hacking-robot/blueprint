@@ -8,7 +8,7 @@ owners: [blueprint]
 authors: [david]
 created: 2026-11-29
 updated: 2026-11-29
-revision: 1
+revision: 3
 tags: [plan, releases, roadmap, blueprint]
 classification: internal
 summary: >-
@@ -28,8 +28,8 @@ Requirements are in [prd.md](prd.md), the design in [architecture.md](architectu
 
 | Release | State on 2026-11-29 |
 |---|---|
-| R0, the skeleton | Built. Not committed. The CI workflow is written and has not run on GitHub |
-| R1, Store | Not started |
+| R0, the skeleton | Built, committed and pushed on 2026-11-29 (`77c8abd`). The CI workflow was green on its first run on GitHub |
+| R1, Store | Started on 2026-11-29. R1.1, principals, is built and not committed; the other slices are open |
 | R2, Retrieve | Not started |
 | R3, Connect | Not started |
 
@@ -64,7 +64,7 @@ Requirements are in [prd.md](prd.md), the design in [architecture.md](architectu
 | R0.8 Readiness | `/readyz` names each dependency and why it is not ready |
 | R0.9 Image and Compose | Both profiles, one-shot `s3-init` and `migrate`, watch mode |
 | R0.10 Distroless image | Works, 770 MB against 868 MB; slim stays the default |
-| R0.11 CI workflow | Written; its image steps were run by hand |
+| R0.11 CI workflow | Green on its first run on GitHub: three jobs in under two minutes |
 
 Measured: 83 tests in about 8 seconds; 100 % of functions and 99.45 % of lines covered. R0 also delivered FR-X1, FR-X2, FR-O2 and FR-O7. FR-X4, additive changes only, is a rule that the OpenAPI snapshot enforces from here on.
 
@@ -154,7 +154,6 @@ Also in R2, outside the slices: the golden query set is collected during the pil
 
 ## 9. What is not verified
 
-- The CI workflow on GitHub. It needs the first push.
 - The S3 contract test against a real bucket.
 - A call to the real Bedrock service. First task of R2.
 - Everything of the portal. Nothing is built. The sign-in page and the CloudFront settings of ui.md are a design.
@@ -162,15 +161,16 @@ Also in R2, outside the slices: the golden query set is collected during the pil
 
 ## 10. Decisions the plan waits for
 
+The repository was made private on 2026-11-29, which settled whether it may hold the documents marked internal.
+
 | # | Decision | Blocks |
 |---|---|---|
-| 1 | May the public repository hold the documents marked internal, or does it become private? | The first push |
-| 2 | Which registry holds the image for EC2: Amazon ECR or GitHub Container Registry? | The shared deployment |
-| 3 | Which frontend stack? (ui.md, Q1) | P3, and every portal screen after it |
-| 4 | The names of the three settings (ui.md, Q7) | P2, R2.15 |
-| 5 | For a portal hosted on its own: does the API allow its origin directly, or does one CloudFront distribution sit in front of both? (ui.md, Q6) | R2.15 |
-| 6 | Does static hosting of the portal belong to R2, as written here, or to R1? | R2.15 |
-| 7 | How do subscriptions to document changes work? | R3.6 |
-| 8 | The shape of the deployment on EC2: one instance or several, and what terminates TLS | The shared deployment |
-| 9 | The sign-in page of ui.md, section 7.7 | P3 |
-| 10 | The questions Q2, Q3, Q5 and Q8 of ui.md | The portal |
+| 1 | Which registry holds the image for EC2: Amazon ECR or GitHub Container Registry? | The shared deployment |
+| 2 | Which frontend stack? (ui.md, Q1) | P3, and every portal screen after it |
+| 3 | The names of the three settings (ui.md, Q7) | P2, R2.15 |
+| 4 | For a portal hosted on its own: does the API allow its origin directly, or does one CloudFront distribution sit in front of both? (ui.md, Q6) | R2.15 |
+| 5 | Does static hosting of the portal belong to R2, as written here, or to R1? | R2.15 |
+| 6 | How do subscriptions to document changes work? | R3.6 |
+| 7 | The shape of the deployment on EC2: one instance or several, and what terminates TLS | The shared deployment |
+| 8 | The sign-in page of ui.md, section 7.7 | P3 |
+| 9 | The questions Q2, Q3, Q5 and Q8 of ui.md | The portal |

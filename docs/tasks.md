@@ -8,7 +8,7 @@ owners: [blueprint]
 authors: [david]
 created: 2026-11-29
 updated: 2026-11-29
-revision: 1
+revision: 3
 tags: [tasks, checklist, blueprint]
 classification: internal
 summary: >-
@@ -22,9 +22,9 @@ The order, and the reason for it, are in [plan.md](plan.md). A task is done when
 
 ## Now
 
-- [ ] **Commit and push.** R0 is built and sits uncommitted in the working tree. The product owner decides first whether the public repository may hold `docs/` (plan.md, decision 1). Done when the first push is on GitHub.
-- [ ] **The first run of CI.** Done when the workflow is green on GitHub, or its failures are fixed.
-- [ ] **The decisions of plan.md section 10**, each by the time it starts to block a task.
+- [x] **Commit and push.** Pushed on 2026-11-29 as `77c8abd`, 55 files, after the repository was made private.
+- [x] **The first run of CI.** Green on its first run on 2026-11-29: lint, types and 83 tests in 44 s; the Compose file; the image built, embedding with no network and starting with production settings, in 93 s.
+- [ ] **The decisions of plan.md section 10**, each by the time it starts to block a task. The question of the public repository is settled: it is private.
 
 ## R0 — the skeleton
 
@@ -40,12 +40,12 @@ Built on 2026-11-29.
 - [x] R0.8 `/readyz`
 - [x] R0.9 Image and Compose stack with the `infra` and `app` profiles
 - [x] R0.10 Distroless image: works; slim stays the default
-- [x] R0.11 CI workflow: written, not yet run on GitHub
+- [x] R0.11 CI workflow: green on GitHub on its first run
 
 ## R1 — Store, API track
 
-- [ ] **R1.1 Principals.** Service tokens, human accounts, scope middleware, audit events, `GET /v1/whoami`, creating and revoking clients.
-  Done when a token without a scope gets `403`; a production start refuses a plaintext password; `GET /v1/whoami` returns the kind, the name and the scopes of the caller.
+- [x] **R1.1 Principals.** Service tokens, human accounts, scope middleware, audit events, `GET /v1/whoami`, creating and revoking clients.
+  Done when a token without a scope gets `403`; a production start refuses a plaintext password; `GET /v1/whoami` returns the kind, the name and the scopes of the caller. Built on 2026-11-29; all three checked, the last ones against a real PostgreSQL and in the running service.
 - [ ] **R1.2 Header module.** Parsing with positions, a schema per type, defaults, line-based stamping.
   Done when the bytes after the closing `---` are identical before and after a header patch, with CRLF and a BOM included; every error names the field, the line and the column; each example of prd.md section 7.7 is accepted, and refused once one field is made invalid.
 - [ ] **R1.3 Collections.**
@@ -151,7 +151,7 @@ R2 is done when every requirement marked R2 has an integration test and the chec
 - [ ] **R3.4 Presigned upload and download URLs.**
 - [ ] **R3.5 MCP write tools.**
   Done when every tool enforces its scope, and `status: approved` is refused with an explanation.
-- [ ] **R3.6 Subscriptions to document changes.** How they work is a decision still open (plan.md, decision 7).
+- [ ] **R3.6 Subscriptions to document changes.** How they work is a decision still open (plan.md, decision 6).
 - [ ] **R3.7 The search evaluation in CI.**
   Done when nDCG@10 and the zero-result rate are reported by CI.
 - [ ] **R3.P** Portal screens: Import with its report, subscriptions.

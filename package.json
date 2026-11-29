@@ -15,6 +15,8 @@
     "migrate": "bun scripts/migrate.ts",
     "db:generate": "drizzle-kit generate",
     "bootstrap": "bun scripts/bootstrap.ts",
+    "hash-password": "bun scripts/hash-password.ts",
+    "create-client": "bun scripts/create-client.ts",
     "compose:infra": "docker compose up -d --wait postgres s3 && docker compose run --rm s3-init",
     "compose:app": "docker compose --profile app up --build --watch",
     "compose:down": "docker compose --profile app down"

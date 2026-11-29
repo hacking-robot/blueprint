@@ -1,17 +1,11 @@
 import { describe, expect, test } from 'bun:test'
-import pino from 'pino'
-import { createApp } from '../../src/app'
+import { createTestApp } from '../helpers/app'
 
 /** The committed document. API changes show up as a diff of this file. */
 const snapshotPath = new URL('./snapshots/openapi.json', import.meta.url)
 
 async function currentDocument(): Promise<string> {
-  const app = createApp({
-    role: 'api',
-    logger: pino({ level: 'silent' }),
-    readiness: { check: async () => ({ status: 'ok', checks: [] }) },
-  })
-  const response = await app.request('/v1/openapi.json')
+  const response = await createTestApp({ role: 'api' }).app.request('/v1/openapi.json')
   if (response.status !== 200) throw new Error(`OpenAPI route answered ${response.status}`)
   return `${JSON.stringify(await response.json(), null, 2)}\n`
 }

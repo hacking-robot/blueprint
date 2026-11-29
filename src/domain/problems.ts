@@ -1,11 +1,15 @@
 import { HTTPException } from 'hono/http-exception'
-import { PROBLEM_TYPE_BASE } from './service'
+import { PROBLEM_TYPE_BASE, SERVICE_NAME } from './service'
 
 /** Kinds of problem the API reports. Each has one stable `type` URI. */
 export const problemTypes = {
   requestValidation: 'request-validation',
   validation: 'validation',
+  unauthorized: 'unauthorized',
+  forbidden: 'forbidden',
   notFound: 'not-found',
+  conflict: 'conflict',
+  unsupportedMediaType: 'unsupported-media-type',
   timeout: 'request-timeout',
   internal: 'internal',
 } as const
@@ -90,6 +94,47 @@ export const problems = {
       detail: `No ${what} exists at this path or identifier.`,
     }),
 
+  /** No credentials, or credentials that are not recognised. */
+  unauthorized: (detail: string) =>
+    new Problem({
+      status: 401,
+      type: problemTypes.unauthorized,
+      title: 'Unauthorized',
+      detail,
+      // A Bearer challenge, never a Basic one: a Basic challenge makes a browser open its
+      // own sign-in prompt, and the portal has a sign-in page instead (ui.md, section 7.7).
+      headers: { 'WWW-Authenticate': `Bearer realm="${SERVICE_NAME}"` },
+    }),
+
+  /** Credentials that are valid but do not allow this route. */
+  forbidden: (scope: string, held: readonly string[]) =>
+    new Problem({
+      status: 403,
+      type: problemTypes.forbidden,
+      title: 'Forbidden',
+      detail:
+        held.length === 0
+          ? `This route needs the scope "${scope}", which the caller does not have.`
+          : `This route needs the scope "${scope}". The caller has: ${held.join(', ')}.`,
+    }),
+
+  /** A name or path that is already taken by a live record. */
+  conflict: (detail: string) =>
+    new Problem({
+      status: 409,
+      type: problemTypes.conflict,
+      title: 'Conflict',
+      detail,
+    }),
+
+  unsupportedMediaType: () =>
+    new Problem({
+      status: 415,
+      type: problemTypes.unsupportedMediaType,
+      title: 'Unsupported media type',
+      detail: 'Send the body as JSON, with a Content-Type of application/json.',
+    }),
+
   timeout: () =>
     new Problem({
       status: 503,
@@ -107,13 +152,39 @@ export const problems = {
     }),
 } as const
 
+/** The HTTP statuses Hono raises on its own that have a problem type of ours. */
+const httpExceptionTypes: Partial<Record<number, ProblemType>> = {
+  400: problemTypes.requestValidation,
+  401: problemTypes.unauthorized,
+  403: problemTypes.forbidden,
+  404: problemTypes.notFound,
+  409: problemTypes.conflict,
+  415: problemTypes.unsupportedMediaType,
+}
+
 /**
  * Turns anything a handler threw into the problem the client receives. A
- * `Problem` is passed through; any other error becomes an internal problem.
+ * `Problem` is passed through. An exception Hono raised itself, such as the
+ * 400 for a body that is not valid JSON, keeps its status when a problem type
+ * exists for it. Any other error becomes an internal problem, and its message
+ * stays in the log.
  */
 export function toProblem(error: unknown): Problem {
   if (error instanceof Problem) return error
-  if (error instanceof HTTPException && error.cause instanceof Problem) return error.cause
+  if (error instanceof HTTPException) {
+    if (error.cause instanceof Problem) return error.cause
+    const status = error.status
+    const type = httpExceptionTypes[status]
+    if (type !== undefined) {
+      // A 400 of Hono's own is about the body as a whole, such as JSON that does not parse.
+      return new Problem({
+        status,
+        type,
+        title: error.message,
+        ...(status === 400 ? { issues: [{ path: 'body', message: error.message }] } : {}),
+      })
+    }
+  }
   return problems.internal()
 }
 

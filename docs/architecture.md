@@ -8,7 +8,7 @@ owners: [blueprint]
 authors: [david]
 created: 2026-11-29
 updated: 2026-11-29
-revision: 10
+revision: 12
 approved_by: david
 approved_at: 2026-11-29
 tags: [architecture, bun, docker, hono, mastra, postgres, s3, mcp, search, portal]
@@ -126,7 +126,7 @@ Verified in release R0 on the real project (2026-11-29): `bun check` type-checks
 
 The server is Bun's own, `Bun.serve({ port, fetch: app.fetch, maxRequestBodySize })`. Hono's `fetch` handler plugs into it directly, so `@hono/node-server` is no longer needed. The one Node-specific seam is the Mastra MCP server, whose `startHTTP()` takes Node request and response objects; section 8 shows the small adapter that bridges it. `@hono/node-server` also works inside Bun, as a fallback.
 
-API documentation comes from `hono-openapi` 1.6.0 with `@hono/standard-validator` and `@scalar/hono-api-reference`. It validates with Zod 4 and emits OpenAPI 3.1 from the same schemas. `@mastra/core` already depends on `hono-openapi`. Version 1.6 has neither `OpenAPIHono` nor `createRoute`: a route is described with `describeRoute` on a plain `Hono`, validated with `validator` and a hook, and the document is served by `openAPIRouteHandler`. Without the hook, a request that fails validation gets Hono's own `{ success, error, data }` body instead of problem details. The documentation page loads Scalar from jsDelivr, pinned to 1.85.0, so it needs a network; its content security policy allows that one script. Hono middleware in use: `basic-auth`, `bearer-auth` (with its `verifyToken` hook), `body-limit`, `cors`, `secure-headers`, `request-id`, `timeout`.
+API documentation comes from `hono-openapi` 1.6.0 with `@hono/standard-validator` and `@scalar/hono-api-reference`. It validates with Zod 4 and emits OpenAPI 3.1 from the same schemas. `@mastra/core` already depends on `hono-openapi`. Version 1.6 has neither `OpenAPIHono` nor `createRoute`: a route is described with `describeRoute` on a plain `Hono`, validated with `validator` and a hook, and the document is served by `openAPIRouteHandler`. Without the hook, a request that fails validation gets Hono's own `{ success, error, data }` body instead of problem details. The documentation page loads Scalar from jsDelivr, pinned to 1.85.0, so it needs a network; its content security policy allows that one script. Hono middleware in use: `request-id`, `secure-headers`, `timeout`. The `Authorization` header is parsed by the service itself (D-14). `body-limit` and `cors` come with the first route that reads a body and with the portal on another origin.
 
 `Bun.serve` closes a connection after 10 seconds of silence, including while a handler has not answered yet. The service sets `idleTimeout` to 30 seconds, the same as the timeout of a request, so that a slow request gets a proper answer.
 
@@ -345,27 +345,26 @@ Uploads use `PutObject` with `If-None-Match: *`. AWS documents that, of several 
 
 The approval rule depends on the difference between two kinds of caller (product owner, 2026-11-29: any human who can sign in to the portal may approve; AI cannot). The difference is the credential type.
 
-| Principal | How it authenticates | Can approve |
+| Principal | How it authenticates | May do |
 |---|---|---|
-| **Service client**: AI agents, CI pipelines, integrations, every MCP client | Bearer token stored as a SHA-256 hash with a scope list. Hono's `bearer-auth` middleware calls a `verifyToken` hook that looks the token up in PostgreSQL | Never |
-| **Human user** | HTTP Basic credentials checked against a hardcoded account list (product owner, 2026-11-29) | Yes |
+| **Service client**: AI agents, CI pipelines, integrations, every MCP client | A bearer token, stored in PostgreSQL as its SHA-256 together with a list of scopes | What its scopes say. Never approve |
+| **Human user** | HTTP Basic credentials, checked against a hardcoded account list (product owner, 2026-11-29) | Everything, approval and administration included |
 
-Hono's own `basicAuth` middleware covers the second row without custom authentication code. It takes a `verifyUser` function and calls `onAuthSuccess` with the account name:
+Built in R1.1, and checked against a real PostgreSQL:
 
-```ts
-import { basicAuth } from 'hono/basic-auth'
+**Service tokens.** A token is `bp_` followed by 43 characters, the base64url of 32 random bytes, so that a leaked one is recognisable as ours. `POST /v1/clients` creates a client and returns its token in that one answer. The `clients` table keeps `token_hash`, its SHA-256 as hex, under a unique index. A request with a bearer token is one indexed lookup, so a revoked token stops working at once. `last_used_at` is written when a client is seen, at most once a minute per client, so that recording it is not a write per request. A token of the wrong shape is not looked up.
 
-app.use('/v1/*', async (c, next) => {
-  if (c.req.header('Authorization')?.startsWith('Basic ')) {
-    return await basicAuth({
-      verifyUser: (name, password) => verifyPassword(accounts, name, password),
-      realm: 'blueprint',
-      onAuthSuccess: (c, name) => { c.set('principal', { kind: 'human', name }) },
-    })(c, next)
-  }
-  await authenticateServiceClient(c, next)
-})
-```
+**Human accounts.** A password is stored as a scrypt hash in the form `scrypt$N$r$p$salt$hash`, the last two parts in base64. The cost is in every hash, so it can be raised without a new format. `bun run hash-password` writes an entry and defaults to `N` 2^16, `r` 8, `p` 1: about 70 ms and 64 MiB. Outside production a plain password is tolerated; production refuses to start with one (FR-U8). A value that starts like a hash and is not well formed is refused everywhere.
+
+**A password hash is not computed per request.** Basic credentials travel with every request, and a hash for each would be too slow. A name and password that verified once are therefore trusted again for five minutes, kept under a digest of the pair and never as the password itself. Measured in the running service: the first request of an account took 17 ms at cost 2^14 and the next one 0.5 ms. An unknown name costs the same hash as a wrong password, so that the time a request takes does not reveal which names exist.
+
+**The `Authorization` header is parsed by the service, not by Hono's middleware.** One middleware, `authenticate` in `src/routes/auth.ts`, reads both schemes and stores the principal. It was not built on Hono's `basic-auth` and `bearer-auth`, for two reasons. A failure has to be problem details. And a failure must not carry a `Basic` challenge, which makes a browser open its own sign-in prompt where the portal has a sign-in page (ui.md, section 7.7). A 401 carries `WWW-Authenticate: Bearer realm="blueprint"`.
+
+**Scopes.** `requireScope(scope)` guards a route. A service principal needs the scope in its token. A human account has all of them, because the accounts are few and each belongs to a person (FR-U7; ui.md, question Q2, which the product owner has not confirmed). Listing, creating and revoking clients needs `admin`. The check is given to each route on its own. A `use` without a path, inside a sub-application mounted at `/`, also reaches every route that the parent application registers afterwards; that turned each of them into a 500 until the tests found it.
+
+**Audit.** Creating or revoking a client writes an `audit_events` row in the same transaction, naming the account or the client and the request. An audit event may only name a client that exists; a foreign key enforces it.
+
+**The first token.** Creating a client over the API needs a token or an account already. `bun run create-client --name <name> --scopes <scopes>` creates one straight in the database and prints its token once. Its audit event names the account of the operating system, as `cli:<name>`.
 
 Three things follow from hardcoded accounts:
 
@@ -602,8 +601,8 @@ Derived tables (sections, chunks, links, relations) hold the current revision on
 | `blobs` | `sha256`, `size_bytes`, `media_type`, `ref_count` | Drives garbage collection |
 | `jobs` | `id`, `type`, `payload` jsonb, `status`, `attempts`, `run_at`, `locked_at`, `locked_by`, `last_error` | The queue |
 | `index_profiles` | `id`, `name`, `provider`, `model`, `dimensions`, `chunking` jsonb, `vector_index_name`, `retired_at` | |
-| `clients` | `id`, `name`, `scopes[]`, `token_hash`, `revoked_at`, `last_used_at` | |
-| `audit_events` | `id`, `ts`, `client_id`, `actor`, `action`, `document_id`, `revision`, `request_id`, `detail` jsonb | Append-only |
+| `clients` | `id`, `name`, `scopes[]`, `token_hash`, `revoked_at`, `last_used_at` | `token_hash` is unique. `name` is unique among clients with `revoked_at is null`, so a revoked name can be used again |
+| `audit_events` | `id`, `ts`, `client_id`, `actor`, `action`, `document_id`, `revision`, `request_id`, `detail` jsonb | Append-only. `client_id` references `clients`, so an event can only name a client that exists. Indexed by document, by client and by time |
 
 `documents.header` stores the authored header as validated, including the type block. Facet columns are promoted from it on write so that filters are ordinary indexed columns.
 
@@ -814,7 +813,9 @@ Conventions:
 
 - **Cross-origin requests.** Only a portal hosted on another origin needs them (D-17). For the origins listed in `PORTAL_ORIGINS`, `/v1` answers the browser's preflight request and allows the `Authorization` header, the methods the API offers, and the response headers the portal reads: `ETag`, `X-Request-Id`, `Retry-After` and `Content-Disposition`. `/mcp`, `/docs`, `/healthz` and `/readyz` are not opened, and no other origin is answered.
 
-- **Errors** are RFC 9457 problem details. Validation adds an `errors` array with `path`, `message`, `line` and `column`.
+- **Credentials.** Every route under `/v1` needs them, except the OpenAPI document: `Authorization: Bearer <token>` for a service client, `Authorization: Basic <credentials>` for a person (D-14). Without valid credentials the answer is a 401 problem with `WWW-Authenticate: Bearer realm="blueprint"`. A caller without the scope of a route gets a 403 problem that names the scope. A route under `/v1` that does not exist answers 401 to a caller without credentials, so that the routes are not listed to anyone who asks.
+- **Bodies.** A body is JSON with a `Content-Type` of `application/json`; anything else is a 415 problem. A body that does not parse is a 400 problem with one issue, `body`. A body that does not match the schema is a 400 problem with one issue per field.
+- **Errors** are RFC 9457 problem details. Validation adds an `errors` array with `path`, `message`, `line` and `column`. The path of an issue starts with where the value was: `body.`, `query.` or `param.`.
 - **Concurrency.** Every document response carries `ETag: "<id>-r<revision>"`. `PUT` and `PATCH` honour `If-Match` and return `412` on mismatch.
 - **Content.** Markdown is served as `text/markdown; charset=utf-8`. JSON responses never inline full content.
 - **Pagination.** Keyset pagination with an opaque cursor.
@@ -871,7 +872,7 @@ Example of a validation error:
 | `MASTRA_FASTEMBED_THREADS` | CPU threads per loaded local model |
 | `EMBEDDING_CACHE_DIR` | Where the local embedding model is cached. The image sets it to a directory owned by the service user |
 | `CHAT_PROVIDER`, `ZHIPU_API_KEY` | For future chat-model features: `glm-coding-plan` in development, `bedrock` in production |
-| `AUTH_BASIC_USERS` | Human accounts for the portal as `name:password-hash` pairs. Hardcoded for now, one account per person |
+| `AUTH_BASIC_USERS` | Human accounts for the portal, as `name:password-hash` pairs. `bun run hash-password --name <name>` writes an entry. The password is a scrypt hash, `scrypt$N$r$p$salt$hash`; outside production it may be in plain text. One account per person. Hardcoded for now |
 | `PUBLIC_BASE_URL` | Base of rewritten links. Required in production |
 | `PORTAL_ENABLED` | Serve the portal from the API's origin (D-17). Off by default. Not built until R1 |
 | `PORTAL_API_BASE_URL` | The backend the portal calls. Empty means the API's own origin. The API writes the value into the portal's `config.json`. Not built until R1 |
@@ -896,7 +897,9 @@ Outside production, the variables have defaults that match the services of the C
 | Reindex after a bug in the indexer | `POST /v1/admin/reindex` with a document, a collection or everything. Safe to repeat |
 | Stuck queue | Jobs parked as `dead` keep their `last_error`. Fix the cause and re-enqueue |
 | Recover a deleted document | Restore within retention, or from a version if purged later than retention |
-| Rotate a human password | Replace its hash in `AUTH_BASIC_USERS` and restart. Service tokens are unaffected |
+| Add a service client | A person signs in and calls `POST /v1/clients`, or uses Admin in the portal. For the first client, or from a pipeline: `bun run create-client --name <name> --scopes <scopes>`. The token is shown once |
+| Revoke a service client | `DELETE /v1/clients/{id}`. Its token stops working at once |
+| Add or change a human account | `bun run hash-password --name <name>` writes the entry for `AUTH_BASIC_USERS`. Put the entry in the configuration and restart. Service tokens are unaffected |
 | Free storage | Run blob garbage collection: decrement `ref_count` when versions are purged, delete S3 objects at zero after a grace period |
 | Recover a deleted or damaged blob | With bucket versioning, list the versions of the key and restore the non-current version whose SHA-256 matches the one recorded in `blobs`. Without versioning, restore from backup |
 | Remove content permanently | Run garbage collection with `GC_MODE=hard`, which deletes specific object versions |
@@ -921,8 +924,12 @@ Outside production, the variables have defaults that match the services of the C
 bun install                 # installs exactly what bun.lock records
 bun run compose:infra       # Compose profile "infra": PostgreSQL and RustFS in containers
 bun run migrate
-bun run dev                 # the service on the host, with hot reload
+bun run create-client --name my-pipeline --scopes docs:read,docs:write   # the first service token, shown once
+bun run hash-password --name alice                                      # an entry for AUTH_BASIC_USERS
+AUTH_BASIC_USERS=alice:scrypt$… bun run dev                             # the service on the host, with hot reload
 ```
+
+From here on every route under `/v1` needs credentials, except the OpenAPI document: a service token for an application or an agent, an account for a person. Without them `/v1/whoami` answers 401.
 
 For everything in containers, `bun run compose:app` runs `docker compose --profile app up --watch`.
 
@@ -933,19 +940,19 @@ src/                 the API, at the repository root
   main.ts            entry: configuration, the Hono application, Bun.serve
   config.ts          environment validated with Zod
   app.ts             Hono application: middleware and routes
-  routes/            HTTP adapters
+  routes/            HTTP adapters: auth.ts (identify the caller, check a scope), whoami, clients, meta, validation
   mcp/               MCP server, tools and resources (R2)
-  domain/            types, header schemas, errors
-  services/          document, asset, collection and search use cases
+  domain/            types, errors, identifiers; auth/ holds scopes, principals, password hashes and service tokens
+  services/          auth/ is the service for clients and tokens (R1.1); document, asset, collection and search follow
   markdown/          parse, header, outline, references, rewrite
   indexing/          pipeline, chunker, queue
   search/            keyword, semantic, fusion
-  storage/           database schema, migrations runner, blob store, readiness
+  storage/           blob store, readiness; db/ holds the table definitions, the migrations runner and the queries for clients and audit events
   obs/               logging, tracing
 web/                 the portal (from R1; ui.md, section 13.1)
 packages/schemas/    header schemas and API types shared by the API and the portal (from R1)
 drizzle/             migrations
-scripts/             bootstrap (bucket), migrate, download-model
+scripts/             bootstrap (bucket), migrate, download-model, hash-password, create-client
 test/                unit, contract, integration, fixtures
 .github/workflows/   ci.yml: lint, types, tests, Compose file, image
 Dockerfile           one image for every role, with the portal's files from R1 on (D-16)
@@ -958,7 +965,7 @@ bunfig.toml          test, coverage and minimumReleaseAge settings
 
 | Layer | Tool | Scope |
 |---|---|---|
-| Unit | `bun test` | Header schemas, Markdown extraction, link resolution, fusion. In R0: configuration, error responses, and the blob store against a recording stand-in for the S3 API |
+| Unit | `bun test` | Header schemas, Markdown extraction, link resolution, fusion. So far: configuration, error responses, password hashes and the credential cache, service tokens, the table definitions, and the blob store against a recording stand-in for the S3 API |
 | Contract | `bun test` | OpenAPI snapshot, MCP `tools/list` snapshot, and S3 behaviour: 19 checks of the blob store against RustFS in a container, which also run against a real bucket through `S3_CONTRACT_*` variables |
 | Integration | `bun test` with Testcontainers 12.2 and the pgvector and RustFS images | Every write and search flow against real stores, in containers started per run. Verified under Bun in R0 |
 | Evaluation | `bun test` | Golden queries, nDCG@10 (R3) |
@@ -996,8 +1003,8 @@ The portal is built against the same releases; its screens per release are liste
 
 | Release | Architecture elements |
 |---|---|
-| R0 | Service skeleton on Bun, configuration, Dockerfile and Compose profiles, image build in CI, migrations, health checks, OpenAPI scaffold, **S3 contract test** (put, conditional put, streaming get, checksums, presigned URLs, versioning). Built on 2026-11-29; the CI workflow has not run on GitHub yet |
-| R1 | Collections, documents, header validation and stamping, versions, assets, the queue and the indexer (sections, references, keyword rows), listing, link rewriting, service tokens and audit, Basic authentication for human users and human-only approval; the portal's two settings and its serving by the API (D-17) |
+| R0 | Service skeleton on Bun, configuration, Dockerfile and Compose profiles, image build in CI, migrations, health checks, OpenAPI scaffold, **S3 contract test** (put, conditional put, streaming get, checksums, presigned URLs, versioning). Built on 2026-11-29 and pushed as `77c8abd`; the CI workflow was green on its first run on GitHub |
+| R1 | Collections, documents, header validation and stamping, versions, assets, the queue and the indexer (sections, references, keyword rows), listing, link rewriting, service tokens and audit, Basic authentication for human users and human-only approval; the portal's two settings and its serving by the API (D-17). Service tokens, human accounts, scopes and audit events are built (R1.1, 2026-11-29) |
 | R2 | Embeddings (Bedrock in production, local in development) and the vector index, semantic and hybrid search, backlinks and issues, facets, reindex, blob garbage collection, MCP read tools and resources, metrics; static hosting of the portal and cross-origin calls (`PORTAL_ORIGINS`) |
 | R3 | MCP write tools, bulk import, presigned URLs, idempotent create, batch upsert, change subscriptions, search evaluation |
 
@@ -1033,6 +1040,8 @@ At 13 sections per second, 100,000 sections take about two hours per indexer pro
 | A portal hosted on another origin | Only the origins in `PORTAL_ORIGINS` are answered. The credentials are sent by the portal's own code, never in cookies, so another site cannot use a signed-in browser. None of this is built or tried |
 | The portal's files are served by the API from R1 on | They are static files with their own caching; the API's content security policy for its own pages does not apply to them, and the portal sets its own (ui.md, section 13.3) |
 | Compose 5.0.2 ends `watch` with a panic when interrupted | Harmless: the containers stay up. Start `watch` again |
+| A scope check registered with `use` reaches routes it was not meant for | Each check is given to its routes by hand, and every route has a test with and without credentials (D-14) |
+| An attacker guesses a password | Each wrong guess costs a full scrypt hash, about 70 ms at the default cost, and nothing is cached for it. Locking an account after failures comes with the rate limits of R2 |
 
 ## 14. Verification log
 
@@ -1058,7 +1067,7 @@ At 13 sections per second, 100,000 sections take about two hours per indexer pro
 | `@ai-sdk/amazon-bedrock` exposes `embedding()` and lists Titan, Nova and Cohere embed models | Published type definitions of 5.0.150 |
 | The GLM Coding Plan lists chat models and MCP tools, no embedding model | Z.ai documentation and Mastra's provider catalog |
 | Titan Text Embeddings V2 supports in-region inference in `us-east-2` and is not on the Legacy or end-of-life list | AWS regional availability and lifecycle pages |
-| Hono's `basicAuth` takes `verifyUser` and `onAuthSuccess` | Published type definitions of `hono` 4.13.23 |
+| Hono's `basic-auth` always answers a failure with a `Basic` challenge and a body that is not problem details; `bearer-auth` takes a `verifyToken` hook | Published type definitions of `hono` 4.13.23. The service parses the header itself, for these two reasons (D-14) |
 | Bedrock embedding through Mastra: signed request, `us-east-2` endpoint, `dimensions` in the body | Runtime test with a mocked Bedrock response |
 | **Not verified at runtime:** a call to the real Bedrock service | Needs AWS credentials. First task of R2 |
 | Embedding latency and memory | Runtime tests on the development laptop under load, and inside the image |
@@ -1071,9 +1080,14 @@ At 13 sections per second, 100,000 sections take about two hours per indexer pro
 | S3 behaviour through the repository's own blob store | 19 checks against RustFS 1.0.7 in R0, all passed, among them eight concurrent writers of one key and content refused for a wrong SHA-256 |
 | `hono-openapi` 1.6.0 under Bun with Zod 4 | The OpenAPI route and its snapshot test of R0 |
 | Bun's `minimumReleaseAge` against an exactly pinned dependency | The first install of the real project was blocked on `@ai-sdk/anthropic@4.0.111`, which the pinned Bedrock package requires exactly (D-01) |
-| **Not verified:** the CI workflow on GitHub | Written in R0. Its two image steps were run by hand against the local image; the workflow itself needs a push |
+| The CI workflow on GitHub | Green on its first run on 2026-11-29, for commit `77c8abd`: lint, types and 83 tests in 44 s; the Compose file; the image built, computed an embedding with no network and started with production settings, in 93 s |
 | **Not verified:** the S3 contract test against a real bucket | Reads `S3_CONTRACT_*` variables; needs a bucket |
 | **Not verified:** anything of the portal | Nothing is built. The sign-in page and the CloudFront settings of ui.md are a design |
+| Service tokens, human accounts, scopes and audit events against PostgreSQL (R1.1) | 11 integration checks on 2026-11-29: a token identifies its client and is stored only as a hash; `last_used_at` is written once per interval; a second live client of the same name gets a 409; a revoked token is refused; every creation and revocation has an audit event attributed to who acted |
+| The routes of R1.1 in the running service | Called over HTTP against the Compose stack on 2026-11-29: 401 with a Bearer challenge; 200 for a person in 17 ms, then 0.5 ms; 403 naming the scope; 201 and 204 for creating and revoking a client; the revoked token refused afterwards |
+| Drizzle wraps the error of the driver | Found by the integration test: a unique violation arrives inside Drizzle's own error, with the database error as its cause, so the 409 was not recognised until the chain of causes was read |
+| A `use` without a path in a sub-application reaches the routes registered after it | Found by the tests of R0 once R1.1 was mounted: every later route answered 500 (D-14) |
+| Hono 4.13.23 answers JSON that does not parse with a 400 of its own | Found by the tests of R1.1. The error handler keeps that status and adds the issue |
 
 ## 15. Sources
 

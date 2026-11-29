@@ -184,6 +184,28 @@ describe('invalid configuration', () => {
     })
   })
 
+  test('refuses a password hash that is not well formed, and does not repeat it', () => {
+    const result = parseConfig({ AUTH_BASIC_USERS: 'alice:scrypt$65536$8$1$oops' })
+    expect(result).toMatchObject({
+      issues: [{ name: 'AUTH_BASIC_USERS', message: expect.stringContaining('not well formed') }],
+    })
+    expect(JSON.stringify(result)).not.toContain('oops')
+  })
+
+  test('refuses an empty password and an account name that is not a slug', () => {
+    const result = parseConfig({ AUTH_BASIC_USERS: 'alice:, Alice:pw' })
+    expect('issues' in result && result.issues.map((issue) => issue.message)).toEqual([
+      'the password of "alice" is empty',
+      expect.stringContaining('"Alice"'),
+    ])
+  })
+
+  test('accepts a plain password outside production, for the local stack', () => {
+    expect(configOf({ AUTH_BASIC_USERS: 'alice:correct horse' }).auth.basicUsers).toEqual([
+      { name: 'alice', passwordHash: 'correct horse' },
+    ])
+  })
+
   test('loadConfig stops start-up with every problem in the message', () => {
     let thrown: unknown
     try {

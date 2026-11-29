@@ -12,8 +12,12 @@ import { problemResponse, problems, toProblem } from './domain/problems'
 import { SERVICE_VERSION } from './domain/service'
 import { requestLogging } from './obs/http'
 import type { Logger } from './obs/logger'
+import { authenticate, type PasswordVerifier } from './routes/auth'
+import { clientRoutes } from './routes/clients'
 import { metaRoutes } from './routes/meta'
-import { internalProblem, jsonContent } from './routes/openapi'
+import { internalProblem, jsonContent, securitySchemes } from './routes/openapi'
+import { whoamiRoute } from './routes/whoami'
+import type { AuthService } from './services/auth/service'
 import type { Readiness } from './storage/readiness'
 
 /** A request that has not been answered after this long gets a 503. */
@@ -29,6 +33,8 @@ export interface AppDeps {
   role: Config['role']
   logger: Logger
   readiness: Readiness
+  auth: AuthService
+  verifyPassword: PasswordVerifier
   /** Defaults to `REQUEST_TIMEOUT_MS`. Tests pass a shorter one. */
   requestTimeoutMs?: number
 }
@@ -68,7 +74,7 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
     '/v1/openapi.json',
     describeRoute({
       summary: 'The OpenAPI document',
-      description: 'The OpenAPI 3.1 description of this API.',
+      description: 'The OpenAPI 3.1 description of this API. It needs no credentials.',
       tags: ['Meta'],
       responses: {
         200: {
@@ -89,9 +95,16 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
           description:
             'Stores, versions, indexes and searches R&D documents and their files for applications, agents and people.',
         },
+        components: { securitySchemes },
       },
     }),
   )
+
+  // Everything under /v1 that is registered from here on needs credentials. The
+  // document above stays public because it was registered first.
+  app.use('/v1/*', authenticate({ auth: deps.auth, verifyPassword: deps.verifyPassword }))
+  app.route('/', whoamiRoute())
+  app.route('/', clientRoutes({ auth: deps.auth }))
 
   app.onError((error, c) => {
     const problem = toProblem(error)

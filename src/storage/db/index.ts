@@ -1,9 +1,18 @@
+import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres'
 import type { Pool } from 'pg'
 import pg from 'pg'
 import type { Logger } from 'pino'
+import * as schema from './schema'
+
+export type Db = NodePgDatabase<typeof schema>
+
+/** Anything that runs queries: the database, or a transaction inside one. */
+export type Executor = Pick<Db, 'select' | 'insert' | 'update' | 'delete'>
 
 export interface Database {
   pool: Pool
+  /** The typed query builder over the same pool. */
+  db: Db
   /** Resolves when a query can be run. */
   ping(): Promise<void>
   close(): Promise<void>
@@ -24,6 +33,7 @@ export function createDatabase(connectionString: string, logger: Logger): Databa
   pool.on('error', (error) => logger.error({ err: error }, 'database client error'))
   return {
     pool,
+    db: drizzle(pool, { schema }),
     async ping() {
       await pool.query('select 1')
     },

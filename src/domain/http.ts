@@ -1,5 +1,6 @@
 import type { Context } from 'hono'
 import type { Logger } from 'pino'
+import type { Principal } from './auth/principal'
 
 /** What every handler can read from the request context. */
 export type AppEnv = {
@@ -8,6 +9,8 @@ export type AppEnv = {
     requestId: string
     /** Logger that carries the request ID, so every line of a request can be found together. */
     logger: Logger
+    /** Who called. Set by the authentication middleware, so it exists on every route under `/v1` except the OpenAPI document. */
+    principal: Principal
   }
 }
 
