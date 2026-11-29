@@ -15,6 +15,13 @@
       "when": 1795977690398,
       "tag": "0001_principals",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1795991993850,
+      "tag": "0002_collections",
+      "breakpoints": true
     }
   ]
 }

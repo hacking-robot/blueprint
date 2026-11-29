@@ -65,10 +65,17 @@ export interface Approval {
   readonly at: Date
 }
 
+/** What the service holds about a collection: it is absent, it is active, or it is archived and takes no new document. */
+export type CollectionState = 'active' | 'archived' | 'missing'
+
 /** What exists, for the references a header makes (FR-H8). */
 export interface ReferenceIndex {
-  /** Whether a collection exists, by its address, such as `applications/checkout`. */
-  collection(address: string): boolean | Promise<boolean>
+  /**
+   * The state of a collection, by its address, such as `applications/checkout`.
+   * An archived collection exists: a header may still name it in a block, but
+   * a new document cannot be placed in it (FR-C2).
+   */
+  collection(address: string): CollectionState | Promise<CollectionState>
   /** Whether a document exists, by its id, or by its absolute path without the leading slash. */
   document(reference: string): boolean | Promise<boolean>
 }
@@ -784,6 +791,11 @@ interface Reference {
  * it names that does not exist is a warning (FR-H8), returned here. The index
  * is asked once about each collection and once about each document, however
  * many ways the header has of writing it.
+ *
+ * The collection of the document itself has a rule more: an archived
+ * collection takes no new document (FR-C2). A document that exists already is
+ * not stopped by its collection being archived, and a block may name an
+ * archived collection, because the documents in it stay readable.
  */
 async function checkReferences(
   header: EffectiveHeader,
@@ -793,14 +805,34 @@ async function checkReferences(
 ): Promise<HeaderIssue[]> {
   const { collections, documents } = referencesOf(header)
   const warnings: HeaderIssue[] = []
-  const asked = new Set<string>()
+  // The state of each collection is asked for once, whatever the header has of writing it.
+  const states = new Map<string, CollectionState>()
+  const stateOf = async (address: string): Promise<CollectionState> => {
+    const known = states.get(address)
+    if (known !== undefined) return known
+    const state = await context.references.collection(address)
+    states.set(address, state)
+    return state
+  }
+
+  const own = header.collection
+  const ownState = await stateOf(own)
+  if (ownState === 'missing') {
+    refuse(['collection'], `names a collection that does not exist: ${own}`)
+  } else if (ownState === 'archived' && context.stored === undefined) {
+    refuse(
+      ['collection'],
+      'is archived, and an archived collection takes no new documents. Create the document in a collection that is active',
+    )
+  }
   for (const { path, value } of collections) {
-    if (asked.has(value)) continue
-    asked.add(value)
-    if (!(await context.references.collection(value))) {
+    if (states.has(value)) continue
+    if ((await stateOf(value)) === 'missing') {
       refuse(path, `names a collection that does not exist: ${value}`)
     }
   }
+
+  const asked = new Set<string>()
   for (const { path, value } of documents) {
     const reference = documentReferenceIn(value, context.path)
     if (asked.has(reference)) continue
@@ -817,7 +849,7 @@ async function checkReferences(
   return warnings
 }
 
-/** The references of a header, each with the path of its field. */
+/** The references a header makes outside its own `collection`: the collections its block names, and the documents it names. */
 function referencesOf(header: EffectiveHeader): {
   collections: Reference[]
   documents: Reference[]
@@ -835,7 +867,6 @@ function referencesOf(header: EffectiveHeader): {
     }
   }
 
-  one(collections, ['collection'], header.collection)
   const blockType = header.type
   const block = (header as unknown as Record<string, unknown>)[blockType] as Record<string, unknown>
   for (const [field, kind] of Object.entries(blockReferences[blockType])) {

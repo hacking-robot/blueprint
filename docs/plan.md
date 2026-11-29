@@ -8,7 +8,7 @@ owners: [blueprint]
 authors: [david]
 created: 2026-11-29
 updated: 2026-11-29
-revision: 10
+revision: 11
 tags: [plan, releases, roadmap, blueprint]
 classification: internal
 summary: >-
@@ -32,7 +32,7 @@ Requirements are in [prd.md](prd.md), the design in [architecture.md](architectu
 | Release | State on 2026-11-29 |
 |---|---|
 | R0, the skeleton | Built, committed and pushed on 2026-11-29 (`77c8abd`). The CI workflow was green on its first run on GitHub |
-| R1, Store | Started on 2026-11-29. R1.1, principals, is built and pushed (`a09fad9`), and the CI workflow was green on it. R1.2, the header module, and R1.D1, the home of the documentation, are pushed as `8c14400`, and the CI workflow was green on it. R1.2 and R1.D1 were reviewed on 2026-11-29: the defects of R1.2 are fixed and pushed as `036657f`; those of R1.D1 are fixed, with a test for each, and not committed (tasks.md, Now). The other slices are open |
+| R1, Store | Started on 2026-11-29. R1.1, principals, is built and pushed (`a09fad9`), and the CI workflow was green on it. R1.2, the header module, and R1.D1, the home of the documentation, are pushed as `8c14400`, and the CI workflow was green on it. R1.2 and R1.D1 were reviewed on 2026-11-29: the defects of R1.2 are fixed and pushed as `036657f`, and those of R1.D1 as `b572440`, each with a test for each and the CI workflow green. R1.3, collections, is built on 2026-11-29 and not committed (tasks.md, Now). The other slices are open |
 | R2, Retrieve | Not started |
 | R3, Connect | Not started |
 
@@ -112,7 +112,7 @@ The order has four reasons. Principals come first because every write must recor
 
 Three documents, one for each kind of user (prd.md, section 8.15). The **API reference** is generated from the code and shown at `/docs`. The **developer guide** and the **user manual** are written by hand.
 
-The reference has been served since R0.5, with a snapshot test. Since R1.D1 (2026-11-29) each of its seven operations has a summary, a description and an example, a test refuses an operation without them, and another sends each example to the service and checks that the answer has its shape. Its introduction is still one sentence, which R1.D2 writes.
+The reference has been served since R0.5, with a snapshot test. Since R1.D1 (2026-11-29) each of its operations has a summary, a description and an example, a test refuses an operation without them, and another sends each example to the service and checks that the answer has its shape. R1.3 was the first slice to add operations under that rule, five of them, and the first to write its page with its code, `docs/guide/collections.md`. Its introduction is still one sentence, which R1.D2 writes.
 
 The **developer guide** lives in `docs/guide/` and the **user manual** in `docs/manual/`, as Markdown in this repository, read on GitHub (decision 11, built on its proposal). The README links to the three documents. Three checks run with the code, as `bun test`: every link of the README and of `docs/` resolves, to a file and to a heading; every example of the guide gets the answer it shows; and the reference is complete as above. The conventions of an example are in the guide's index page.
 
@@ -206,3 +206,6 @@ The repository was made private on 2026-11-29, which settled whether it may hold
 | 11 | Where are the user manual and the developer guide read? The repository is private, so Markdown read on GitHub reaches only those with access to it. A site built from the same files reaches everyone who has an account. Proposal: GitHub for R1, because the accounts are a small trusted list (ui.md, Q2), and a site when a reader cannot reach the repository | R1.D1, R1.D4 |
 | 12 | Which tool shows the API reference: Scalar, as built in R0.5, or another, such as Swagger UI, Redoc or Stoplight Elements? Each shows the same OpenAPI document, so the choice can be changed without touching a route. Proposal: keep Scalar | Nothing. It can be changed at any time |
 | 13 | Do those who deploy and run the service need a fourth document, an operations guide grown from the configuration and the runbooks of architecture.md (sections 11.1 and 11.3)? Proposal: yes, written with the shared deployment | The shared deployment |
+| 14 | Can an archived collection be taken back? R1.3 has no operation for it: a slug is never reused, and nothing in the table stands in the way. Proposal: add `POST /v1/collections/{kind}/{slug}/restore`, as a deleted document has one, when someone archives by mistake | Nothing. It can be added at any time |
+| 15 | Does the scope `admin` include `collections:admin`, and `docs:read`? Today every scope is literal, as R1.1 built it: a client that manages collections needs `docs:read,collections:admin`, and one with `admin` alone cannot read a collection. Proposal: keep the scopes literal, so that each grant says exactly what it allows | Nothing |
+| 16 | May a document of an archived collection still be changed? R1.3 lets it: the header module refuses a new document in an archived collection and nothing else, which is all that FR-C2 asks. Proposal: keep it; R1.4 and R1.5 can refuse a change if the product owner wants an archive to be frozen | Nothing |

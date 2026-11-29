@@ -350,6 +350,309 @@
             ]
           }
         ]
+      },
+      "Collection": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "initiative",
+              "application",
+              "infrastructure"
+            ]
+          },
+          "slug": {
+            "type": "string"
+          },
+          "address": {
+            "type": "string",
+            "description": "How a header names the collection: its segment and its slug, as applications/checkout."
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "owners": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "default_classification": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "public",
+                  "internal",
+                  "confidential",
+                  "restricted"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "labels": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "archived"
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+          },
+          "archived_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the collection was archived. Null while it is active."
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "slug",
+          "address",
+          "name",
+          "description",
+          "owners",
+          "default_classification",
+          "labels",
+          "status",
+          "created_at",
+          "updated_at",
+          "archived_at"
+        ],
+        "additionalProperties": false
+      },
+      "CollectionList": {
+        "type": "object",
+        "properties": {
+          "collections": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Collection"
+            }
+          }
+        },
+        "required": [
+          "collections"
+        ],
+        "additionalProperties": false
+      },
+      "SingleCollection": {
+        "type": "object",
+        "properties": {
+          "collection": {
+            "$ref": "#/components/schemas/Collection"
+          }
+        },
+        "required": [
+          "collection"
+        ],
+        "additionalProperties": false
+      },
+      "CreateCollectionRequest": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "initiative",
+              "application",
+              "infrastructure"
+            ],
+            "description": "The kind of the collection. A URL writes it as its address segment: initiatives, applications or infrastructure."
+          },
+          "slug": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "description": "Names the collection in the address of its documents, and in the URL of the collection. It is never changed, and never given to another collection."
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300,
+            "description": "The name, as people read it."
+          },
+          "description": {
+            "description": "What the collection is about.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "owners": {
+            "minItems": 1,
+            "maxItems": 10,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+            },
+            "description": "The teams or people accountable for it, 1 to 10."
+          },
+          "default_classification": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "public",
+                  "internal",
+                  "confidential",
+                  "restricted"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What a document of the collection takes when its header names no classification. None means internal."
+          },
+          "labels": {
+            "default": {},
+            "description": "Key/value pairs in the syntax of Kubernetes labels, as on a document.",
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "kind",
+          "slug",
+          "name",
+          "owners"
+        ],
+        "additionalProperties": false,
+        "examples": [
+          {
+            "kind": "application",
+            "slug": "checkout",
+            "name": "Checkout",
+            "description": "The checkout service and its contracts with ledger, pricing and the message bus.",
+            "owners": [
+              "payments-platform"
+            ],
+            "default_classification": "confidential",
+            "labels": {
+              "team": "payments"
+            }
+          }
+        ]
+      },
+      "UpdateCollectionRequest": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 500
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "owners": {
+            "minItems": 1,
+            "maxItems": 10,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+            }
+          },
+          "default_classification": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "public",
+                  "internal",
+                  "confidential",
+                  "restricted"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What a document of the collection takes when its header names no classification. None means internal."
+          },
+          "labels": {
+            "anyOf": [
+              {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "examples": [
+          {
+            "description": "The checkout service: its API, its outbox relay, and its contracts with ledger, pricing and the message bus.",
+            "labels": {
+              "team": "payments",
+              "app.kubernetes.io/name": "checkout"
+            }
+          }
+        ]
       }
     }
   },
@@ -855,6 +1158,623 @@
               "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
               "examples": [
                 "01a228b1-6888-7e41-9a6b-8f2d4c1e9b7a"
+              ]
+            },
+            "required": true
+          }
+        ]
+      }
+    },
+    "/v1/collections": {
+      "get": {
+        "operationId": "getV1Collections",
+        "summary": "List collections",
+        "description": "Every collection, archived ones included, ordered by kind and then by slug. With `kind`, only the collections of that kind. A kind is written as its address segment: initiatives, applications or infrastructure.",
+        "tags": [
+          "Collections"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The collections.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollectionList"
+                },
+                "example": {
+                  "collections": [
+                    {
+                      "id": "01a228b3-4518-7e41-9a6b-8f2d4c1e9b7a",
+                      "kind": "application",
+                      "slug": "checkout",
+                      "address": "applications/checkout",
+                      "name": "Checkout",
+                      "description": "The checkout service and its contracts with ledger, pricing and the message bus.",
+                      "owners": [
+                        "payments-platform"
+                      ],
+                      "default_classification": "confidential",
+                      "labels": {
+                        "team": "payments"
+                      },
+                      "status": "active",
+                      "created_at": "2026-11-29T19:06:07.000Z",
+                      "updated_at": "2026-11-29T19:06:07.000Z",
+                      "archived_at": null
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A query parameter does not match the schema.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or credentials that are not recognised.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is valid, but is not allowed to use this route.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "in": "query",
+            "name": "kind",
+            "schema": {
+              "examples": [
+                "applications"
+              ],
+              "type": "string",
+              "enum": [
+                "initiatives",
+                "applications",
+                "infrastructure"
+              ]
+            },
+            "description": "A kind of collection as a URL writes it: its address segment."
+          }
+        ]
+      },
+      "post": {
+        "operationId": "postV1Collections",
+        "summary": "Create a collection",
+        "description": "Creates a collection of a kind, with the slug that names it. A document lives in exactly one collection, and the path of a document starts with the address of its collection. The slug of a collection is never reused: a slug that a collection has, or that an archived one had, is refused. A service client needs the collections:admin scope to call this.",
+        "tags": [
+          "Collections"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "The kind, the slug and the fields of the collection.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCollectionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The collection, at the address in the Location header.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SingleCollection"
+                },
+                "example": {
+                  "collection": {
+                    "id": "01a228b3-4518-7e41-9a6b-8f2d4c1e9b7a",
+                    "kind": "application",
+                    "slug": "checkout",
+                    "address": "applications/checkout",
+                    "name": "Checkout",
+                    "description": "The checkout service and its contracts with ledger, pricing and the message bus.",
+                    "owners": [
+                      "payments-platform"
+                    ],
+                    "default_classification": "confidential",
+                    "labels": {
+                      "team": "payments"
+                    },
+                    "status": "active",
+                    "created_at": "2026-11-29T19:06:07.000Z",
+                    "updated_at": "2026-11-29T19:06:07.000Z",
+                    "archived_at": null
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The path, the query or the body does not match the schema.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or credentials that are not recognised.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is valid, but is not allowed to use this route.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A collection of this kind has the slug, or had it before it was archived.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body was not sent as JSON.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/collections/{kind}/{slug}": {
+      "get": {
+        "operationId": "getV1CollectionsByKindBySlug",
+        "summary": "Read a collection",
+        "description": "The collection of a kind with a slug, archived or not. applications/checkout is one.",
+        "tags": [
+          "Collections"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The collection.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SingleCollection"
+                },
+                "example": {
+                  "collection": {
+                    "id": "01a228b3-4518-7e41-9a6b-8f2d4c1e9b7a",
+                    "kind": "application",
+                    "slug": "checkout",
+                    "address": "applications/checkout",
+                    "name": "Checkout",
+                    "description": "The checkout service and its contracts with ledger, pricing and the message bus.",
+                    "owners": [
+                      "payments-platform"
+                    ],
+                    "default_classification": "confidential",
+                    "labels": {
+                      "team": "payments"
+                    },
+                    "status": "active",
+                    "created_at": "2026-11-29T19:06:07.000Z",
+                    "updated_at": "2026-11-29T19:06:07.000Z",
+                    "archived_at": null
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The kind or the slug is not written as the API writes it.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or credentials that are not recognised.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is valid, but is not allowed to use this route.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No collection of this kind has this slug.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "kind",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "initiatives",
+                "applications",
+                "infrastructure"
+              ],
+              "examples": [
+                "applications"
+              ]
+            },
+            "required": true,
+            "description": "A kind of collection as a URL writes it: its address segment."
+          },
+          {
+            "in": "path",
+            "name": "slug",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+              "examples": [
+                "checkout"
+              ]
+            },
+            "required": true
+          }
+        ]
+      },
+      "patch": {
+        "operationId": "patchV1CollectionsByKindBySlug",
+        "summary": "Change a collection",
+        "description": "Changes the fields the body names and leaves the rest as it is. A field set to null is cleared. The kind and the slug never change, and a collection is archived with DELETE, not changed into another. A change that changes nothing is not an error, and writes nothing. A service client needs the collections:admin scope to call this.",
+        "tags": [
+          "Collections"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "The fields to change. At least one is needed.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateCollectionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The collection after the change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SingleCollection"
+                },
+                "example": {
+                  "collection": {
+                    "id": "01a228b3-4518-7e41-9a6b-8f2d4c1e9b7a",
+                    "kind": "application",
+                    "slug": "checkout",
+                    "address": "applications/checkout",
+                    "name": "Checkout",
+                    "description": "The checkout service: its API, its outbox relay, and its contracts with ledger, pricing and the message bus.",
+                    "owners": [
+                      "payments-platform"
+                    ],
+                    "default_classification": "confidential",
+                    "labels": {
+                      "team": "payments",
+                      "app.kubernetes.io/name": "checkout"
+                    },
+                    "status": "active",
+                    "created_at": "2026-11-29T19:06:07.000Z",
+                    "updated_at": "2026-11-29T19:20:11.000Z",
+                    "archived_at": null
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The path, the query or the body does not match the schema.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or credentials that are not recognised.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is valid, but is not allowed to use this route.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No collection of this kind has this slug.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body was not sent as JSON.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "kind",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "initiatives",
+                "applications",
+                "infrastructure"
+              ],
+              "examples": [
+                "applications"
+              ]
+            },
+            "required": true,
+            "description": "A kind of collection as a URL writes it: its address segment."
+          },
+          {
+            "in": "path",
+            "name": "slug",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+              "examples": [
+                "checkout"
+              ]
+            },
+            "required": true
+          }
+        ]
+      },
+      "delete": {
+        "operationId": "deleteV1CollectionsByKindBySlug",
+        "summary": "Archive a collection",
+        "description": "Archives the collection. The documents in it stay readable and searchable, and no new document can be placed in it. The slug stays taken. Archiving a collection that is archived already changes nothing and is not an error. This version has no operation that takes an archive back. A service client needs the collections:admin scope to call this.",
+        "tags": [
+          "Collections"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The collection is archived, or was already. There is no body."
+          },
+          "400": {
+            "description": "The kind or the slug is not written as the API writes it.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or credentials that are not recognised.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is valid, but is not allowed to use this route.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No collection of this kind has this slug.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "kind",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "initiatives",
+                "applications",
+                "infrastructure"
+              ],
+              "examples": [
+                "applications"
+              ]
+            },
+            "required": true,
+            "description": "A kind of collection as a URL writes it: its address segment."
+          },
+          {
+            "in": "path",
+            "name": "slug",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+              "examples": [
+                "checkout"
               ]
             },
             "required": true

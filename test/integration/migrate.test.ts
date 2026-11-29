@@ -22,11 +22,15 @@ describe('database migrations', () => {
         { extname: 'vector', extversion: '0.8.7' },
       ])
 
-      // The second migration creates the tables of the principals.
+      // The second migration creates the tables of the principals, and the third that of the collections.
       const tables = await pool.query(
         "select table_name from information_schema.tables where table_schema = 'public' order by table_name",
       )
-      expect(tables.rows.map((row) => row.table_name)).toEqual(['audit_events', 'clients'])
+      expect(tables.rows.map((row) => row.table_name)).toEqual([
+        'audit_events',
+        'clients',
+        'collections',
+      ])
 
       // A token hash is unique. A name is unique only among clients that are not revoked.
       const clientIndexes = await pool.query(
@@ -42,6 +46,38 @@ describe('database migrations', () => {
         ['clients_live_name_key', true, true],
         ['clients_pkey', true, false],
         ['clients_token_hash_key', true, false],
+      ])
+
+      // A collection is unique by kind and slug for good: the index has no condition, so an archived collection keeps its slug.
+      const collectionIndexes = await pool.query(
+        "select indexname, indexdef from pg_indexes where tablename = 'collections' order by indexname",
+      )
+      expect(
+        collectionIndexes.rows.map((row) => [
+          row.indexname,
+          /create unique index/i.test(row.indexdef),
+          /\(kind, slug\)/i.test(row.indexdef),
+          / where /i.test(row.indexdef),
+        ]),
+      ).toEqual([
+        ['collections_kind_slug_key', true, true, false],
+        ['collections_pkey', true, false, false],
+      ])
+      const collectionColumns = await pool.query(
+        "select column_name, data_type, is_nullable from information_schema.columns where table_name = 'collections' order by ordinal_position",
+      )
+      expect(collectionColumns.rows).toEqual([
+        { column_name: 'id', data_type: 'uuid', is_nullable: 'NO' },
+        { column_name: 'kind', data_type: 'text', is_nullable: 'NO' },
+        { column_name: 'slug', data_type: 'text', is_nullable: 'NO' },
+        { column_name: 'name', data_type: 'text', is_nullable: 'NO' },
+        { column_name: 'description', data_type: 'text', is_nullable: 'YES' },
+        { column_name: 'owners', data_type: 'ARRAY', is_nullable: 'NO' },
+        { column_name: 'archived_at', data_type: 'timestamp with time zone', is_nullable: 'YES' },
+        { column_name: 'default_classification', data_type: 'text', is_nullable: 'YES' },
+        { column_name: 'labels', data_type: 'jsonb', is_nullable: 'NO' },
+        { column_name: 'created_at', data_type: 'timestamp with time zone', is_nullable: 'NO' },
+        { column_name: 'updated_at', data_type: 'timestamp with time zone', is_nullable: 'NO' },
       ])
 
       // An audit event can only name a client that exists.
@@ -64,9 +100,9 @@ describe('database migrations', () => {
 
       const applied = () =>
         pool.query('select hash from drizzle.__drizzle_migrations order by id').then((r) => r.rows)
-      expect(await applied()).toHaveLength(2)
+      expect(await applied()).toHaveLength(3)
       await runMigrations(pool)
-      expect(await applied()).toHaveLength(2)
+      expect(await applied()).toHaveLength(3)
     } finally {
       await pool.end()
       await container.stop()

@@ -7,6 +7,7 @@ The pages are written with the code they describe, in the repository, and they c
 | Page | What it covers |
 |---|---|
 | [Quick start](quick-start.md) | From an empty checkout to the first calls: the first token, an account for a person, a client made over the API, who you are, and revoking a client |
+| [Collections](collections.md) | The context a document lives in: creating, listing, reading, changing and archiving one, and what a header may name |
 
 Still to come in release R1: credentials and scopes in depth; the header of a document; documents, versions and concurrency; listing and search; assets; errors and what to do about them; how to generate a typed client from the OpenAPI document.
 

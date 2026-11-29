@@ -46,12 +46,15 @@ export type Classification = (typeof classifications)[number]
 export const collectionKinds = ['initiative', 'application', 'infrastructure'] as const
 export type CollectionKind = (typeof collectionKinds)[number]
 
-/** The address segment of each kind of collection: a collection is addressed as `<segment>/<slug>`. */
-export const collectionSegments: Record<CollectionKind, string> = {
+/**
+ * The address segment of each kind of collection: a collection is addressed as `<segment>/<slug>`.
+ * A URL of the API writes a kind as its segment too.
+ */
+export const collectionSegments = {
   initiative: 'initiatives',
   application: 'applications',
   infrastructure: 'infrastructure',
-}
+} as const satisfies Record<CollectionKind, string>
 
 export const linkTypes = ['repo', 'issue', 'pr', 'dashboard', 'wiki', 'other'] as const
 export type LinkType = (typeof linkTypes)[number]
@@ -100,7 +103,7 @@ const WORD = /^[a-z0-9][a-z0-9-]*$/
  */
 const LANGUAGE_TAG = /^[A-Za-z]{2,4}(?:-[A-Za-z0-9]{1,8})*$/
 const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
-const COLLECTION_ADDRESS = new RegExp(`^(?:${SEGMENT})/${SLUG_BODY}$`)
+const COLLECTION_ADDRESS = new RegExp(`^(${SEGMENT})/(${SLUG_BODY})$`)
 const DOCUMENT_REFERENCE = /^\S+$/
 const DOCUMENT_PATH = /^[^\s/]+(?:\/[^\s/]+)+$/
 // Kubernetes labels: an optional DNS prefix, a name, and a value that may be empty.
@@ -110,12 +113,28 @@ const LABEL_VALUE = /^(?:[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?)?$/
 /** The length of a label key with its prefix, which Kubernetes limits to 253. */
 const LABEL_KEY_LIMIT = 253
 
-/** A slug as the header uses it for people and teams. It is the rule the configuration has for the name of an account, so that any account can be an author or an approver. */
-const slug = z
+/**
+ * A slug as the header uses it for people and teams. It is the rule the
+ * configuration has for the name of an account, so that any account can be an
+ * author or an approver. The owners of a collection are written the same way.
+ */
+export const slug = z
   .string()
   .regex(
     SLUG,
     'must be lowercase letters, digits, dots, underscores or hyphens, starting with a letter or a digit',
+  )
+
+/**
+ * The slug of a collection: the part of its address that follows the segment.
+ * The API creates collections with this same rule, so that every collection
+ * that exists can be named in a header.
+ */
+export const collectionSlug = z
+  .string()
+  .regex(
+    COLLECTION_SLUG,
+    'must be lowercase letters, digits and hyphens, starting with a letter or a digit, 63 characters at most',
   )
 
 /** A tag (prd.md, section 7.3): a letter or a digit first, then lowercase letters, digits, ":", "+", "#" or "-", in 63 characters at most. */
@@ -128,7 +147,7 @@ const tag = z
   .max(MAX_SHORT_VALUE_LENGTH, `may be at most ${MAX_SHORT_VALUE_LENGTH} characters`)
 
 /** The address of a collection: `<segment>/<slug>`, for example `applications/checkout`. */
-const collectionAddress = z
+export const collectionAddress = z
   .string()
   .regex(
     COLLECTION_ADDRESS,
@@ -198,6 +217,9 @@ function list<T extends z.ZodType>(item: T) {
   })
 }
 
+/** The list of a header, for a list elsewhere that follows the same rule, such as the owners of a collection. */
+export { list as uniqueList }
+
 /** Whether the check was given something with keys. */
 function givenKeys(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object'
@@ -247,8 +269,12 @@ function block(
   })
 }
 
-/** The key/value pairs of a Kubernetes label, as `labels` takes them. */
-const labels = reporting(z.record(z.string(), z.string()), (ctx) => {
+/**
+ * The key/value pairs of a Kubernetes label, as `labels` takes them, on a
+ * document and on a collection. Whether a header may leave them out is for the
+ * field to say: a document has none when the header names none.
+ */
+export const labels = reporting(z.record(z.string(), z.string()), (ctx) => {
   if (!givenKeys(ctx.value)) return
   for (const [key, value] of Object.entries(ctx.value)) {
     // A value that is not text, such as an empty one, is already refused by the record.
@@ -276,7 +302,7 @@ const labels = reporting(z.record(z.string(), z.string()), (ctx) => {
       })
     }
   }
-}).default({})
+})
 
 // ---- The fields, each defined once ----
 
@@ -349,7 +375,8 @@ const authoredShape = {
   authors: list(slug).default([]),
   reviewers: list(slug).default([]),
   tags: list(tag).max(MAX_TAGS, `may hold at most ${MAX_TAGS} tags`).default([]),
-  labels,
+  // Left out, a document has no labels. Elsewhere the same pairs may be optional, so the default is given here.
+  labels: labels.default({}),
   classification: z.enum(classifications),
   language: z
     .string()
@@ -456,6 +483,28 @@ export const headerWithoutTypeSchema = block(
 
 export function isDocumentType(value: unknown): value is DocumentType {
   return typeof value === 'string' && (documentTypes as readonly string[]).includes(value)
+}
+
+/** The address segment of a kind, as a URL writes it. */
+export type CollectionSegment = (typeof collectionSegments)[CollectionKind]
+
+/** The segments the other way round: the kind a segment names. `application` for `applications`. */
+export const collectionKindBySegment = Object.fromEntries(
+  Object.entries(collectionSegments).map(([kind, segment]) => [segment, kind]),
+) as Record<CollectionSegment, CollectionKind>
+
+/**
+ * The kind and the slug that the address of a collection names: `application`
+ * and `checkout` for `applications/checkout`. `undefined` when the text is not
+ * the address of a collection.
+ */
+export function collectionAddressIn(
+  address: string,
+): { kind: CollectionKind; slug: string } | undefined {
+  const match = COLLECTION_ADDRESS.exec(address)
+  if (match === null) return undefined
+  const kind = collectionKinds.find((candidate) => collectionSegments[candidate] === match[1])
+  return kind === undefined ? undefined : { kind, slug: match[2] ?? '' }
 }
 
 // ---- The shapes of the headers, written out for the code that reads them ----

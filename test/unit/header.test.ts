@@ -288,6 +288,43 @@ describe('the three examples of prd.md, section 7.7', () => {
     }
   }
 
+  test('is refused, at the line of its collection, when a document is created in an archived collection', async () => {
+    const { text, extra } = asNew(examples[0] as PrdExample)
+    const fake = fakeHeaderContext(extra)
+    fake.archived.add('applications/checkout')
+    const result = await processMarkdownHeader(encode(text), fake.context)
+    expect(result).toEqual({
+      ok: false,
+      issues: [
+        {
+          path: 'collection',
+          message:
+            'is archived, and an archived collection takes no new documents. Create the document in a collection that is active',
+          ...place(text, 'collection: applications/checkout'),
+        },
+      ],
+    })
+  })
+
+  test('is refused at the first line of the file when the path alone places a new document in an archived collection', async () => {
+    // The header names no collection: it is read from the path, and a field that is not in the file is reported at its first line.
+    const text = MINIMAL_DOCUMENT.replace('collection: applications/checkout\n', '')
+    const fake = fakeHeaderContext()
+    fake.archived.add('applications/checkout')
+    expect(await processMarkdownHeader(encode(text), fake.context)).toEqual({
+      ok: false,
+      issues: [
+        {
+          path: 'collection',
+          message:
+            'is archived, and an archived collection takes no new documents. Create the document in a collection that is active',
+          line: 1,
+          column: 1,
+        },
+      ],
+    })
+  })
+
   test('names the field it refuses, as the example of architecture.md, section 9 shows', async () => {
     const { text } = asNew(examples[0] as PrdExample)
     const misspelt = text.replace('status: in-review', 'status: appproved')

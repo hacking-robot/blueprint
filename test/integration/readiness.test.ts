@@ -3,13 +3,11 @@ import { Writable } from 'node:stream'
 import { PutBucketVersioningCommand, type S3Client } from '@aws-sdk/client-s3'
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from '@testcontainers/postgresql'
 import { pino } from 'pino'
-import { createApp } from '../../src/app'
 import { S3BlobStore } from '../../src/storage/blob/s3'
 import { createS3Client } from '../../src/storage/blob/s3-client'
 import { createDatabase, type Database } from '../../src/storage/db'
 import { type CheckName, createReadiness } from '../../src/storage/readiness'
-import { PUBLIC_BASE_URL } from '../helpers/app'
-import { fakeAuthService } from '../helpers/auth'
+import { createTestApp } from '../helpers/app'
 import {
   LOCAL_S3_CREDENTIALS,
   LOCAL_S3_REGION,
@@ -136,14 +134,7 @@ describe('readiness against real stores', () => {
   })
 
   test('/readyz answers 503 until the bucket is versioned, then 200', async () => {
-    const app = createApp({
-      role: 'all',
-      logger,
-      readiness: readiness(true),
-      auth: fakeAuthService().service,
-      verifyPassword: () => false,
-      publicBaseUrl: PUBLIC_BASE_URL,
-    })
+    const { app } = createTestApp({ logger, readiness: readiness(true) })
     const unavailable = await app.request('/readyz')
     expect(unavailable.status).toBe(503)
     const body = (await unavailable.json()) as { status: string }

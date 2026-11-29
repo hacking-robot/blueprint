@@ -27,19 +27,24 @@ export interface HeaderContextFake {
   readonly asked: { collections: string[]; documents: string[] }
   /** Add a value here to make the index say it does not exist. */
   readonly missing: { collections: Set<string>; documents: Set<string> }
+  /** Add a collection address here to make the index say it is archived. */
+  readonly archived: Set<string>
 }
 
 /**
  * The context of a write by david, in which every collection and document
- * exists unless a test moves it to `missing`. The index records what it is asked.
+ * exists, and is active, unless a test moves it to `missing` or to `archived`.
+ * The index records what it is asked.
  */
 export function fakeHeaderContext(extra: Partial<HeaderContext> = {}): HeaderContextFake {
   const asked = { collections: [] as string[], documents: [] as string[] }
   const missing = { collections: new Set<string>(), documents: new Set<string>() }
+  const archived = new Set<string>()
   const references: ReferenceIndex = {
     collection: (address) => {
       asked.collections.push(address)
-      return !missing.collections.has(address)
+      if (missing.collections.has(address)) return 'missing'
+      return archived.has(address) ? 'archived' : 'active'
     },
     document: (reference) => {
       asked.documents.push(reference)
@@ -54,7 +59,7 @@ export function fakeHeaderContext(extra: Partial<HeaderContext> = {}): HeaderCon
     references,
     ...extra,
   }
-  return { context, asked, missing }
+  return { context, asked, missing, archived }
 }
 
 export interface PrdExample {

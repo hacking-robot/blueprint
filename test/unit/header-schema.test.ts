@@ -10,6 +10,9 @@ import {
 import {
   architectureLevels,
   classifications,
+  collectionAddress,
+  collectionAddressIn,
+  collectionSlug,
   documentTypes,
   HEADER_SHAPES_MATCH,
   linkTypes,
@@ -1318,6 +1321,111 @@ describe('the references of a header', () => {
       fake.context,
     )
     expect(fake.asked.documents).toEqual(['0193f3a0-6c1e-7c52-9b2e-3f6a9d0b3333#decision'])
+  })
+
+  test('to an archived collection: a new document is refused there, and a document that exists is not', async () => {
+    const fake = fakeHeaderContext()
+    fake.archived.add('applications/checkout')
+    expect(await processObjectHeader(PRD, fake.context)).toEqual({
+      ok: false,
+      issues: [
+        {
+          path: 'collection',
+          message:
+            'is archived, and an archived collection takes no new documents. Create the document in a collection that is active',
+        },
+      ],
+    })
+    // The archive does not move a document out of its collection, so the document is still written.
+    const updated = await processObjectHeader(PRD, { ...fake.context, stored: STORED })
+    expect(updated.ok).toBe(true)
+    expect(updated.ok && updated.warnings).toEqual([])
+  })
+
+  test('to an archived collection that a block names are accepted, and asked about once', async () => {
+    const fake = fakeHeaderContext()
+    fake.archived.add('applications/checkout').add('infrastructure/kafka')
+    const result = await processObjectHeader(
+      { ...PRD, prd: { priority: 'P1', infrastructure: ['infrastructure/kafka'] } },
+      { ...fake.context, stored: STORED },
+    )
+    expect(result.ok).toBe(true)
+    expect(result.ok && result.warnings).toEqual([])
+    expect(fake.asked.collections).toEqual(['applications/checkout', 'infrastructure/kafka'])
+  })
+
+  test('to a document are asked about as documents, even when the path resolves to a collection address', async () => {
+    // `..` from applications/checkout/prd/checkout-v2.md is applications/checkout, which is a collection and no document.
+    const fake = fakeHeaderContext()
+    fake.missing.documents.add('applications/checkout')
+    const result = await processObjectHeader(
+      { ...COMMON, type: 'runbook', runbook: {}, related: ['..'] },
+      fake.context,
+    )
+    expect(result.ok && result.warnings).toEqual([
+      { path: 'related.0', message: 'names a document that does not exist: ..' },
+    ])
+    expect(fake.asked.collections).toEqual(['applications/checkout'])
+    expect(fake.asked.documents).toEqual(['applications/checkout'])
+  })
+})
+
+describe('the address of a collection', () => {
+  test('names a kind and a slug', () => {
+    expect(collectionAddressIn('applications/checkout')).toEqual({
+      kind: 'application',
+      slug: 'checkout',
+    })
+    expect(collectionAddressIn('initiatives/psd2')).toEqual({ kind: 'initiative', slug: 'psd2' })
+    expect(collectionAddressIn('infrastructure/aws-eu-west-1')).toEqual({
+      kind: 'infrastructure',
+      slug: 'aws-eu-west-1',
+    })
+  })
+
+  test('is read as one wherever the header accepts one, and as none wherever the header refuses one', () => {
+    const slugs = [
+      'a',
+      'checkout',
+      'aws-eu-west-1',
+      'a_b',
+      '-lead',
+      '1st',
+      'a'.repeat(63),
+      'a'.repeat(64),
+      '',
+      'Checkout',
+    ]
+    const segments = ['applications', 'initiatives', 'infrastructure', 'application', 'Apps']
+    let accepted = 0
+    for (const segment of segments) {
+      for (const slug of slugs) {
+        const address = `${segment}/${slug}`
+        const byHeader = collectionAddress.safeParse(address).success
+        const byName = collectionAddressIn(address) !== undefined
+        expect(byName, address).toBe(byHeader)
+        if (byHeader) accepted += 1
+      }
+    }
+    expect(accepted).toBe(3 * 5)
+    for (const notAnAddress of [
+      'applications',
+      'applications/checkout/x',
+      '/applications/checkout',
+      'a/b',
+      '',
+    ]) {
+      expect(collectionAddressIn(notAnAddress), notAnAddress).toBeUndefined()
+    }
+  })
+
+  test('is made of a segment and a slug that each follow their own rule', () => {
+    for (const slug of ['checkout', 'aws-eu-west-1', 'a'.repeat(63)]) {
+      expect(collectionSlug.safeParse(slug).success, slug).toBe(true)
+    }
+    for (const slug of ['', 'Checkout', 'a_b', '-lead', 'a'.repeat(64), 'a b']) {
+      expect(collectionSlug.safeParse(slug).success, slug).toBe(false)
+    }
   })
 })
 

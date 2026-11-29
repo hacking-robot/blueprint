@@ -76,6 +76,59 @@ export const EXAMPLES = {
   request: { name: 'my-pipeline', scopes: ['docs:read', 'docs:write'] },
   /** The shape of a service token, and clearly not one: the base64 of a sentence. */
   token: `bp_${Buffer.from('an example of a token, not a real one').toString('base64url').slice(0, 43)}`,
+  /**
+   * A collection that exists in the examples: where the documents of the
+   * examples will live. Its id is a UUIDv7, which carries the time of its creation.
+   */
+  collection: {
+    id: '01a228b3-4518-7e41-9a6b-8f2d4c1e9b7a',
+    kind: 'application',
+    slug: 'checkout',
+    address: 'applications/checkout',
+    name: 'Checkout',
+    description: 'The checkout service and its contracts with ledger, pricing and the message bus.',
+    owners: ['payments-platform'],
+    default_classification: 'confidential',
+    labels: { team: 'payments' },
+    status: 'active',
+    created_at: '2026-11-29T19:06:07.000Z',
+    updated_at: '2026-11-29T19:06:07.000Z',
+    archived_at: null,
+  },
+  /** What creates the collection of the examples. */
+  createCollection: {
+    kind: 'application',
+    slug: 'checkout',
+    name: 'Checkout',
+    description: 'The checkout service and its contracts with ledger, pricing and the message bus.',
+    owners: ['payments-platform'],
+    default_classification: 'confidential',
+    labels: { team: 'payments' },
+  },
+  /** A change to the collection of the examples, and the collection after it. */
+  updateCollection: {
+    request: {
+      description:
+        'The checkout service: its API, its outbox relay, and its contracts with ledger, pricing and the message bus.',
+      labels: { team: 'payments', 'app.kubernetes.io/name': 'checkout' },
+    },
+    after: {
+      id: '01a228b3-4518-7e41-9a6b-8f2d4c1e9b7a',
+      kind: 'application',
+      slug: 'checkout',
+      address: 'applications/checkout',
+      name: 'Checkout',
+      description:
+        'The checkout service: its API, its outbox relay, and its contracts with ledger, pricing and the message bus.',
+      owners: ['payments-platform'],
+      default_classification: 'confidential',
+      labels: { team: 'payments', 'app.kubernetes.io/name': 'checkout' },
+      status: 'active',
+      created_at: '2026-11-29T19:06:07.000Z',
+      updated_at: '2026-11-29T19:20:11.000Z',
+      archived_at: null,
+    },
+  },
 } as const
 
 export function problemContent() {

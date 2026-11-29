@@ -14,10 +14,12 @@ import { requestLogging } from './obs/http'
 import type { Logger } from './obs/logger'
 import { authenticate, type PasswordVerifier } from './routes/auth'
 import { clientRoutes } from './routes/clients'
+import { collectionRoutes } from './routes/collections'
 import { metaRoutes } from './routes/meta'
 import { internalProblem, jsonContent, securitySchemes } from './routes/openapi'
 import { whoamiRoute } from './routes/whoami'
 import type { AuthService } from './services/auth/service'
+import type { CollectionService } from './services/collection/service'
 import type { Readiness } from './storage/readiness'
 
 /** A request that has not been answered after this long gets a 503. */
@@ -34,6 +36,7 @@ export interface AppDeps {
   logger: Logger
   readiness: Readiness
   auth: AuthService
+  collections: CollectionService
   verifyPassword: PasswordVerifier
   /** The address the service is reached at. The reference names it as its server. */
   publicBaseUrl: string
@@ -120,6 +123,7 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
   app.use('/v1/*', authenticate({ auth: deps.auth, verifyPassword: deps.verifyPassword }))
   app.route('/', whoamiRoute())
   app.route('/', clientRoutes({ auth: deps.auth }))
+  app.route('/', collectionRoutes({ collections: deps.collections }))
 
   app.onError((error, c) => {
     const problem = toProblem(error)

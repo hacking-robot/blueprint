@@ -218,6 +218,8 @@ describe('the documentation routes', () => {
         '/readyz',
         '/v1/clients',
         '/v1/clients/{id}',
+        '/v1/collections',
+        '/v1/collections/{kind}/{slug}',
         '/v1/openapi.json',
         '/v1/whoami',
       ].sort(),
@@ -227,12 +229,17 @@ describe('the documentation routes', () => {
       [
         'Client',
         'ClientList',
+        'Collection',
+        'CollectionList',
         'CreateClientRequest',
+        'CreateCollectionRequest',
         'CreatedClient',
         'Health',
         'Principal',
         'Problem',
         'Readiness',
+        'SingleCollection',
+        'UpdateCollectionRequest',
       ].sort(),
     )
     expect(Object.keys(document.components.securitySchemes).sort()).toEqual([

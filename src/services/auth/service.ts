@@ -4,7 +4,7 @@ import { isScope, type Scope } from '../../domain/auth/scopes'
 import { generateToken, tokenHash } from '../../domain/auth/tokens'
 import { newId } from '../../domain/ids'
 import { problems } from '../../domain/problems'
-import { recordAuditEvent } from '../../storage/db/audit'
+import { auditEventFrom, recordAuditEvent } from '../../storage/db/audit'
 import {
   type ClientRecord,
   findClientByTokenHash,
@@ -13,6 +13,7 @@ import {
   markClientUsed,
   revokeClient,
 } from '../../storage/db/clients'
+import { isUniqueViolation } from '../../storage/db/errors'
 import type { Database } from '../../storage/db/index'
 
 /** A client as the API shows it. The hash of its token is never part of it. */
@@ -66,38 +67,6 @@ function toView(client: ClientRecord): ClientView {
     revoked_at: client.revokedAt?.toISOString() ?? null,
     last_used_at: client.lastUsedAt?.toISOString() ?? null,
   }
-}
-
-/** The columns every audit event shares, from the principal that acted. */
-function auditEvent(
-  by: Principal,
-  requestId: string,
-  action: string,
-  detail: Record<string, unknown>,
-) {
-  return {
-    clientId: by.kind === 'service' ? by.clientId : undefined,
-    actor: by.name,
-    action,
-    requestId,
-    detail,
-  }
-}
-
-/**
- * Whether PostgreSQL refused a value that a unique index already holds. Its code
- * for that is 23505. Drizzle wraps the error of the driver in its own, so the
- * code is looked for along the chain of causes.
- */
-function isUniqueViolation(error: unknown): boolean {
-  for (
-    let cause = error;
-    typeof cause === 'object' && cause !== null;
-    cause = (cause as { cause?: unknown }).cause
-  ) {
-    if ('code' in cause && cause.code === '23505') return true
-  }
-  return false
 }
 
 /**
@@ -155,7 +124,7 @@ export function createAuthService(deps: AuthDependencies): AuthService {
         }
         await recordAuditEvent(
           tx,
-          auditEvent(by, requestId, 'client.created', {
+          auditEventFrom(by, requestId, 'client.created', {
             client: { id, name: input.name },
             scopes: input.scopes,
           }),
@@ -171,7 +140,7 @@ export function createAuthService(deps: AuthDependencies): AuthService {
         if (outcome.result === 'revoked' && outcome.client !== undefined) {
           await recordAuditEvent(
             tx,
-            auditEvent(by, requestId, 'client.revoked', {
+            auditEventFrom(by, requestId, 'client.revoked', {
               client: { id: outcome.client.id, name: outcome.client.name },
             }),
           )

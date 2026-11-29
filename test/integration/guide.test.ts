@@ -1,35 +1,50 @@
 import { describe, expect, test } from 'bun:test'
 import { PostgreSqlContainer } from '@testcontainers/postgresql'
+import pg from 'pg'
 import { pino } from 'pino'
 import { createApp } from '../../src/app'
 import { createPasswordVerifier } from '../../src/domain/auth/accounts'
 import { parseStoredPassword } from '../../src/domain/auth/passwords'
 import { createAuthService } from '../../src/services/auth/service'
-import { createDatabase } from '../../src/storage/db'
+import { createCollectionService } from '../../src/services/collection/service'
+import { createDatabase, type Database } from '../../src/storage/db'
 import { runMigrations } from '../../src/storage/db/migrate'
 import { PUBLIC_BASE_URL, READY } from '../helpers/app'
 import { checkGuidePage, type GuideHandlers } from '../helpers/guide'
 
 const REPOSITORY = new URL('../../', import.meta.url).pathname
 
+/** A page of the guide and the database it runs against. */
+interface PageDatabase {
+  database: Database
+  /** Where the scripts of the repository reach the same database. */
+  url: string
+}
+
 describe('the developer guide', () => {
   test('every page gets the answers it shows, from the service and from its scripts', async () => {
     const container = await new PostgreSqlContainer('pgvector/pgvector:0.8.7-pg18-trixie').start()
-    const databaseUrl = container.getConnectionUri()
     const logger = pino({ level: 'silent' })
-    const database = createDatabase(databaseUrl, logger)
+    // The connection that makes a database for each page.
+    const admin = new pg.Client({ connectionString: container.getConnectionUri() })
+    await admin.connect()
+    const opened: Database[] = []
     try {
-      await runMigrations(database.pool)
-      const auth = createAuthService({ database, logger })
       // The values the examples of a page share; emptied for each page, which stands on its own.
       const values = new Map<string, string>()
+      // The page being checked, which the handlers reach.
+      let current: PageDatabase | undefined
 
       const handlers: GuideHandlers = {
         // A command runs where the reader runs it, in the repository, and reaches the same database as the service.
         command: async ({ command, stdin }) => {
           const child = Bun.spawn(['sh', '-c', command], {
             cwd: REPOSITORY,
-            env: { ...process.env, NODE_ENV: 'test', DATABASE_URL: databaseUrl },
+            env: {
+              ...process.env,
+              NODE_ENV: 'test',
+              DATABASE_URL: current?.url ?? '',
+            },
             stdin: 'pipe',
             stdout: 'pipe',
             stderr: 'pipe',
@@ -44,6 +59,7 @@ describe('the developer guide', () => {
           return { output: exitCode === 0 ? output : output + errors, exitCode }
         },
         request: async (request) => {
+          if (current === undefined) throw new Error('No page is being checked')
           // The account the guide makes in its pages is given to the service as the configuration would give it.
           const salt = values.get('salt')
           const hash = values.get('hash')
@@ -55,7 +71,8 @@ describe('the developer guide', () => {
             role: 'all',
             logger,
             readiness: { check: async () => READY },
-            auth,
+            auth: createAuthService({ database: current.database, logger }),
+            collections: createCollectionService({ database: current.database }),
             verifyPassword: account
               ? createPasswordVerifier([{ name: 'alice', password: parseStoredPassword(account) }])
               : () => false,
@@ -78,13 +95,26 @@ describe('the developer guide', () => {
 
       const pages = [...new Bun.Glob('docs/guide/*.md').scanSync('.')].sort()
       expect(pages).toContain('docs/guide/quick-start.md')
-      for (const page of pages) {
+      expect(pages).toContain('docs/guide/collections.md')
+      for (const [index, page] of pages.entries()) {
         values.clear()
+        // A database of its own for each page: what one page creates is never in the answer of another.
+        const name = `guide_page_${index}`
+        await admin.query(`create database ${name}`)
+        const url = new URL(container.getConnectionUri())
+        url.pathname = name
+        const database = createDatabase(url.href, logger)
+        opened.push(database)
+        await runMigrations(database.pool)
+        current = { database, url: url.href }
+
         const faults = await checkGuidePage(page, await Bun.file(page).text(), handlers, values)
         expect(faults, page).toEqual([])
+        current = undefined
       }
     } finally {
-      await database.close()
+      for (const database of opened) await database.close()
+      await admin.end()
       await container.stop()
     }
   }, 120_000)

@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { EXAMPLES, jsonContent, requestExample } from '../../src/routes/openapi'
 import { createTestApp, HUMANS } from '../helpers/app'
 import { basicCredentials } from '../helpers/auth'
+import { aCollection } from '../helpers/collection'
 import { addressOf, exampleOf, faultsOfReference, fits, type Operation } from '../helpers/reference'
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
@@ -195,10 +196,12 @@ describe('the reference', () => {
   })
 
   test('answers with the shape of each example when the example is what is sent', async () => {
-    const { app, auth } = createTestApp()
+    const { app, auth, collections } = createTestApp()
     // A client for the list; the example of the create creates "my-pipeline", so this one has another name.
     auth.add('docs-bot', ['docs:read'])
     const revoked = auth.add('ci', ['docs:read'])
+    // A collection for the list, of the kind the example asks for. The example of the create takes the slug "checkout".
+    collections.add(aCollection({ slug: 'ledger', address: 'applications/ledger', name: 'Ledger' }))
     const whole = await document()
     const paths = (whole as { paths: unknown }).paths as Record<string, Record<string, Operation>>
     let checked = 0
@@ -235,7 +238,7 @@ describe('the reference', () => {
         checked += 1
       }
     }
-    expect(checked).toBe(6)
+    expect(checked).toBe(10)
   })
 
   test('gives the example of whoami itself to a request made as the client it describes', async () => {

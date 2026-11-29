@@ -5,6 +5,7 @@ import { parseStoredPassword } from './domain/auth/passwords'
 import { problemResponse, problems } from './domain/problems'
 import { createLogger } from './obs/logger'
 import { createAuthService } from './services/auth/service'
+import { createCollectionService } from './services/collection/service'
 import { S3BlobStore } from './storage/blob/s3'
 import { createS3Client } from './storage/blob/s3-client'
 import { createDatabase } from './storage/db'
@@ -45,6 +46,7 @@ async function main(): Promise<void> {
     })),
   )
   const auth = createAuthService({ database, logger })
+  const collections = createCollectionService({ database })
   const blobs = new S3BlobStore({
     client: createS3Client(config.s3),
     bucket: config.s3.bucket,
@@ -62,6 +64,7 @@ async function main(): Promise<void> {
     logger,
     readiness,
     auth,
+    collections,
     verifyPassword,
     publicBaseUrl: config.publicBaseUrl,
   })

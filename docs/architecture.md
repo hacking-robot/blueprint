@@ -8,7 +8,7 @@ owners: [blueprint]
 authors: [david]
 created: 2026-11-29
 updated: 2026-11-29
-revision: 18
+revision: 19
 approved_by: david
 approved_at: 2026-11-29
 tags: [architecture, bun, docker, hono, mastra, postgres, s3, mcp, search, portal]
@@ -228,7 +228,9 @@ YAML anchors are otherwise allowed, so rule 3 is what keeps stamping simple. A l
 
 **The fields the service owns (FR-H4).** A document that is created may choose its `id`, and no other service field: any other is refused with a message that says to leave it out. A document that exists may leave them out, and has them stamped again, or must send what the service holds: an `id` is compared without regard to case, and `updated` and `approved_at` as instants. The aliases follow the same rule and are never written into the file. `approved_by` and `approved_at` stay after the status leaves `approved`, because they record the most recent approval (prd.md, section 7.3). A write that sends `status: approved` must bring an approval made by a person in that write, which the service passes to the module (FR-U7). The one exception is a document that is already approved: its status and its approval stay, unless a person approves again. The service therefore passes the stored status with the document, and a write that sets the status back to `approved` after the document left it is refused until a person approves. The approval kept from before does not cover that change (found in the review of R1.2). An approval passed for a write whose header does not say `approved` is left out.
 
-**References (FR-H8).** The module is given two questions, whether a collection exists and whether a document exists, and asks each once: a collection by its address, a document by its id or by its absolute path without the leading slash, with a relative path resolved against the folder of the document, and a `#fragment` kept with what it qualifies, an id as well as a path. A collection that does not exist stops the write. A document that does not exist is a warning, which comes back with the write.
+**References (FR-H8).** The module is given two questions, what the service holds about a collection and whether a document exists, and asks each once: a collection by its address, a document by its id or by its absolute path without the leading slash, with a relative path resolved against the folder of the document, and a `#fragment` kept with what it qualifies, an id as well as a path. A collection that does not exist stops the write. A document that does not exist is a warning, which comes back with the write.
+
+The index answers about a collection with its state: it is absent, active or archived (R1.3). An archived collection exists, so a block may still name one. It takes no new document (FR-C2): a document that is being created in an archived collection is refused at its `collection` field, while a document that exists already is written, because archiving does not move the documents that are in the collection. The question is asked once per address, whatever the header has of writing it.
 
 **Rules fixed by the coding session on 2026-11-29 where prd.md is silent.** The product owner has not read them. They can be moved into prd.md, section 7, once he has.
 
@@ -420,9 +422,9 @@ Built in R1.1, and checked against a real PostgreSQL:
 
 **The `Authorization` header is parsed by the service, not by Hono's middleware.** One middleware, `authenticate` in `src/routes/auth.ts`, reads both schemes and stores the principal. It was not built on Hono's `basic-auth` and `bearer-auth`, for two reasons. A failure has to be problem details. And a failure must not carry a `Basic` challenge, which makes a browser open its own sign-in prompt where the portal has a sign-in page (ui.md, section 7.7). A 401 carries `WWW-Authenticate: Bearer realm="blueprint"`.
 
-**Scopes.** `requireScope(scope)` guards a route. A service principal needs the scope in its token. A human account has all of them, because the accounts are few and each belongs to a person (FR-U7; ui.md, question Q2, which the product owner has not confirmed). Listing, creating and revoking clients needs `admin`. The check is given to each route on its own. A `use` without a path, inside a sub-application mounted at `/`, also reaches every route that the parent application registers afterwards; that turned each of them into a 500 until the tests found it.
+**Scopes.** `requireScope(scope)` guards a route. A service principal needs the scope in its token. A human account has all of them, because the accounts are few and each belongs to a person (FR-U7; ui.md, question Q2, which the product owner has not confirmed). Listing, creating and revoking clients needs `admin`. Reading a collection needs `docs:read`, and creating, changing and archiving one needs `collections:admin` (section 9). The check is given to each route on its own. A `use` without a path, inside a sub-application mounted at `/`, also reaches every route that the parent application registers afterwards; that turned each of them into a 500 until the tests found it.
 
-**Audit.** Creating or revoking a client writes an `audit_events` row in the same transaction, naming the account or the client and the request. An audit event may only name a client that exists; a foreign key enforces it.
+**Audit.** Creating or revoking a client writes an `audit_events` row in the same transaction, naming the account or the client and the request. An audit event may only name a client that exists; a foreign key enforces it. Every write on a collection writes one too (section 9).
 
 **The first token.** Creating a client over the API needs a token or an account already. `bun run create-client --name <name> --scopes <scopes>` creates one straight in the database and prints its token once. Its audit event names the account of the operating system, as `cli:<name>`.
 
@@ -658,7 +660,7 @@ Derived tables (sections, chunks, links, relations) hold the current revision on
 
 | Table | Key columns | Notes |
 |---|---|---|
-| `collections` | `id`, `kind` (initiative, application, infrastructure), `slug`, `name`, `owners[]`, `status`, `default_classification`, `labels` jsonb | `unique (kind, slug)` |
+| `collections` | `id`, `kind` (initiative, application, infrastructure), `slug`, `name`, `description`, `owners[]`, `archived_at`, `default_classification`, `labels` jsonb, `created_at`, `updated_at` | `unique (kind, slug)`, for good: a row is never deleted. A collection is archived when `archived_at` is set; the `status` of the API is read from it (section 9) |
 | `documents` | `id` (UUIDv7), `collection_id`, `path`, `title`, `type`, `status`, `stage`, `summary`, `owners[]`, `tags[]`, `labels` jsonb, `classification`, `language`, `approved_by`, `approved_at`, `header` jsonb, `media_type`, `current_revision`, `current_sha256`, `index_profile_id`, `index_status`, `indexed_revision`, `deleted_at` | `unique (path) where deleted_at is null`; GIN on `tags` and `labels` |
 | `document_aliases` | `alias`, `document_id` | Old paths |
 | `document_versions` | `document_id`, `revision`, `sha256`, `size_bytes`, `header` jsonb, `change_note`, `author_client_id` | PK `(document_id, revision)`; immutable |
@@ -923,6 +925,28 @@ Example of a validation error:
 }
 ```
 
+### 9.1 Collections
+
+Built in R1.3 on 2026-11-29. `GET /v1/collections` lists and `POST` creates; `GET`, `PATCH` and `DELETE` on `/v1/collections/{kind}/{slug}` read, change and archive. The developer guide shows every request with its answer in `docs/guide/collections.md`, and the page is checked with the code.
+
+**Rules fixed by the coding session on 2026-11-29 where prd.md is silent.** The product owner has not read them.
+
+| Topic | Rule | Why |
+|---|---|---|
+| Who may | Reading needs `docs:read`; creating, changing and archiving need `collections:admin`. A human account may do all of it | The scopes exist since FR-U1. Section 8 names `docs:read` for the collection resource of MCP, and the two doors answer under the same rules (goal G6) |
+| Two spellings of a kind | In a URL a kind is its address segment: in the path, and in `kind`, the parameter of the list. In JSON, `kind` is the kind itself, `initiative`, `application` or `infrastructure`, and every answer also carries `address`, the segment and the slug, as a header names the collection | A header writes `applications/checkout`, and prd.md names the kind `application`. With `address` in every answer a client joins nothing and converts nothing: the URL of a collection is `/v1/collections/` and its address |
+| The fields of a collection | `name` is 1 to 300 characters; `description` may be left out and is 500 at most; `owners` holds 1 to 10 slugs, each once; `default_classification` is none, or one of the four; `labels` follow the syntax of Kubernetes labels, 50 at most. The slug follows the rule of a collection address in a header, the owners that of a slug, and the labels that of a header. They are the same schemas | FR-C1 names the fields and no limit. A collection whose slug a header could not write would be one no document can name. The labels are bounded because the list returns them all, to every caller |
+| An unknown key | Refused with a 400, in a body and in the query of the list. The body of a client (R1.1) still strips one; it was not changed here | The header is strict (prd.md, section 7.2). A misspelt field that is dropped in silence is one the client believes it set |
+| A text the store could not give back | Refused with a 400: one with a null character, or with half of a surrogate pair | PostgreSQL refuses a null character in a text column (section 14), which would be a 500. Half of a pair is not Unicode, and would come back changed |
+| Archiving | `DELETE` archives. It answers `204` again for a collection that is archived already, and `404` for one that does not exist. The row stays, with its slug, which no other collection of the kind is ever given. This version has no operation that takes an archive back | prd.md, section 6: a slug is never reused. FR-C2: the documents of the collection stay readable and searchable, so the collection cannot be removed |
+| What an archive changes | One thing: no new document can be placed in the collection. The fields of an archived collection can still be changed, and a header in another collection may name it | FR-C2 names that one effect and no other |
+| A change | `PATCH` sends only what changes. A field left out stays, and `null` clears `description`, `default_classification` and `labels`. At least one field is needed. A patch that would change nothing writes nothing: no row, no audit event, and `updated_at` stays. `kind`, `slug` and `status` are refused | FR-C1 names the fields that can change. A change that writes nothing has nothing to audit, as FR-V4 says of a document; and `kind` and `slug` are what the documents of the collection are named by |
+| The list | Every collection, archived ones included, ordered by kind and then by slug, and not paged. `kind` keeps one kind | Collections are few, and the navigation of the portal greys the archived ones rather than hiding them (ui.md, section 5). Slugs are lowercase ASCII, so the order is the same under every collation of the database |
+| Concurrent changes | The last write wins | The concurrency control of FR-X3 is for documents, whose versions it protects |
+| The audit trail | `collection.created`; `collection.updated` with what changed, field by field; `collection.archived`. Each is written in the transaction of its write. The collection is named in `detail`: `audit_events` has a column for a document and for the client that acted, and none for a collection | FR-U3 and FR-U4. A column for a collection can be added with the migration that creates documents |
+
+**Left for the slices that follow, and not built.** The service answers the question of the index as `stateOf(address)`, for the document service of R1.4 to hand to the header module. R1.4 should ask it inside the transaction that writes a document, holding a share lock on the row of the collection, so that a document cannot be created in a collection at the moment it is archived. R1.6, which moves documents, should refuse a move into an archived collection as it refuses a creation there. And R1.4 should bring the body limit: D-02 says it comes with the first route that reads a body, and none is in place since R1.1.
+
 ## 10. Security
 
 | Threat | Control |
@@ -1033,17 +1057,17 @@ src/                 the API, at the repository root
   main.ts            entry: configuration, the Hono application, Bun.serve
   config.ts          environment validated with Zod
   app.ts             Hono application: middleware and routes
-  routes/            HTTP adapters: auth.ts (identify the caller, check a scope), whoami, clients, meta, validation
+  routes/            HTTP adapters: auth.ts (identify the caller, check a scope), whoami, clients, collections, meta, validation
   mcp/               MCP server, tools and resources (R2)
-  domain/            types, errors, identifiers; auth/ holds scopes, principals, password hashes and service tokens
-  services/          auth/ is the service for clients and tokens (R1.1); document, asset, collection and search follow
+  domain/            types, errors, identifiers; collections.ts is what a collection is, for the API and the store; auth/ holds scopes, principals, password hashes and service tokens
+  services/          auth/ is the service for clients and tokens (R1.1) and collection/ that of collections (R1.3); document, asset and search follow
   markdown/
     parse.ts          the Markdown parser (D-04), and the first paragraph of a body
     header/           the header module (R1.2, D-05): schema, frontmatter, yaml, stamp, issue, index
     outline, references, rewrite follow in R1.8 and R1.11
   indexing/          pipeline, chunker, queue
   search/            keyword, semantic, fusion
-  storage/           blob store, readiness; db/ holds the table definitions, the migrations runner and the queries for clients and audit events
+  storage/           blob store, readiness; db/ holds the table definitions, the migrations runner and the queries for clients, collections and audit events
   obs/               logging, tracing
 web/                 the portal: React with Mantine, on Bun; its dev server runs as the Compose service `web` (from R1; ui.md, section 13)
 packages/schemas/    header schemas and API types shared by the API and the portal (from R1)
@@ -1062,9 +1086,9 @@ bunfig.toml          test, coverage and minimumReleaseAge settings
 
 | Layer | Tool | Scope |
 |---|---|---|
-| Unit | `bun test` | Header schemas, Markdown extraction, link resolution, fusion. So far: configuration, error responses, password hashes and the credential cache, service tokens, the table definitions, the blob store against a recording stand-in for the S3 API, and the header module: the rule of every field, the place of every issue in the file, stamping with LF, CRLF and a byte order mark, the three examples of prd.md, section 7.7, read from the document, the headers of the five documents of `docs/`, and the two hostile headers of 64 KiB that the review of R1.2 found slow, answered under a bound |
+| Unit | `bun test` | Header schemas, Markdown extraction, link resolution, fusion. So far: configuration, error responses, password hashes and the credential cache, service tokens, the table definitions, the blob store against a recording stand-in for the S3 API, and the header module: the rule of every field, the place of every issue in the file, stamping with LF, CRLF and a byte order mark, the three examples of prd.md, section 7.7, read from the document, the headers of the five documents of `docs/`, and the two hostile headers of 64 KiB that the review of R1.2 found slow, answered under a bound. The routes of clients and of collections with a stand-in for their service: credentials, scopes, and every refused request |
 | Contract | `bun test` | OpenAPI snapshot, MCP `tools/list` snapshot, and S3 behaviour: 19 checks of the blob store against RustFS in a container, which also run against a real bucket through `S3_CONTRACT_*` variables. The documentation (R1.D1, section 12.6): every operation of the reference has a summary, a description and an example, and the service answers with the shape of each; every link of the README and of `docs/` resolves |
-| Integration | `bun test` with Testcontainers 12.2 and the pgvector and RustFS images | Every write and search flow against real stores, in containers started per run. Verified under Bun in R0. Every example of the developer guide, sent to the service with a real PostgreSQL, and every command of the guide whose output is shown (R1.D1) |
+| Integration | `bun test` with Testcontainers 12.2 and the pgvector and RustFS images | Every write and search flow against real stores, in containers started per run. Verified under Bun in R0. Service tokens and audit events (R1.1). Collections (R1.3): every write with its audit event, a slug that is never reused, twelve writers of one slug at once, and the header module asked through the real index. Every example of the developer guide, sent to the service with a real PostgreSQL, each page against a database of its own, and every command of the guide whose output is shown (R1.D1) |
 | Evaluation | `bun test` | Golden queries, nDCG@10 (R3) |
 | Coverage | `bun test --coverage` | 90 % of lines and of functions in every file, set in `bunfig.toml` |
 | Image | GitHub Actions | Lint, types and tests; the Compose file; the image builds, computes an embedding with no network, and starts with production settings |
@@ -1101,7 +1125,7 @@ The portal is built against the same releases; its screens per release are liste
 | Release | Architecture elements |
 |---|---|
 | R0 | Service skeleton on Bun, configuration, Dockerfile and Compose profiles, image build in CI, migrations, health checks, OpenAPI scaffold, **S3 contract test** (put, conditional put, streaming get, checksums, presigned URLs, versioning). Built on 2026-11-29 and pushed as `77c8abd`; the CI workflow was green on its first run on GitHub |
-| R1 | Collections, documents, header validation and stamping, versions, assets (with their versions, soft delete and restore), the queue and the indexer (sections, references, keyword rows), listing and the listing of folders, link rewriting, service tokens and audit, Basic authentication for human users and human-only approval; the portal's two settings and its serving by the API (D-17). Service tokens, human accounts, scopes and audit events are built (R1.1, 2026-11-29), and so is the header module, with its validation and stamping (R1.2, 2026-11-29), and the home of the documentation with its checks (R1.D1, 2026-11-29) |
+| R1 | Collections, documents, header validation and stamping, versions, assets (with their versions, soft delete and restore), the queue and the indexer (sections, references, keyword rows), listing and the listing of folders, link rewriting, service tokens and audit, Basic authentication for human users and human-only approval; the portal's two settings and its serving by the API (D-17). Service tokens, human accounts, scopes and audit events are built (R1.1, 2026-11-29), and so is the header module, with its validation and stamping (R1.2, 2026-11-29), the home of the documentation with its checks (R1.D1, 2026-11-29), and collections, with the check of the collections a header names (R1.3, 2026-11-29; section 9.1) |
 | R2 | Embeddings (Bedrock in production, local in development) and the vector index, semantic and hybrid search, backlinks and issues, facets, reindex, blob garbage collection, MCP read tools and resources, metrics; static hosting of the portal and cross-origin calls (`PORTAL_ORIGINS`) |
 | R3 | MCP write tools, bulk import, presigned URLs, idempotent create, batch upsert, change subscriptions, search evaluation |
 
@@ -1112,7 +1136,7 @@ Three documents, one for each kind of user (prd.md, section 8.15), all in the re
 | Document | Where it lives | How it is read | What a test does with it |
 |---|---|---|---|
 | The API reference | Generated from the code; its document is kept as `test/contract/snapshots/openapi.json` | At `/docs` of a running service, which needs no credentials | Every operation has a summary, a description, an example of each of its parameters, an example of its request and an example of its answer; an example that is empty or null is none. Each example is checked against its schema when the service loads. Each request of an example is sent to the service, with the examples of its parameters, and the answer must have the shape of the example: the same fields, with the same kinds of value, all the way down |
-| The developer guide | `docs/guide/`, Markdown | On GitHub (plan.md, decision 11, on its proposal) | Every link resolves. Every request of every page is sent to the service against a real PostgreSQL, and every command whose output is shown is run; the answer must be the one the page shows |
+| The developer guide | `docs/guide/`, Markdown | On GitHub (plan.md, decision 11, on its proposal) | Every link resolves. Every request of every page is sent to the service against a real PostgreSQL, each page against a database of its own, and every command whose output is shown is run; the answer must be the one the page shows |
 | The user manual | `docs/manual/`, Markdown | On GitHub | Every link resolves. Its flows are checked against the portal in P7, when the portal exists |
 
 The README links to the three.
@@ -1160,6 +1184,8 @@ At 13 sections per second, 100,000 sections take about two hours per indexer pro
 | A page of the guide shows an answer the service no longer gives | A test sends every request of the guide to the service against a real database, runs every command whose output is shown, and compares the answers (section 12.6). The check reads every fenced block of a page, in a list item or fenced with tildes too, and names one it cannot read, so that no example is passed over in silence |
 | An operation of the reference without a summary, a description or an example | A test reads the reference and names what is missing, and every parameter needs an example. An example that is empty or null counts as none. An example that does not match its schema stops the service when it loads (D-02) |
 | An attacker guesses a password | Each wrong guess costs a full scrypt hash, about 70 ms at the default cost, and nothing is cached for it. Locking an account after failures comes with the rate limits of R2 |
+| A document is created in a collection at the moment it is archived | The header module asks the index for the state of the collection, and refuses a new document in an archived one (section 9.1). The document service of R1.4 asks inside the transaction of the document, under a share lock on the row of the collection. Not built: there is no route that writes a document yet |
+| A page of the guide shows in its answer what another page created | Each page of the guide is checked against a database of its own (section 12.6). Found in R1.3, when the client of a new page appeared in the list of clients of the quick start |
 
 ## 14. Verification log
 
@@ -1230,6 +1256,15 @@ At 13 sections per second, 100,000 sections take about two hours per indexer pro
 | `@mastra/mcp` 2.11.0 pins `@modelcontextprotocol/server` 2.4.0, the latest version; it builds its `MCPServer` on that package and on `@modelcontextprotocol/node`, imports `@mastra/core` statically and lists it as a required peer; `@mastra/mcp` has had 66 versions in the 30 days to 2026-11-29 and `@modelcontextprotocol/server` none | The packages' code and type definitions, and the npm registry, on 2026-11-29 |
 | Mastra's fine-grained authorisation is in `@mastra/core/auth/ee`, beside `isEELicenseValid` and `validateLicense`; `@hono/mcp` 0.3.6 depends on `@modelcontextprotocol/sdk` 1.x and on `hono-rate-limiter` | The same. **The licence terms were not read** |
 | **Not verified:** the server inside the image, the helpers for the `Origin` and `Host` headers, and a client other than the official one, such as those of VS Code or Cursor | The route ran on the development laptop. R2.13 runs it in the image and decides where the header checks go |
+| The service of collections against PostgreSQL: a collection is created as the API said and read back; the same slug is refused for the same kind and accepted in another; an archived collection keeps its row and its slug; of twelve writers of one slug at once, in three kinds, exactly three create one and nine get a 409; a change that changes nothing writes no row and no event; every write has its audit event, attributed to the account or to the client | The integration test of R1.3 on 2026-11-29, 24 checks |
+| A header naming a collection that does not exist is refused at the field that names it, in its own `collection` field and in a field of its block, and the same header is accepted once the collection exists; an archived collection rejects a new document at the line of its `collection`, and does not reject a document that exists; a header in an active collection may name an archived collection in its block; the index is asked once about each | The same run: the header module with the index of the real service. **Not verified:** the same through a route, since no route writes a document until R1.4 |
+| PostgreSQL refuses a null character in a text column, with the code 22021 | Probed in the same run, by an insert that bypasses the API. It is why the API refuses such a text first (section 9.1) |
+| A string sent where `jsonb` expects an object is stored as it is: the column takes any JSON | Found in R1.3 by a test that meant to provoke a fault of the store. The schema of the API is what refuses the shape, before the service; the service, like the service of clients, trusts what the route validated |
+| The `labels` of the header carry a default of `{}`, and the same schema inside a patch turned a field that was left out into an empty map | Found in R1.3 by a probe of the schemas, before any route was written. The default now stands on the field of the header, and the schema of the patch has none. Without this, every patch that did not mention `labels` would have wiped them |
+| `hono-openapi` 1.6.0 makes a parameter from a property of the validator's schema and keeps the `examples` of that property; an example set on the query object as a whole does not reach the parameter | Found in R1.3 by the check of the reference, which named the query parameter `kind` without an example |
+| Every request of `docs/guide/collections.md` gets the answer it shows, and its one command its output: 10 requests answered by the service with a real PostgreSQL, among them a 201 with its `Location`, a 204, a 409 and the same `updated_at` before and after a change that changes nothing | The integration test of the guide, R1.3. Each page now runs against a database of its own, after the first run showed the client of the new page in the list of clients of the quick start |
+| The check of the guide refuses a wrong answer on the new page | Two changes made on purpose in R1.3, each refused with its line: a `status` in the body of an answer, and a `Location` header |
+| A document reference that resolves to the address of a collection was not asked about as a document | Found in R1.2's module while R1.3 rewrote the function: `related: [..]` from `applications/checkout/prd/x.md` is the address of the collection, and the two questions shared what they had asked. They no longer do; a test in R1.3 holds it |
 
 ## 15. Sources
 

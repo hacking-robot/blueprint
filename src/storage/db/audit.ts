@@ -1,3 +1,4 @@
+import type { Principal } from '../../domain/auth/principal'
 import { newId } from '../../domain/ids'
 import type { Executor } from './index'
 import { type AuditDetail, auditEvents } from './schema'
@@ -12,6 +13,22 @@ export interface AuditEventInput {
   revision?: number
   requestId: string
   detail?: AuditDetail
+}
+
+/** The columns every audit event shares, from the principal that acted (FR-U3). */
+export function auditEventFrom(
+  by: Principal,
+  requestId: string,
+  action: string,
+  detail: AuditDetail,
+): AuditEventInput {
+  return {
+    clientId: by.kind === 'service' ? by.clientId : undefined,
+    actor: by.name,
+    action,
+    requestId,
+    detail,
+  }
 }
 
 /** Appends one event. Audit events are never changed or removed. */

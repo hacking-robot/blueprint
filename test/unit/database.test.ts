@@ -2,6 +2,18 @@ import { describe, expect, test } from 'bun:test'
 import { Writable } from 'node:stream'
 import { pino } from 'pino'
 import { createDatabase } from '../../src/storage/db'
+import { isUniqueViolation } from '../../src/storage/db/errors'
+
+describe('isUniqueViolation', () => {
+  test('finds the code of PostgreSQL along the chain of causes, and nowhere else', () => {
+    // Drizzle wraps the error of the driver, which wraps the error of PostgreSQL.
+    expect(isUniqueViolation({ cause: { cause: { code: '23505' } } })).toBe(true)
+    expect(isUniqueViolation(new Error('another fault'))).toBe(false)
+    expect(isUniqueViolation({ cause: { cause: { code: '22P02' } } })).toBe(false)
+    expect(isUniqueViolation(null)).toBe(false)
+    expect(isUniqueViolation('23505')).toBe(false)
+  })
+})
 
 describe('createDatabase', () => {
   test('logs the error of an idle client instead of letting it stop the process', async () => {
