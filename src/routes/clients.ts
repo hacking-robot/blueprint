@@ -55,7 +55,10 @@ const createdClientSchema = z
   })
   .meta({ ref: 'CreatedClient' })
 
-const clientIdParameter = z.object({ id: z.string().uuid('must be a UUID') })
+// The example of the parameter travels with its schema, which becomes the parameter's `schema` in the reference.
+const clientIdParameter = z.object({
+  id: requestExample(z.string().uuid('must be a UUID'), EXAMPLES.client.id),
+})
 
 export function clientRoutes(deps: { auth: AuthService }): Hono<AppEnv> {
   const routes = new Hono<AppEnv>()
@@ -92,7 +95,7 @@ export function clientRoutes(deps: { auth: AuthService }): Hono<AppEnv> {
     describeRoute({
       summary: 'Create a service client',
       description:
-        'Creates a client with the given scopes and returns its token once (FR-U1, FR-U2). A service client needs the admin scope to call this.',
+        'Creates a client with the given scopes and returns its token once. A service client needs the admin scope to call this.',
       tags: ['Clients'],
       security: anyCredentials,
       requestBody: {

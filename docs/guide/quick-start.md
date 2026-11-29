@@ -1,10 +1,10 @@
 # Quick start
 
-This page takes you from an empty checkout of Blueprint to your first calls: a token, an account, a client made over the API, and who you are. Every answer shown here is the one the service gives: a test sends every request and runs every command that has its output shown.
+This page takes you from a fresh checkout of Blueprint, with an empty database, to your first calls: a token, an account, a client made over the API, and who you are. It needs Bun 1.4.5 and Docker, both running. Every answer shown here is the one the service gives: a test sends every request and runs every command that has its output shown.
 
 ## 1. Start the service
 
-Blueprint runs in Docker containers. One command starts everything:
+Blueprint runs in Docker containers. Two commands start everything:
 
 ```sh
 bun install
@@ -34,7 +34,7 @@ Content-Type: application/json
 
 ## 2. Make the first token
 
-Every route under `/v1` needs credentials: a service token for an application, an agent or a pipeline, or the account of a person. The first token cannot be made over the API, because creating a client needs credentials already. A script makes it, straight in the database. Run it in another terminal while the stack runs:
+Every route under `/v1` needs credentials, except `GET /v1/openapi.json`, which serves the reference: a service token for an application, an agent or a pipeline, or the account of a person. The first token cannot be made over the API, because creating a client needs credentials already. A script makes it, straight in the database. Run it in another terminal while the stack runs:
 
 ```sh
 bun run create-client --name my-pipeline --scopes docs:read,docs:write
@@ -60,6 +60,8 @@ It prints the client and its token, once. The service keeps only the hash of the
 ```
 
 The scopes say what the client may do. They are `docs:read`, `docs:write`, `docs:delete`, `assets:write`, `search`, `collections:admin` and `admin`.
+
+If the script said that a client of that name exists already, the database was not empty: it lives in a Docker volume, which survives a new checkout. Revoke that client as in step 7, with a token you still hold, or choose another name and use that name from here on.
 
 ## 3. Ask who you are
 
@@ -100,7 +102,7 @@ bun run hash-password --name alice
 alice:scrypt$65536$8$1$<salt>$<hash>
 ```
 
-Give the entry to the service in the environment, either in a `.env` file or when the stack starts, and restart it: `AUTH_BASIC_USERS=alice:scrypt$… bun run dev`. One account per person: the account is what a document records as having approved it.
+Give the entry to the service in the environment and restart it: in a `.env` file of the repository, `AUTH_BASIC_USERS='alice:scrypt$…'`, or when the stack starts, `AUTH_BASIC_USERS='alice:scrypt$…' bun run dev`. Keep the entry in single quotes. Its hash contains `$`, which the shell and Docker Compose would otherwise read as variables, and the account would then take another password than the one you typed. One account per person: the account is what a document records as having approved it.
 
 ## 5. Call the API as the account
 

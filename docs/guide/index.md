@@ -20,8 +20,9 @@ Every operation is described at `/docs` of a running service, with an example of
 
 The tests of the repository run the guide with the code, so an example that stops getting the answer it shows fails the build:
 
+- A block is fenced with backticks or tildes, at the start of a line or at most three spaces in, as in a list item. A test names a block it cannot read, such as one inside a blockquote, instead of passing over it.
 - A request is shown as the message the service receives, in a block marked `http`, and the block after it is the answer. A test sends every request to the real service, with a real database, and compares the status, the headers shown and the body.
 - A command is shown in a block marked `sh`. When a block marked `output` follows it, a test runs the command and compares what it prints. A command shown alone is not run by a test: `bun run dev` does not end.
-- A value in angle brackets, such as `<token>`, changes from one run to the next. It stands for any value in an answer or an output, and for that value in a request.
+- A value in angle brackets, such as `<token>`, changes from one run to the next. It stands for any value in an answer or an output, and for that value in a request. In a JSON answer it is the whole value of its field. A number it stands for is not remembered, so a value that has to be the same in two places is best shown as a string.
 
-So when an example and the service disagree, the example is wrong, unless the test is run against a service of another version.
+So when an example and the service disagree, the example is wrong: the test runs the service of the same checkout.

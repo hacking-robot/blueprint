@@ -22,6 +22,9 @@ export function readinessWith(report: ReadinessReport): Readiness {
   return { check: async () => report }
 }
 
+/** The address of the service in the tests, which the reference names as its server. */
+export const PUBLIC_BASE_URL = 'http://localhost:3000'
+
 /** The application as the tests build it: a silent logger, a ready backend, and a stand-in for authentication. */
 export function createTestApp(overrides: Partial<AppDeps> = {}) {
   const auth = fakeAuthService()
@@ -33,6 +36,7 @@ export function createTestApp(overrides: Partial<AppDeps> = {}) {
     readiness: readinessWith(READY),
     auth: auth.service,
     verifyPassword,
+    publicBaseUrl: PUBLIC_BASE_URL,
     ...overrides,
   })
   return { app, auth, verifyPassword }

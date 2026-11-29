@@ -4,6 +4,11 @@
  *
  * The conventions of a page, which the test holds it to:
  *
+ * - A block is fenced with three or more backticks or tildes, at the start of
+ *   a line or at most three spaces in, as in a list item. A block that this
+ *   check cannot read is named and never passed over: one inside a
+ *   blockquote, one indented as code, or one marked with a word near the
+ *   conventions, such as `bash`.
  * - A block with the info string `http` that starts with a request line
  *   (`GET /v1/whoami`) is a request. The next block is its answer: an `http`
  *   block that starts with its status (`200 OK`).
@@ -16,7 +21,8 @@
  *   anything, and the first value it matches is remembered under its name. In
  *   a request it is replaced by that value. A name that is met again must
  *   match the value remembered, so that an identifier shown in two places is
- *   the same in both.
+ *   the same in both. In a JSON answer it must be the whole value of its
+ *   field, and a number it stands for is not remembered.
  * - `<!-- check: { "stdin": "…" } -->` right before a command is what is typed
  *   on its standard input. It is a comment, so GitHub does not show it.
  *
@@ -67,7 +73,15 @@ interface Block {
   readonly before: string
 }
 
-const BLOCK = /^```(\S*)[ \t]*\n([\s\S]*?)^```[ \t]*$/gm
+/** A line that opens a code block: at most three spaces in, then three or more backticks or tildes. */
+const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/
+/** A code block inside a blockquote, which this check does not read. */
+const QUOTED_FENCE = /^ {0,3}(>[ \t]*)+(`{3,}|~{3,})/
+/** A block of the conventions indented as code is, where it is not read. */
+const INDENTED_EXAMPLE = /^ {4,}(`{3,}|~{3,})[ \t]*(http|sh|output)[ \t]*$/
+/** The marks this check reads, and words near them that a block may carry by mistake. */
+const MARKS = ['sh', 'http', 'output']
+const NEAR_MISS = ['bash', 'shell', 'zsh', 'console', 'curl', 'httpie']
 const REQUEST_LINE = /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) (\S+)$/
 const STATUS_LINE = /^(\d{3})(?: [^\n]*)?$/
 /** A value that changes from one run to the next, as a page writes it. Global, for `matchAll`; a global pattern must not be used with `exec`. */
@@ -82,17 +96,9 @@ export async function checkGuidePage(
   handlers: GuideHandlers,
   values: Map<string, string> = new Map(),
 ): Promise<string[]> {
-  const blocks = [...text.matchAll(BLOCK)].map((match, index, all) => ({
-    info: match[1] ?? '',
-    code: match[2] ?? '',
-    line: text.slice(0, match.index).split('\n').length,
-    before: text.slice(
-      all[index - 1]?.index === undefined ? 0 : endIndex(all[index - 1] as RegExpMatchArray),
-      match.index,
-    ),
-  }))
   const faults: string[] = []
   const say = (line: number, message: string) => faults.push(`${page}:${line}: ${message}`)
+  const blocks = blocksOf(text, say)
 
   for (let index = 0; index < blocks.length; index++) {
     const block = blocks[index] as Block
@@ -202,11 +208,26 @@ async function checkCommand(
 ): Promise<void> {
   const line = command.code.trim()
   if (line.includes('\n')) return say(command.line, 'several commands with one output')
-  const directives = [...command.before.matchAll(DIRECTIVE)].map((match) => match[1] ?? '{}')
-  const stdin = directives
-    .map((directive) => (JSON.parse(directive) as { stdin?: string }).stdin)
-    .filter((typed): typed is string => typed !== undefined)
-    .join('')
+  let stdin = ''
+  for (const directive of command.before.matchAll(DIRECTIVE)) {
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(directive[1] ?? '{}')
+    } catch (error) {
+      return say(
+        command.line,
+        `the check directive before the command is not JSON: ${(error as Error).message}`,
+      )
+    }
+    if (
+      typeof parsed === 'object' &&
+      parsed !== null &&
+      'stdin' in parsed &&
+      typeof parsed.stdin === 'string'
+    ) {
+      stdin += parsed.stdin
+    }
+  }
   const substituted = replacePlaceholders(line, values)
   if (substituted === undefined)
     return say(command.line, 'a value is asked for that no output gave yet')
@@ -243,12 +264,76 @@ function splitMessage(code: string): { start: string; headers: string[]; body: s
   return { start, headers, body: rest.join('\n\n') }
 }
 
-function firstLine(code: string): string {
-  return code.split('\n', 1)[0] ?? ''
+/**
+ * The code blocks of a page, in the order in which it holds them. A block
+ * that this check cannot read is named: passing over it in silence is how an
+ * example stops being checked. A block that is never closed runs to the end
+ * of the page, as it does for the reader.
+ */
+function blocksOf(text: string, say: (line: number, message: string) => void): Block[] {
+  // A page written on Windows ends its lines with a carriage return.
+  const lines = text.replace(/\r\n?/g, '\n').split('\n')
+  const blocks: Block[] = []
+  let before: string[] = []
+  // Whether the last fence met inside a blockquote opened a block, so that only openings are named.
+  let quotedOpen = false
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index] ?? ''
+    const fence = FENCE.exec(line)
+    if (fence === null) {
+      if (QUOTED_FENCE.test(line)) {
+        if (!quotedOpen) {
+          say(
+            index + 1,
+            'a code block inside a blockquote is not read; take it out of the quotation',
+          )
+        }
+        quotedOpen = !quotedOpen
+      } else if (INDENTED_EXAMPLE.test(line)) {
+        say(
+          index + 1,
+          'a block indented as code is not read; start its fence at most three spaces in',
+        )
+      }
+      before.push(line)
+      continue
+    }
+    const marker = fence[1] ?? ''
+    const rest = fence[2] ?? ''
+    // A fence of backticks whose information string holds a backtick is not a fence.
+    if (marker.startsWith('`') && rest.includes('`')) {
+      before.push(line)
+      continue
+    }
+    // A block ends at a fence of the same kind that is at least as long.
+    const closing = new RegExp(`^ {0,3}${marker[0] === '~' ? '~' : '`'}{${marker.length},}[ \\t]*$`)
+    const content: string[] = []
+    let end = index + 1
+    for (; end < lines.length && !closing.test(lines[end] ?? ''); end++)
+      content.push(lines[end] ?? '')
+    const info = rest.trim().split(/\s+/)[0] ?? ''
+    if (!MARKS.includes(info) && [...MARKS, ...NEAR_MISS].includes(info.toLowerCase())) {
+      say(
+        index + 1,
+        `a block marked \`${info}\` is not read; the guide marks its blocks \`http\`, \`sh\` and \`output\``,
+      )
+    }
+    // What is indented as the opening fence is, the reader does not see.
+    const indent = line.length - line.trimStart().length
+    blocks.push({
+      info,
+      code: `${content.map((each) => each.slice(indent)).join('\n')}\n`,
+      line: index + 1,
+      before: before.join('\n'),
+    })
+    before = []
+    index = end
+  }
+  return blocks
 }
 
-function endIndex(match: RegExpMatchArray): number {
-  return (match.index ?? 0) + match[0].length
+function firstLine(code: string): string {
+  return code.split('\n', 1)[0] ?? ''
 }
 
 /** A text with each `<name>` replaced by its value; `undefined` when one has no value yet. */

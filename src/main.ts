@@ -57,7 +57,14 @@ async function main(): Promise<void> {
     requireVersioning: config.s3.requireVersioning,
     logger,
   })
-  const app = createApp({ role: config.role, logger, readiness, auth, verifyPassword })
+  const app = createApp({
+    role: config.role,
+    logger,
+    readiness,
+    auth,
+    verifyPassword,
+    publicBaseUrl: config.publicBaseUrl,
+  })
 
   const server = Bun.serve({
     port: config.port,

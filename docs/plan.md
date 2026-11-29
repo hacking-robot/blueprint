@@ -8,7 +8,7 @@ owners: [blueprint]
 authors: [david]
 created: 2026-11-29
 updated: 2026-11-29
-revision: 9
+revision: 10
 tags: [plan, releases, roadmap, blueprint]
 classification: internal
 summary: >-
@@ -32,7 +32,7 @@ Requirements are in [prd.md](prd.md), the design in [architecture.md](architectu
 | Release | State on 2026-11-29 |
 |---|---|
 | R0, the skeleton | Built, committed and pushed on 2026-11-29 (`77c8abd`). The CI workflow was green on its first run on GitHub |
-| R1, Store | Started on 2026-11-29. R1.1, principals, is built and pushed (`a09fad9`), and the CI workflow was green on it. R1.2, the header module, and R1.D1, the home of the documentation, are pushed as `8c14400`, and the CI workflow was green on it. R1.2 was reviewed on 2026-11-29: the defects the review found are fixed, with a test for each, and not committed (tasks.md, Now). The other slices are open |
+| R1, Store | Started on 2026-11-29. R1.1, principals, is built and pushed (`a09fad9`), and the CI workflow was green on it. R1.2, the header module, and R1.D1, the home of the documentation, are pushed as `8c14400`, and the CI workflow was green on it. R1.2 and R1.D1 were reviewed on 2026-11-29: the defects of R1.2 are fixed and pushed as `036657f`; those of R1.D1 are fixed, with a test for each, and not committed (tasks.md, Now). The other slices are open |
 | R2, Retrieve | Not started |
 | R3, Connect | Not started |
 

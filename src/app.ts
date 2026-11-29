@@ -35,6 +35,8 @@ export interface AppDeps {
   readiness: Readiness
   auth: AuthService
   verifyPassword: PasswordVerifier
+  /** The address the service is reached at. The reference names it as its server. */
+  publicBaseUrl: string
   /** Defaults to `REQUEST_TIMEOUT_MS`. Tests pass a shorter one. */
   requestTimeoutMs?: number
 }
@@ -47,7 +49,9 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
 
   // The documentation page loads its script from a CDN, so it has a content
   // security policy of its own. It is registered before the general one, which
-  // therefore does not apply to it.
+  // therefore does not apply to it. Scalar's developer tools are switched off:
+  // the Hono integration shows them on localhost together with an advertisement
+  // of its hosting, in front of the reference.
   app.get(
     '/docs',
     secureHeaders({
@@ -57,7 +61,12 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
         imgSrc: ["'self'", 'data:', 'https:'],
       },
     }),
-    Scalar({ spec: { url: '/v1/openapi.json' }, pageTitle: 'Blueprint API', cdn: DOCS_CDN }),
+    Scalar({
+      spec: { url: '/v1/openapi.json' },
+      pageTitle: 'Blueprint API',
+      cdn: DOCS_CDN,
+      showDeveloperTools: 'never',
+    }),
   )
 
   app.use(secureHeaders())
@@ -99,6 +108,8 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
           description:
             'Stores, versions, indexes and searches R&D documents and their files for applications, agents and people.',
         },
+        // Without a server, the snippets of the page and the generated clients name no host.
+        servers: [{ url: deps.publicBaseUrl }],
         components: { securitySchemes },
       },
     }),

@@ -189,6 +189,17 @@ describe('the documentation routes', () => {
     expect(policy).not.toMatch(/script-src[^;]*\*/)
   })
 
+  test('the reference page switches off the developer tools of Scalar, which open it with an advertisement', async () => {
+    const html = await (await appWith().request('/docs')).text()
+    expect(html).toContain('"showDeveloperTools": "never"')
+  })
+
+  test('the document names the public address of the service as its server', async () => {
+    const { app } = createTestApp({ publicBaseUrl: 'https://blueprint.example' })
+    const document = (await (await app.request('/v1/openapi.json')).json()) as { servers: unknown }
+    expect(document.servers).toEqual([{ url: 'https://blueprint.example' }])
+  })
+
   test('publishes an OpenAPI 3.1 document that covers every route', async () => {
     // The application without the routes this file adds to exercise error handling.
     const response = await createTestApp().app.request('/v1/openapi.json')

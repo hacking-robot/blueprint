@@ -1,9 +1,9 @@
 import { describe, expect, test } from 'bun:test'
 import { z } from 'zod'
-import { jsonContent, requestExample } from '../../src/routes/openapi'
+import { EXAMPLES, jsonContent, requestExample } from '../../src/routes/openapi'
 import { createTestApp, HUMANS } from '../helpers/app'
 import { basicCredentials } from '../helpers/auth'
-import { exampleOf, faultsOfReference, fits } from '../helpers/reference'
+import { addressOf, exampleOf, faultsOfReference, fits, type Operation } from '../helpers/reference'
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
 
@@ -105,29 +105,115 @@ describe('the reference', () => {
     expect(faultsOfReference(document)).toEqual([])
   })
 
+  test('names an example that is empty or null, which is none', () => {
+    const described = {
+      summary: 'A summary',
+      description: 'A description.',
+      responses: { '204': { description: 'No body.' } },
+    }
+    const answer = (media: Json): Json => ({
+      ...described,
+      responses: { '200': { description: 'A body.', content: media } },
+    })
+    const request = (media: Json): Json => ({ ...described, requestBody: { content: media } })
+    const json = (media: Json): Json => ({ 'application/json': media })
+    expect(faultsOfReference({ paths: { '/a': { get: answer(json({ examples: {} })) } } })).toEqual(
+      ['GET /a: no example of its 200 answer'],
+    )
+    expect(
+      faultsOfReference({ paths: { '/a': { get: answer(json({ example: null })) } } }),
+    ).toEqual(['GET /a: no example of its 200 answer'])
+    expect(
+      faultsOfReference({ paths: { '/a': { post: request(json({ schema: { examples: [] } })) } } }),
+    ).toEqual(['POST /a: no example of its request'])
+    // An example that is null at the head of a list is passed over for the next one.
+    expect(
+      faultsOfReference({
+        paths: { '/a': { post: request(json({ schema: { examples: [null, 1] } })) } },
+      }),
+    ).toEqual([])
+  })
+
+  test('names a parameter without an example, wherever the example may stand', () => {
+    const described = {
+      summary: 'A summary',
+      description: 'A description.',
+      responses: { '204': { description: 'No body.' } },
+    }
+    const document: Json = {
+      components: {
+        parameters: { Shared: { name: 'shared', in: 'query', example: 'x' } },
+        schemas: { Limited: { examples: [20] } },
+      },
+    }
+    expect(
+      faultsOfReference({
+        paths: {
+          '/a/{id}': { get: { ...described, parameters: [{ name: 'id', in: 'path' }] } },
+        },
+      }),
+    ).toEqual(['GET /a/{id}: no example of its path parameter id'])
+    const parameters: Json[] = [
+      { name: 'id', in: 'path', examples: ['1'] },
+      { name: 'q', in: 'query', schema: { examples: ['2'] } },
+      { name: 'limit', in: 'query', schema: { $ref: '#/components/schemas/Limited' } },
+      { $ref: '#/components/parameters/Shared' },
+      { name: 'none', in: 'query', examples: [] },
+      // One that names a component which is not there.
+      { $ref: '#/components/parameters/Missing' },
+    ]
+    expect(
+      faultsOfReference({
+        ...document,
+        paths: { '/a/{id}': { get: { ...described, parameters } } },
+      }),
+    ).toEqual([
+      'GET /a/{id}: no example of its query parameter none',
+      'GET /a/{id}: no example of its parameter #/components/parameters/Missing',
+    ])
+  })
+
+  test('builds the address of an example: what the test holds for a parameter, and otherwise its example', () => {
+    const document: Json = {
+      components: { parameters: { Limit: { name: 'limit', in: 'query', example: 50 } } },
+    }
+    const list: Operation = {
+      parameters: [
+        { name: 'kind', in: 'path', example: 'prd' },
+        { $ref: '#/components/parameters/Limit' },
+        { name: 'q', in: 'query', schema: { examples: ['two words'] } },
+        // Without an example, a parameter adds nothing: the check of the reference names it first.
+        { name: 'sort', in: 'query' },
+      ],
+    }
+    expect(addressOf(list, '/v1/documents/{kind}', document)).toBe(
+      '/v1/documents/prd?limit=50&q=two+words',
+    )
+    expect(addressOf(list, '/v1/documents/{kind}', document, { kind: 'adr' })).toBe(
+      '/v1/documents/adr?limit=50&q=two+words',
+    )
+  })
+
   test('answers with the shape of each example when the example is what is sent', async () => {
     const { app, auth } = createTestApp()
     // A client for the list; the example of the create creates "my-pipeline", so this one has another name.
     auth.add('docs-bot', ['docs:read'])
     const revoked = auth.add('ci', ['docs:read'])
     const whole = await document()
-    const paths = (whole as { paths: Record<string, Record<string, Record<string, Json>>> }).paths
+    const paths = (whole as { paths: unknown }).paths as Record<string, Record<string, Operation>>
     let checked = 0
     for (const [path, methods] of Object.entries(paths)) {
-      for (const [method, value] of Object.entries(methods)) {
-        const operation = value as unknown as {
-          requestBody?: { content?: Record<string, Record<string, Json>> }
-          responses?: Record<string, { content?: Record<string, Record<string, Json>> }>
-        }
+      for (const [method, operation] of Object.entries(methods)) {
         const success = Object.entries(operation.responses ?? {}).find(([status]) =>
           status.startsWith('2'),
         )
         if (success === undefined) throw new Error(`No success described for ${method} ${path}`)
         const [status, response] = success
         const name = `${method.toUpperCase()} ${path}`
-        const request = Object.values(operation.requestBody?.content ?? {})[0]
-        const body = request === undefined ? undefined : exampleOf(request, whole)
-        const answer = await app.request(path.replace('{id}', revoked.view.id), {
+        const body = exampleOf(Object.values(operation.requestBody?.content ?? {})[0] ?? {}, whole)
+        // Every parameter takes its example, but an invented identifier would find no row to revoke.
+        const address = addressOf(operation, path, whole, { id: revoked.view.id })
+        const answer = await app.request(address, {
           method: method.toUpperCase(),
           headers: {
             Authorization: basicCredentials('alice', HUMANS.alice),
@@ -136,9 +222,9 @@ describe('the reference', () => {
           body: body === undefined ? undefined : JSON.stringify(body),
         })
         expect(answer.status, name).toBe(Number(status))
-        const example = Object.values(response.content ?? {}).map((media) =>
-          exampleOf(media, whole),
-        )[0]
+        const example = Object.values(response.content ?? {})
+          .map((media) => exampleOf(media, whole))
+          .find((found) => found !== undefined)
         const text = await answer.text()
         if (example === undefined) {
           expect(text, name).toBe('')
@@ -150,6 +236,20 @@ describe('the reference', () => {
       }
     }
     expect(checked).toBe(6)
+  })
+
+  test('gives the example of whoami itself to a request made as the client it describes', async () => {
+    const { app, auth } = createTestApp()
+    const mine = auth.add(EXAMPLES.client.name, [...EXAMPLES.client.scopes])
+    const whole = await document()
+    const paths = (whole as { paths: unknown }).paths as Record<string, Record<string, Operation>>
+    const shown = paths['/v1/whoami']?.get?.responses?.['200']?.content?.['application/json']
+    expect(shown).toBeDefined()
+    const response = await app.request('/v1/whoami', {
+      headers: { Authorization: `Bearer ${mine.token}` },
+    })
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual(exampleOf(shown ?? {}, whole))
   })
 
   test('stops the service on an example that does not match its schema', () => {
@@ -184,6 +284,8 @@ describe('the reference', () => {
     ])
     expect(fits({ a: {} }, { a: [] })).toEqual(['$.a: a block in the example, not in the answer'])
     expect(fits({ a: 1 }, {})).toEqual(['$.a: in the example, not in the answer'])
+    // An example that is null itself compares with nothing, so it is named at the root.
+    expect(fits(null, { a: 1 })).toEqual(['$: the example is null, which compares with any answer'])
   })
 
   test('reads the example of a body from the body itself or from the schema it refers to', () => {
@@ -208,5 +310,11 @@ describe('the reference', () => {
       exampleOf({ schema: { $ref: '#/components/schemas/Missing' } }, document),
     ).toBeUndefined()
     expect(exampleOf({ schema: { $ref: '#/components/schemas/None' } }, null)).toBeUndefined()
+    // The same for a parameter, whose example stands on it or on its schema, and a named set of examples.
+    expect(exampleOf({ examples: { first: { value: 7 } } }, null)).toBe(7)
+    expect(exampleOf({ example: null, examples: [] }, null)).toBeUndefined()
+    expect(
+      exampleOf({ schema: { $ref: '#/components/schemas/Request' }, example: null }, document),
+    ).toEqual({ name: 'a' })
   })
 })

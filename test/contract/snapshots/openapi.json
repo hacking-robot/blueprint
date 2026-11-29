@@ -5,6 +5,11 @@
     "description": "Stores, versions, indexes and searches R&D documents and their files for applications, agents and people.",
     "version": "0.0.0"
   },
+  "servers": [
+    {
+      "url": "http://localhost:3000"
+    }
+  ],
   "components": {
     "securitySchemes": {
       "bearerAuth": {
@@ -517,7 +522,7 @@
       "get": {
         "operationId": "getV1Whoami",
         "summary": "The caller",
-        "description": "Returns the authenticated principal: its kind, its name and its scopes (FR-U10).",
+        "description": "Returns the authenticated principal: its kind, its name and its scopes.",
         "tags": [
           "Meta"
         ],
@@ -608,7 +613,7 @@
                 "example": {
                   "clients": [
                     {
-                      "id": "0193f3a0-6c1e-7c52-9b2e-3f6a9d0b1111",
+                      "id": "01a228b1-6888-7e41-9a6b-8f2d4c1e9b7a",
                       "name": "my-pipeline",
                       "scopes": [
                         "docs:read",
@@ -658,7 +663,7 @@
       "post": {
         "operationId": "postV1Clients",
         "summary": "Create a service client",
-        "description": "Creates a client with the given scopes and returns its token once (FR-U1, FR-U2). A service client needs the admin scope to call this.",
+        "description": "Creates a client with the given scopes and returns its token once. A service client needs the admin scope to call this.",
         "tags": [
           "Clients"
         ],
@@ -691,7 +696,7 @@
                 },
                 "example": {
                   "client": {
-                    "id": "0193f3a0-6c1e-7c52-9b2e-3f6a9d0b1111",
+                    "id": "01a228b1-6888-7e41-9a6b-8f2d4c1e9b7a",
                     "name": "my-pipeline",
                     "scopes": [
                       "docs:read",
@@ -847,7 +852,10 @@
             "schema": {
               "type": "string",
               "format": "uuid",
-              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+              "examples": [
+                "01a228b1-6888-7e41-9a6b-8f2d4c1e9b7a"
+              ]
             },
             "required": true
           }

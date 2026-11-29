@@ -274,4 +274,117 @@ describe('the examples of the guide', () => {
       'p.md:5: the answer differs: $.status: 201, not 200',
     ])
   })
+
+  // Every line of a page, with something in front of it: a list item's indentation or a blockquote's mark.
+  const eachLine = (page: string, before: string) =>
+    `${page
+      .trimEnd()
+      .split('\n')
+      .map((line) => `${before}${line}`)
+      .join('\n')}\n`
+
+  test('read a block inside a list item, a block fenced with tildes, and a page with Windows line endings', async () => {
+    for (const page of [
+      eachLine(PAGE, '  '),
+      PAGE.replaceAll('```', '~~~'),
+      PAGE.replaceAll('\n', '\r\n'),
+    ]) {
+      const { handlers, commands, requests } = fake()
+      expect(await checkGuidePage('p.md', page, handlers)).toEqual([])
+      expect(requests).toHaveLength(1)
+      expect(commands).toHaveLength(1)
+    }
+  })
+
+  test('do not take a line for a fence of backticks when its information string holds a backtick', async () => {
+    // As for the reader, such a line is a paragraph, and the block after it is the first block of the page.
+    const page = [
+      '```a`b',
+      block('sh', 'bun run make-token'),
+      block('output', 'token: <token>'),
+    ].join('\n')
+    const { handlers, commands, requests } = fake()
+    expect(await checkGuidePage('p.md', page, handlers)).toEqual([])
+    expect(commands).toHaveLength(1)
+    expect(requests).toHaveLength(0)
+  })
+
+  test('read a block to the fence that closes it, not to a shorter one inside it', async () => {
+    // The body of the answer is Markdown with a fence of its own.
+    const page = [
+      '````http',
+      'GET /v1/documents/<id>/content',
+      '````',
+      '````http',
+      '200 OK',
+      '',
+      '```',
+      'a fence in the body',
+      '```',
+      '````',
+    ].join('\n')
+    const { handlers, requests } = fake({ body: '```\na fence in the body\n```' })
+    const values = new Map([['id', '0193x']])
+    expect(await checkGuidePage('p.md', page, handlers, values)).toEqual([])
+    expect(requests).toHaveLength(1)
+  })
+
+  test('read a block that is never closed to the end of the page, so that a request without its answer is named', async () => {
+    const page = `${block('sh', 'bun run make-token')}${block('output', 'token: <token>')}\`\`\`http\nGET /v1/whoami\nAuthorization: Bearer <token>\n`
+    const { handlers, requests } = fake()
+    expect(await checkGuidePage('p.md', page, handlers)).toEqual([
+      'p.md:7: a request without its answer after it',
+    ])
+    expect(requests).toHaveLength(0)
+  })
+
+  test('name a block inside a blockquote instead of passing over it', async () => {
+    const { handlers, commands, requests } = fake()
+    expect(await checkGuidePage('p.md', eachLine(PAGE, '> '), handlers)).toEqual(
+      [3, 7, 11, 16].map(
+        (line) =>
+          `p.md:${line}: a code block inside a blockquote is not read; take it out of the quotation`,
+      ),
+    )
+    expect(requests).toHaveLength(0)
+    expect(commands).toHaveLength(0)
+  })
+
+  test('name a block indented as code is, where no reader takes it for a block', async () => {
+    const { handlers } = fake()
+    expect(await checkGuidePage('p.md', eachLine(PAGE, '    '), handlers)).toEqual(
+      [3, 7, 11, 16].map(
+        (line) =>
+          `p.md:${line}: a block indented as code is not read; start its fence at most three spaces in`,
+      ),
+    )
+  })
+
+  test('name a block marked with a word near the conventions, such as bash', async () => {
+    const { handlers, commands } = fake()
+    const page = `${block('bash', 'bun run make-token')}${block('output', 'token: <token>')}`
+    expect(await checkGuidePage('p.md', page, handlers)).toEqual([
+      'p.md:1: a block marked `bash` is not read; the guide marks its blocks `http`, `sh` and `output`',
+      'p.md:4: an output without a command before it',
+    ])
+    expect(commands).toHaveLength(0)
+    expect(await checkGuidePage('p.md', block('HTTP', 'GET /v1/whoami'), handlers)).toEqual([
+      'p.md:1: a block marked `HTTP` is not read; the guide marks its blocks `http`, `sh` and `output`',
+    ])
+  })
+
+  test('name a check directive that is not JSON, at the command it stands before, and run nothing', async () => {
+    const { handlers, commands } = fake()
+    const page = `<!-- check: { stdin: "a password" } -->\n\n${block('sh', 'bun run hash-password')}${block('output', 'a hash')}`
+    const faults = await checkGuidePage('p.md', page, handlers)
+    expect(faults).toHaveLength(1)
+    expect(faults[0]).toEqual(
+      expect.stringMatching(/^p\.md:3: the check directive before the command is not JSON: /),
+    )
+    expect(commands).toHaveLength(0)
+    // One that is JSON but says nothing about the standard input is fine, and so is a number.
+    const quiet = `<!-- check: { "note": "nothing typed" } -->\n<!-- check: 7 -->\n\n${block('sh', 'bun run make-token')}${block('output', 'token: <token>')}`
+    expect(await checkGuidePage('p.md', quiet, handlers)).toEqual([])
+    expect(commands).toEqual([{ command: 'bun run make-token' }])
+  })
 })

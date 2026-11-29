@@ -29,8 +29,7 @@ export function whoamiRoute(): Hono<AppEnv> {
     '/v1/whoami',
     describeRoute({
       summary: 'The caller',
-      description:
-        'Returns the authenticated principal: its kind, its name and its scopes (FR-U10).',
+      description: 'Returns the authenticated principal: its kind, its name and its scopes.',
       tags: ['Meta'],
       security: anyCredentials,
       responses: {

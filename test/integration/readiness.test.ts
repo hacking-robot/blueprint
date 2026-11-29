@@ -8,6 +8,7 @@ import { S3BlobStore } from '../../src/storage/blob/s3'
 import { createS3Client } from '../../src/storage/blob/s3-client'
 import { createDatabase, type Database } from '../../src/storage/db'
 import { type CheckName, createReadiness } from '../../src/storage/readiness'
+import { PUBLIC_BASE_URL } from '../helpers/app'
 import { fakeAuthService } from '../helpers/auth'
 import {
   LOCAL_S3_CREDENTIALS,
@@ -141,6 +142,7 @@ describe('readiness against real stores', () => {
       readiness: readiness(true),
       auth: fakeAuthService().service,
       verifyPassword: () => false,
+      publicBaseUrl: PUBLIC_BASE_URL,
     })
     const unavailable = await app.request('/readyz')
     expect(unavailable.status).toBe(503)

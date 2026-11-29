@@ -7,7 +7,7 @@ import { parseStoredPassword } from '../../src/domain/auth/passwords'
 import { createAuthService } from '../../src/services/auth/service'
 import { createDatabase } from '../../src/storage/db'
 import { runMigrations } from '../../src/storage/db/migrate'
-import { READY } from '../helpers/app'
+import { PUBLIC_BASE_URL, READY } from '../helpers/app'
 import { checkGuidePage, type GuideHandlers } from '../helpers/guide'
 
 const REPOSITORY = new URL('../../', import.meta.url).pathname
@@ -59,6 +59,7 @@ describe('the developer guide', () => {
             verifyPassword: account
               ? createPasswordVerifier([{ name: 'alice', password: parseStoredPassword(account) }])
               : () => false,
+            publicBaseUrl: PUBLIC_BASE_URL,
           })
           const response = await app.request(request.path, {
             method: request.method,

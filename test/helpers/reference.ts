@@ -1,36 +1,31 @@
 /**
  * The reference, read as a document (FR-G3). Every operation must have a
- * summary, a description, an example of its request when it has one, and an
- * example of its answer.
+ * summary, a description, an example of every part of its request (its body
+ * and each of its parameters) and an example of its answer. An example that
+ * is empty or null is none.
  */
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
 
-interface MediaType {
-  schema?: { $ref?: string }
+/** A media type or a parameter: an example stands on it, or on its schema, or on the component that schema names. */
+interface WithExample {
   example?: Json
   examples?: unknown
+  schema?: { $ref?: string; example?: Json; examples?: unknown }
 }
 
-interface Response {
-  description?: string
-  content?: Record<string, MediaType>
+export interface Parameter extends WithExample {
+  name?: string
+  in?: string
+  $ref?: string
 }
 
-interface Operation {
+export interface Operation extends WithExample {
   summary?: string
   description?: string
-  requestBody?: { content?: Record<string, MediaType> }
-  responses?: Record<string, Response>
-}
-
-/** Where an example may be: on the media type, or on the schema it refers to. */
-function hasExample(media: MediaType, document: Json): boolean {
-  if (media.example !== undefined || media.examples !== undefined) return true
-  const ref = media.schema?.$ref
-  if (ref === undefined || document === null) return false
-  const schema = at(document, ref)
-  return isRecord(schema) && (schema.examples !== undefined || schema.example !== undefined)
+  parameters?: Parameter[]
+  requestBody?: { content?: Record<string, WithExample> }
+  responses?: Record<string, { description?: string; content?: Record<string, WithExample> }>
 }
 
 /** What the reference lacks, one line per fault; nothing when it lacks nothing. */
@@ -46,7 +41,17 @@ export function faultsOfReference(document: Json): string[] {
       if (operation.summary === undefined) faults.push(`${name}: no summary`)
       if (operation.description === undefined) faults.push(`${name}: no description`)
       for (const media of Object.values(operation.requestBody?.content ?? {})) {
-        if (!hasExample(media, document)) faults.push(`${name}: no example of its request`)
+        if (exampleOf(media, document) === undefined)
+          faults.push(`${name}: no example of its request`)
+      }
+      for (const parameter of parametersOf(operation, document)) {
+        if (exampleOf(parameter, document) === undefined) {
+          // A parameter that names a component which is not there is named by that reference.
+          const what = [parameter.in, 'parameter', parameter.name ?? parameter.$ref]
+            .filter((part) => part !== undefined && part !== '')
+            .join(' ')
+          faults.push(`${name}: no example of its ${what}`)
+        }
       }
       const successes = Object.entries(operation.responses ?? {}).filter(([status]) =>
         status.startsWith('2'),
@@ -55,7 +60,7 @@ export function faultsOfReference(document: Json): string[] {
       for (const [status, response] of successes) {
         // An answer without content, such as a 204, is its own example.
         for (const media of Object.values(response.content ?? {})) {
-          if (!hasExample(media, document))
+          if (exampleOf(media, document) === undefined)
             faults.push(`${name}: no example of its ${status} answer`)
         }
       }
@@ -64,15 +69,45 @@ export function faultsOfReference(document: Json): string[] {
   return faults
 }
 
-/** The example of a media type, from the media type or from the schema it refers to. */
-export function exampleOf(media: MediaType, document: Json): Json | undefined {
-  if (media.example !== undefined) return media.example
-  const ref = media.schema?.$ref
-  const schema = ref === undefined ? undefined : at(document, ref)
-  if (isRecord(schema) && Array.isArray(schema.examples))
-    return (schema.examples[0] as Json) ?? null
-  if (isRecord(schema) && schema.example !== undefined) return schema.example
-  return undefined
+/** The example of a media type or of a parameter, from itself or from its schema; `undefined` when it has none. */
+export function exampleOf(holder: WithExample, document: Json): Json | undefined {
+  const schema = schemaOf(holder, document)
+  return (
+    firstOf(holder.example, holder.examples) ??
+    (isRecord(schema) ? firstOf(schema.example, schema.examples) : undefined)
+  )
+}
+
+/**
+ * Where the request of the examples of an operation goes: its path with each
+ * parameter replaced by what `standIns` holds for it and otherwise by its
+ * example, followed by the examples of its query parameters. A test gives a
+ * stand-in where an invented value would find nothing, such as the
+ * identifier of a row.
+ */
+export function addressOf(
+  operation: Operation,
+  path: string,
+  document: Json,
+  standIns: Readonly<Record<string, string>> = {},
+): string {
+  let address = path
+  const query = new URLSearchParams()
+  for (const parameter of parametersOf(operation, document)) {
+    const example = exampleOf(parameter, document)
+    const name = parameter.name
+    if (example === undefined || name === undefined) continue
+    if (parameter.in === 'path') {
+      address = address.replaceAll(
+        `{${name}}`,
+        standIns[name] ?? encodeURIComponent(String(example)),
+      )
+    } else if (parameter.in === 'query') {
+      query.append(name, String(example))
+    }
+  }
+  const search = query.toString()
+  return search === '' ? address : `${address}?${search}`
 }
 
 /**
@@ -81,13 +116,17 @@ export function exampleOf(media: MediaType, document: Json): Json | undefined {
  * down.
  *
  * The answer may hold more than the example, which lets an example show part
- * of a large answer. And a null on either side passes: an example shows one
- * instance, and a field that may be null, such as the time a client was last
- * used, can be null in the answer and have a value in the example, or the
- * other way round.
+ * of a large answer. And a field that is null on either side passes: an
+ * example shows one instance, and a field that may be null, such as the time
+ * a client was last used, can be null in the answer and have a value in the
+ * example, or the other way round. An example that is null itself compares
+ * with nothing.
  */
 export function fits(example: Json, answer: Json, where = '$'): string[] {
-  if (example === null || answer === null) return []
+  if (example === null) {
+    return where === '$' ? ['$: the example is null, which compares with any answer'] : []
+  }
+  if (answer === null) return []
   if (Array.isArray(example)) {
     if (!Array.isArray(answer)) return [`${where}: a list in the example, not in the answer`]
     const first = example[0]
@@ -112,6 +151,35 @@ export function fits(example: Json, answer: Json, where = '$'): string[] {
       ]
 }
 
+/** The first example that is not null: the one example, the first of a list (JSON Schema), or the value of the first of a named set (OpenAPI). */
+function firstOf(example: Json | undefined, examples: unknown): Json | undefined {
+  if (example !== undefined && example !== null) return example
+  if (Array.isArray(examples)) {
+    return examples.find((one) => one !== null && one !== undefined) as Json | undefined
+  }
+  if (isRecord(examples)) {
+    for (const one of Object.values(examples)) {
+      const value = isRecord(one) && 'value' in one ? one.value : undefined
+      if (value !== null && value !== undefined) return value
+    }
+  }
+  return undefined
+}
+
+/** The parameters of an operation, each taken from the component it may name, when there is one. */
+function parametersOf(operation: Operation, document: Json): Parameter[] {
+  return (operation.parameters ?? []).map((parameter) => {
+    const named = parameter.$ref === undefined ? undefined : at(document, parameter.$ref)
+    return named === undefined ? parameter : (named as unknown as Parameter)
+  })
+}
+
+function schemaOf(holder: WithExample, document: Json): Json | undefined {
+  const schema = holder.schema
+  if (schema === undefined) return undefined
+  return schema.$ref === undefined ? (schema as unknown as Json) : at(document, schema.$ref)
+}
+
 /** What a reference of the document names, such as `#/components/schemas/Client`. */
 function at(document: Json, ref: string): Json | undefined {
   let value: Json | undefined = document
@@ -121,6 +189,6 @@ function at(document: Json, ref: string): Json | undefined {
   return value
 }
 
-function isRecord(value: Json | undefined): value is { [key: string]: Json } {
+function isRecord(value: unknown): value is { [key: string]: Json } {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }

@@ -20,17 +20,20 @@ The service listens on <http://localhost:3000>. An edit to a source file
 restarts it. `/docs` shows the API, and `/readyz` says whether the database and
 the object store answer.
 
-Every route under `/v1` needs a service token or an account. Make the first
-token, and an account, in another terminal while the stack runs:
+Every route under `/v1` needs a service token or an account, except
+`GET /v1/openapi.json`, which serves the reference. Make the first token, and
+an account, in another terminal while the stack runs:
 
 ```sh
 bun run create-client --name my-pipeline --scopes docs:read,docs:write
 bun run hash-password --name alice
 ```
 
-The API takes the account entry from the environment, so start it with
-`AUTH_BASIC_USERS=alice:scrypt$… bun run dev`, or put the entry in a `.env`
-file. `bun run compose:infra` starts only the database and the object store,
+The API takes the account entry from the environment: start it with
+`AUTH_BASIC_USERS='alice:scrypt$…' bun run dev`, or put the entry in a `.env`
+file, in the same single quotes. Without them the shell and Docker Compose
+read the `$` of the hash as variables, and the account gets another password.
+`bun run compose:infra` starts only the database and the object store,
 and `bun run compose:down` removes the containers and keeps their volumes.
 
 ## Documentation

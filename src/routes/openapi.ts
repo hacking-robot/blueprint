@@ -41,10 +41,10 @@ export function jsonContent(schema: z.ZodType, example?: unknown) {
 }
 
 /**
- * An example of a request body. It travels with the schema, as JSON Schema
- * `examples`, which is where the reference page shows it: the validator of the
- * route describes the body again, and its description replaces what
- * `jsonContent` would say about it.
+ * An example of a request: its body, or one of its parameters. It travels with
+ * the schema, as JSON Schema `examples`, which is where the reference page
+ * shows it from: the validator of a route describes the body again, and its
+ * description replaces what `jsonContent` would say about that media type.
  */
 export function requestExample<T extends z.ZodType>(schema: T, example: unknown): T {
   checkedAgainst(schema, example)
@@ -63,9 +63,9 @@ function checkedAgainst(schema: z.ZodType, example: unknown): void {
 
 /** Values the examples of the reference share, so that they tell one story. */
 export const EXAMPLES = {
-  /** A client that exists in the examples. */
+  /** A client that exists in the examples. Its id is a UUIDv7, which carries the time of its creation. */
   client: {
-    id: '0193f3a0-6c1e-7c52-9b2e-3f6a9d0b1111',
+    id: '01a228b1-6888-7e41-9a6b-8f2d4c1e9b7a',
     name: 'my-pipeline',
     scopes: ['docs:read', 'docs:write'],
     created_at: '2026-11-29T19:04:05.000Z',
