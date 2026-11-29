@@ -8,7 +8,7 @@ owners: [blueprint]
 authors: [david]
 created: 2026-11-29
 updated: 2026-11-29
-revision: 6
+revision: 8
 tags: [architecture, ui, frontend, blueprint]
 classification: internal
 summary: >-
@@ -79,7 +79,7 @@ The portal is an optional part of Blueprint. A deployment can run the backend al
 |---|---|
 | **Collection** | One of three groups in the side navigation: Initiatives, Applications, Infrastructure |
 | **Document** | A page. Its identity is the title and its path; the id is shown under "Copy link" |
-| **Path** | A breadcrumb. Folders are shown in a tree on the collection page |
+| **Path** | A breadcrumb. Folders are shown in a tree on the collection page, loaded one level at a time |
 | **Type** | `prd`, `architecture`, `adr`, `rfc`, `runbook`, `guide`. An icon and a label |
 | **Status** | `draft`, `in-review`, `approved`, `rejected`, `withdrawn`, `superseded`, `deprecated`. A coloured badge |
 | **Stage** | `not-started`, `in-progress`, `implemented`, `deferred`, `abandoned`. An outlined badge, shown when set |
@@ -116,11 +116,13 @@ The portal is an optional part of Blueprint. A deployment can run the backend al
 
 | Region | Contents | Behaviour |
 |---|---|---|
-| Top bar | Product name (link to Home), search field, search mode, New menu, signed-in user with a sign-out action | Always visible |
+| Top bar | Product name (link to Home), search field, search mode, New menu, signed-in user with a sign-out action, and a link to the user manual | Always visible |
 | Side navigation | Browse (three groups with counts), Views, Recent | Collapsible; state kept in the browser |
-| Breadcrumb | Collection, folders, file | Each step is a link |
+| Breadcrumb | Collection, folders, file | Each step is a link. A folder step opens the collection page with that folder selected |
 | Content | The page | |
 | Right rail | On a document: outline and Facts. On a list or search: filters | Hidden below 1280 px; becomes a button that opens a panel |
+
+**The user manual.** The frame links to the user manual (prd.md, FR-G4), so it is one click from every screen in the frame. The link holds the address where the manual is read: plan.md, decision 11, settles it, and the portal does not build that address itself.
 
 **Navigation entries:**
 
@@ -221,18 +223,18 @@ Every screen lists its purpose, a wireframe where it helps, behaviour, states an
 │ Checkout: container view and…    architec… approved  2 days ago  │
 │ Checkout v2 PRD                  prd      in-review 3 days ago  │
 │ adr/2026-11-12-use-outbox-for-…  adr      approved  17 days ago │
-│ assets/context.png › 3 files     asset               17 days ago │
+│ runbooks/deploy-checkout.md      runbook  approved  20 days ago  │
 │ …                                                       Load more│
 └──────────────────────────────────────────────────────────────────┘
 ```
 
 - **Header.** Name, description, owners, number of live documents. An archived collection shows a banner and no New button.
 - **Documents tab.** A table with the filters on top. Columns: Title with its path below, Type, Status, Stage, Owners, Updated. Clicking a column sorts. "Load more" uses the cursor.
-- **Folders tab.** A tree of the folder prefixes under the collection. Selecting a folder filters the table by path prefix. New documents can be created in a folder.
+- **Folders tab.** A tree of the folder prefixes under the collection, loaded one level at a time from `GET /v1/documents/folders`, so that a large collection is not read in full to draw the tree. Each folder shows the number of live documents under it. Selecting a folder filters the table by path prefix. The selected folder is kept in the address (`?path=…`), so that a folder can be linked to, and a folder step of the breadcrumb opens it. New documents can be created in a folder.
 - **About tab.** The collection's fields, editable by administrators.
 - **Row menu.** Open, Edit header, Approve (when allowed), Delete.
 - **States.** Empty collection: "No documents yet" with a New button. No match for the filters: a Reset button.
-- **API:** `GET /v1/documents?collection=applications/checkout`, `GET /v1/collections/applications/checkout`, `PATCH /v1/collections/{kind}/{slug}`.
+- **API:** `GET /v1/documents?collection=applications/checkout` (with `path=` inside a folder), `GET /v1/documents/folders?collection=…&path=…` (the tree), `GET /v1/collections/applications/checkout`, `PATCH /v1/collections/{kind}/{slug}`.
 
 ### 6.4 Document: Read
 
@@ -324,8 +326,9 @@ The page is the application frame of section 5. The parts specific to a document
 - **Replace.** Replacing a file creates a new version of the asset. Older versions stay listed and can be downloaded.
 - **Open.** Images open enlarged, PDFs open in the browser, anything else downloads.
 - **Delete.** Asks for confirmation and warns when the current revision uses the file.
+- **Deleted assets.** For administrators, a switch shows the assets of the document that were deleted within the retention period, marked as deleted with the time. Each has a Restore button. The restore is refused when a new asset has taken the name, and the portal says so.
 - **Text assets.** Text-type assets are shown with their content when small.
-- **API:** `GET/POST /v1/documents/{id}/assets`, `GET/PATCH/DELETE /v1/documents/{id}/assets/{name}`.
+- **API:** `GET/POST /v1/documents/{id}/assets` (with `include_deleted=true` for the deleted ones), `GET/PATCH/DELETE /v1/documents/{id}/assets/{name}`, `GET …/assets/{name}/versions`, `GET …/assets/{name}/versions/{n}`, `POST /v1/assets/{id}/restore`.
 
 ### 6.10 Document: Activity
 
@@ -397,11 +400,14 @@ Only a human account can approve, and every human account may.
 
 - Types are checked by the service against the file's content, not its name. A rejected file is reported per file, and the others in the batch continue.
 - The size limits are shown in the drop zone before the upload starts.
+- **Progress.** Each file shows its progress while it uploads and can be cancelled until it is complete. A file that is refused, or is over the limit, keeps its reason until it is removed from the list.
+- **The limits are not kept in the portal.** They are settings of the backend, so the portal reads them from the API. Which read gives them is question Q9.
 
 ### 7.6 Deleting and restoring
 
 - Deleting a document or an asset asks for confirmation and states that it can be restored for 30 days.
 - Deleted documents are listed in Admin under "Deleted documents", with a Restore button.
+- Deleted assets are listed on the document's Assets tab, for administrators, with a Restore button (6.9). A new asset may have taken the name in the meantime; the restore is then refused, and the portal says so.
 
 ### 7.7 Signing in
 
@@ -431,9 +437,10 @@ This replaces an earlier proposal to rely on the browser's own sign-in prompt. T
 | Error | A panel with what failed, the request id and a Retry button |
 | Not signed in (401) | The sign-in page, with the reason after a failed attempt. After three failures, it also says who to ask |
 | Not found (404) | A page with a search field and a link to Home |
-| Already exists (409) | Inline: "A document already exists at this path", with a link to it |
+| Already exists (409) | Inline: "A document already exists at this path", with a link to it. For an asset: "An asset with this name exists". It is also the answer when a deleted asset cannot be restored because its name is taken |
 | Revision changed (412) | The comparison of 7.2 |
 | Invalid (422) | Problems marked at their field or line |
+| Uploading | Per file: its name, its progress and a Cancel button. A refused or oversized file keeps its reason; the other files of the batch go on (7.5) |
 | Too many requests (429) | A message with the seconds to wait, then an automatic retry |
 | Service not ready (503) | A plain maintenance page |
 | Portal switched off | Applies when the backend serves the portal. No portal pages exist. The backend answers `/` with a plain `404` that says the portal is disabled. The API, MCP and health routes are unaffected |
@@ -490,13 +497,13 @@ The values are tokens. Their defaults are proposals.
 | `FilterBar`, `FilterPanel`, `FacetGroup` | Search, Collection | One implementation for both (facets R2) |
 | `DocTable` | Collection, Admin | Sorting, cursor paging, row menu |
 | `SearchResultCard` | Search | Snippet with highlights |
-| `FolderTree` | Collection | Path prefixes |
+| `FolderTree` | Collection | Path prefixes, one level loaded at a time |
 | `SplitEditor` | Edit, New | Source, preview, problems |
 | `HeaderForm` | Header, New | Common, type and system groups |
 | `ReferencePicker` | HeaderForm | Collections and documents |
 | `DiffView` | Versions, conflicts | Side by side |
 | `Timeline` | Versions, Activity | |
-| `AssetCard`, `DropZone` | Assets, Edit | Previews, multi-file upload |
+| `AssetCard`, `DropZone` | Assets, Edit, New | Previews, multi-file upload with its progress, versions, restore of a deleted asset |
 | `IssueList` | Links, Edit, Home | With "Fix" |
 | `EmptyState`, `ErrorPanel`, `ConfirmDialog`, `Toast` | Everywhere | Section 8 |
 | `IndexStateMark` | Document rows, HeaderBand | Re-reads while pending |
@@ -508,19 +515,19 @@ The values are tokens. Their defaults are proposals.
 | `/` | Home | `GET /v1/documents` (two queries), `GET /v1/collections` |
 | `/search` | Search | `GET /v1/search` |
 | `/c/{kind}` | Collections of a kind | `GET /v1/collections?kind=` |
-| `/c/{kind}/{slug}` | Collection | `GET /v1/documents?collection=`, `GET /v1/collections/{kind}/{slug}` |
+| `/c/{kind}/{slug}`, with `?path=` for a folder | Collection | `GET /v1/documents?collection=`, `GET /v1/documents/folders`, `GET /v1/collections/{kind}/{slug}` |
 | `/d/{id}` and `/d/{id}/v/{revision}` | Read | `GET /v1/documents/{id}`, `GET …/content?links=resolved` |
 | `/d/{id}/edit` | Edit | `PUT /v1/documents/{id}/content`, `POST …/assets` |
 | `/d/{id}/header` | Header | `PATCH /v1/documents/{id}` |
 | `/d/{id}/versions` | Versions | `GET …/versions`, `POST …/revert` |
 | `/d/{id}/links` | Links (R2) | `GET …/issues`, `GET …/links`, `GET …/backlinks` |
-| `/d/{id}/assets` | Assets | `GET/POST /v1/documents/{id}/assets` |
+| `/d/{id}/assets` | Assets | `GET/POST /v1/documents/{id}/assets`, `GET …/assets/{name}/versions`, `POST /v1/assets/{id}/restore` |
 | `/d/{id}/activity` | Activity | `GET /v1/audit?document=` |
 | `/new` | New document | `GET /v1/templates/{type}`, `POST /v1/documents` |
 | `/admin/{section}` | Admin | Section 6.12 |
 | any | Frame | `GET /v1/whoami` |
 
-The API tables of prd.md and architecture.md were completed at the same time as this document, with the endpoints the portal needs: the revision diff, facets, restoring a deleted document, retrying a job, garbage collection, the audit log and service clients.
+The API tables of prd.md and architecture.md were completed at the same time as this document, with the endpoints the portal needs: the revision diff, facets, restoring a deleted document, retrying a job, garbage collection, the audit log and service clients. On 2026-11-29 they were completed again for the portal's tree of folders, the versions of an asset and the restoring of a deleted asset (FR-L7, FR-A4, FR-A5).
 
 When the portal is switched off, none of the routes in this table exist.
 
@@ -585,8 +592,10 @@ Bun, React and Mantine are decided (product owner, 2026-11-29). Everything else 
 | Diagrams | Mermaid | Architecture documents contain Mermaid diagrams |
 | Differences | jsdiff | Revisions and conflicts |
 | Forms | react-hook-form with Zod | The header form uses the shared schemas |
+| Folder tree, tables | The `Tree` and `Table` components of Mantine | No second component library. `Tree` has been in Mantine since 7.10, by its changelog. Not tried |
+| Uploads | No library. The API client sends the files as `multipart/form-data`, built with the browser's `FormData` | Uploads are multipart requests to the API (FR-A1 in prd.md). Presigned URLs come in R3 |
 
-Nothing of the portal has been built or tested in this project yet.
+Nothing of the portal has been built or tested in this project yet. Nor was an alternative weighed for any proposal above: the editor, for one, was not compared with other editors, and a rich-text editor is excluded by scope alone (1.2). The bundler, the router and the API client are first tried in P3 of plan.md. The editor, the renderer, the code highlighter, the diagrams and the difference view are tried in a scratch project before P5, the first slice that uses them.
 
 ### 13.3 Rules
 
@@ -632,7 +641,7 @@ The portal is built against the API releases. A screen can only ship with the AP
 
 | # | Question | Current proposal |
 |---|---|---|
-| Q1 | Which libraries around Bun, React and Mantine? | Bun, React and Mantine are decided (2026-11-29). The rest of section 13.2 is a proposal |
+| Q1 | Which libraries around Bun, React and Mantine? | Bun, React and Mantine are decided (2026-11-29). The rest of section 13.2 is a proposal, not compared with alternatives and not tried yet |
 | Q2 | Do all human accounts have administration rights in version 1? | Yes. They are a small, hardcoded, trusted list |
 | Q3 | What domain names serve Blueprint? | One origin in the same-server deployment. In static hosting, the CloudFront domain or a custom domain for the portal, which the backend must allow |
 | Q4 | How much must work on a phone? | Reading well, editing possible (section 10) |
@@ -640,3 +649,4 @@ The portal is built against the API releases. A screen can only ship with the AP
 | Q6 | In static hosting, does the backend allow the portal's origin directly, or does one CloudFront distribution sit in front of both? | Allow it directly. The combined distribution is the alternative if the backend should not accept browser requests from other origins |
 | Q7 | Are `PORTAL_ENABLED` and `PORTAL_API_BASE_URL` the right names? | Working names, until the backend code settles them |
 | Q8 | Must access to the portal's files on CloudFront be restricted, for example to the company network? | No in version 1. The files hold no secrets. Restriction can be added later with CloudFront |
+| Q9 | How does the portal learn the upload limits it shows before an upload (7.5), when they are settings of the backend? | The API returns them in one read that every signed-in caller can make. Its route is added to prd.md and architecture.md once this is confirmed |

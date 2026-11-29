@@ -8,7 +8,7 @@ owners: [blueprint]
 authors: [david]
 created: 2026-11-29
 updated: 2026-11-29
-revision: 13
+revision: 14
 approved_by: david
 approved_at: 2026-11-29
 tags: [architecture, bun, docker, hono, mastra, postgres, s3, mcp, search, portal]
@@ -808,10 +808,10 @@ MCP clients are service principals, so they can never approve. `update_document_
 | Area | Operations |
 |---|---|
 | Collections | `GET/POST /v1/collections`, `GET/PATCH/DELETE /v1/collections/{kind}/{slug}` |
-| Documents | `GET/POST /v1/documents`, `GET /v1/documents/facets`, `GET/PATCH/DELETE /v1/documents/{id}`, `GET/PUT /v1/documents/{id}/content`, `POST /v1/documents/{id}/restore`, `GET /v1/resolve` |
+| Documents | `GET/POST /v1/documents`, `GET /v1/documents/folders`, `GET /v1/documents/facets`, `GET/PATCH/DELETE /v1/documents/{id}`, `GET/PUT /v1/documents/{id}/content`, `POST /v1/documents/{id}/restore`, `GET /v1/resolve` |
 | Versions | `GET /v1/documents/{id}/versions`, `GET /v1/documents/{id}/versions/{n}`, `GET …/versions/{n}/content`, `GET …/versions/{n}/diff?against={m}`, `POST /v1/documents/{id}/revert` |
 | Derived data | `GET /v1/documents/{id}/outline`, `…/links`, `…/backlinks`, `…/issues` |
-| Assets | `GET/POST /v1/documents/{id}/assets`, `GET/PATCH/DELETE /v1/documents/{id}/assets/{name}` |
+| Assets | `GET/POST /v1/documents/{id}/assets`, `GET/PATCH/DELETE /v1/documents/{id}/assets/{name}`, `GET …/assets/{name}/versions`, `GET …/assets/{name}/versions/{n}`, `POST /v1/assets/{id}/restore` |
 | Search | `GET /v1/search` |
 | Templates | `GET /v1/templates/{type}` |
 | Operations | `POST /v1/imports`, `GET /v1/jobs`, `GET /v1/jobs/{id}`, `POST /v1/jobs/{id}/retry`, `POST /v1/admin/reindex`, `POST /v1/admin/gc` |
@@ -830,6 +830,10 @@ Conventions:
 - **Concurrency.** Every document response carries `ETag: "<id>-r<revision>"`. `PUT` and `PATCH` honour `If-Match` and return `412` on mismatch.
 - **Content.** Markdown is served as `text/markdown; charset=utf-8`. JSON responses never inline full content.
 - **Pagination.** Keyset pagination with an opaque cursor.
+
+- **Folders.** `GET /v1/documents/folders` takes the filters of listing and `path`, a path prefix, and returns the folders directly under it: under the collection when `path` is absent. Each comes with its path prefix and the number of live documents under it, those in its subfolders included. Deleted documents are not counted, as in listing. The portal loads a folder tree one level at a time from it (ui.md, section 6.3). The route is registered before `/v1/documents/{id}`, like `facets`. The answer is drawn from the paths in the range of the prefix: the next segment of each is taken and counted. For that range to be an index scan, the index on `path` needs the `text_pattern_ops` operator class, or the column needs collation `"C"`; under another collation the default operator class does not serve a prefix match. R1.14 measures it with the listing.
+
+- **Asset versions and deleted assets.** A deleted asset keeps its row and its versions until retention purges it, as a deleted document does. Its name is free again, so a deleted asset is addressed by its `id`: `POST /v1/assets/{id}/restore` answers `409` when a live asset has taken the name. Administrators list the deleted assets of a document with `GET /v1/documents/{id}/assets?include_deleted=true`. `GET …/assets/{name}/versions` lists the versions of a live asset, and `GET …/assets/{name}/versions/{n}` returns one with the download headers of FR-A3.
 
 Example of a validation error:
 
@@ -1020,7 +1024,7 @@ The portal is built against the same releases; its screens per release are liste
 | Release | Architecture elements |
 |---|---|
 | R0 | Service skeleton on Bun, configuration, Dockerfile and Compose profiles, image build in CI, migrations, health checks, OpenAPI scaffold, **S3 contract test** (put, conditional put, streaming get, checksums, presigned URLs, versioning). Built on 2026-11-29 and pushed as `77c8abd`; the CI workflow was green on its first run on GitHub |
-| R1 | Collections, documents, header validation and stamping, versions, assets, the queue and the indexer (sections, references, keyword rows), listing, link rewriting, service tokens and audit, Basic authentication for human users and human-only approval; the portal's two settings and its serving by the API (D-17). Service tokens, human accounts, scopes and audit events are built (R1.1, 2026-11-29) |
+| R1 | Collections, documents, header validation and stamping, versions, assets (with their versions, soft delete and restore), the queue and the indexer (sections, references, keyword rows), listing and the listing of folders, link rewriting, service tokens and audit, Basic authentication for human users and human-only approval; the portal's two settings and its serving by the API (D-17). Service tokens, human accounts, scopes and audit events are built (R1.1, 2026-11-29) |
 | R2 | Embeddings (Bedrock in production, local in development) and the vector index, semantic and hybrid search, backlinks and issues, facets, reindex, blob garbage collection, MCP read tools and resources, metrics; static hosting of the portal and cross-origin calls (`PORTAL_ORIGINS`) |
 | R3 | MCP write tools, bulk import, presigned URLs, idempotent create, batch upsert, change subscriptions, search evaluation |
 
@@ -1097,13 +1101,14 @@ At 13 sections per second, 100,000 sections take about two hours per indexer pro
 | Bun's `minimumReleaseAge` against an exactly pinned dependency | The first install of the real project was blocked on `@ai-sdk/anthropic@4.0.111`, which the pinned Bedrock package requires exactly (D-01) |
 | The CI workflow on GitHub | Green on its first run on 2026-11-29, for commit `77c8abd`: lint, types and 83 tests in 44 s; the Compose file; the image built, computed an embedding with no network and started with production settings, in 93 s |
 | **Not verified:** the S3 contract test against a real bucket | Reads `S3_CONTRACT_*` variables; needs a bucket |
-| **Not verified:** anything of the portal | Nothing is built. The sign-in page and the CloudFront settings of ui.md are a design |
+| **Not verified:** anything of the portal | Nothing is built. The sign-in page and the CloudFront settings of ui.md are a design, and none of the libraries it proposes (ui.md, section 13.2) has been tried under Bun |
 | Service tokens, human accounts, scopes and audit events against PostgreSQL (R1.1) | 11 integration checks on 2026-11-29: a token identifies its client and is stored only as a hash; `last_used_at` is written once per interval; a second live client of the same name gets a 409; a revoked token is refused; every creation and revocation has an audit event attributed to who acted |
 | The routes of R1.1 in the running service | Called over HTTP against the Compose stack on 2026-11-29: 401 with a Bearer challenge; 200 for a person in 17 ms, then 0.5 ms; 403 naming the scope; 201 and 204 for creating and revoking a client; the revoked token refused afterwards |
 | Drizzle wraps the error of the driver | Found by the integration test: a unique violation arrives inside Drizzle's own error, with the database error as its cause, so the 409 was not recognised until the chain of causes was read |
 | A `use` without a path in a sub-application reaches the routes registered after it | Found by the tests of R0 once R1.1 was mounted: every later route answered 500 (D-14) |
 | Hono 4.13.23 answers JSON that does not parse with a 400 of its own | Found by the tests of R1.1. The error handler keeps that status and adds the issue |
 | `bun run dev` with mounted sources, in place of Compose's watch mode | Tried on 2026-11-29 from a stopped stack: `/healthz` and `/readyz` answer 200; an edit on the host restarts the API; a token and an account made from the host work against it; Ctrl-C leaves no container running and prints no panic |
+| A prefix match on an indexed `text` column uses a B-tree index only under collation `C`, or with the `text_pattern_ops` operator class (section 9, folders) | PostgreSQL documentation, read on 2026-11-29. Not run |
 
 ## 15. Sources
 
@@ -1112,7 +1117,7 @@ At 13 sections per second, 100,000 sections take about two hours per indexer pro
 - Bun: release notes at <https://bun.sh/blog>; documentation at <https://bun.com/docs> (installation and Docker images, TypeScript, package manager, test coverage)
 - Docker Compose file watching: <https://docs.docker.com/compose/how-tos/file-watch/>
 - pgvector: <https://github.com/pgvector/pgvector> (filtering and iterative scans)
-- PostgreSQL 18 release notes: <https://www.postgresql.org/docs/release/18.0/>; text search: <https://www.postgresql.org/docs/current/textsearch-controls.html>
+- PostgreSQL 18 release notes: <https://www.postgresql.org/docs/release/18.0/>; text search: <https://www.postgresql.org/docs/current/textsearch-controls.html>; operator classes: <https://www.postgresql.org/docs/current/indexes-opclass.html>
 - Supabase hybrid search guide: <https://supabase.com/docs/guides/ai/hybrid-search>
 - MinIO repository: <https://github.com/minio/minio>; RustFS: <https://github.com/rustfs/rustfs>
 - Amazon Titan Text Embeddings on Bedrock: <https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-titan-embed-text.html>; regional availability: <https://docs.aws.amazon.com/bedrock/latest/userguide/models-region-compatibility.html>; model lifecycle: <https://docs.aws.amazon.com/bedrock/latest/userguide/model-lifecycle-legacy.html>

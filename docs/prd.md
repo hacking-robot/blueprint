@@ -8,10 +8,10 @@ owners: [blueprint]
 authors: [david]
 created: 2026-11-29
 updated: 2026-11-29
-revision: 9
+revision: 11
 approved_by: david
 approved_at: 2026-11-29
-tags: [prd, blueprint, rest, mcp, search, markdown, portal]
+tags: [prd, blueprint, rest, mcp, search, markdown, portal, documentation]
 classification: internal
 milestone: "v1"
 summary: >-
@@ -19,6 +19,8 @@ summary: >-
   for people store, version, index and search R&D documents (PRDs, architecture
   documents, ADRs, infrastructure docs) and the files they reference, each
   carrying a validated metadata header, for use by applications, agents and people.
+  It also requires a user manual for the portal, a developer guide for those who
+  integrate it, and an API reference for every operation.
 prd:
   priority: P1
 ---
@@ -36,6 +38,8 @@ Every file in the store is either a **document** or an **asset**. Documents carr
 Documents are searchable by keyword and by meaning. PostgreSQL holds metadata, versions, the full-text index and vectors; S3-compatible object storage holds file content.
 
 The portal can be served by the API, on the same server, or hosted on its own as static files, for example in an S3 bucket behind CloudFront. A second setting tells a portal hosted elsewhere where the API is. The portal's requirements are in section 8.14; its design is in [ui.md](ui.md).
+
+Blueprint comes with documentation for each of its users: a **user manual** for the people who use the portal, a **developer guide** for those who build an application, a pipeline or an agent on the API or on MCP, and an **API reference** for every operation. Their requirements are in section 8.15.
 
 ## 2. Problem and motivation
 
@@ -64,6 +68,7 @@ Confirmed by the product owner on 2026-11-29: the corpus is English-only in v1, 
 - G7. **History and traceability**: immutable versions, who changed what and when.
 - G8. **Runs locally with open components** and deploys on managed PostgreSQL and S3 without code changes.
 - G9. **Two parts that run apart.** The API is complete on its own. The portal is switched on by a setting, can point at an API running elsewhere, and can be hosted as static files.
+- G10. **A document for each user.** People learn the portal from a manual, developers integrate from a guide, and every operation is in a reference that cannot fall behind the code.
 
 ### Non-goals
 
@@ -83,6 +88,7 @@ Confirmed by the product owner on 2026-11-29: the corpus is English-only in v1, 
 | **Blueprint portal** (the browser application for people) | Listing with filters and facets, metadata, resolved asset URLs, history, approving documents |
 | **CI and automation pipelines** | Upsert by path, concurrency control, narrow-scoped tokens, bulk import |
 | **RAG and search consumers** | Hybrid search with filters, section-level hits, snippets |
+| **Developer** (of an application, a pipeline, a search consumer or an agent) | A quick start to a first call, a reference for every operation and tool, examples that run, errors that say what to do |
 | **Author** (PM, engineer, architect) | Simple authoring rules, templates, useful feedback on a bad header |
 | **Reviewer / approver** (R&D lead, architecture board) | Approving documents (humans only), history, audit trail |
 | **Platform operator** | Health, indexing lag, safe reindex, model changes |
@@ -108,6 +114,8 @@ Confirmed by the product owner on 2026-11-29: the corpus is English-only in v1, 
 | UC-14 | Audit a document's status history and content at a date | Auditor | R1 |
 | UC-15 | Manage initiative, application and infrastructure collections | Operator | R1 |
 | UC-16 | Reindex after an embedding model change; monitor indexing lag | Operator | R2 |
+| UC-17 | Integrate Blueprint into an application, a pipeline or an agent, working from the developer guide and the API reference | Developer | R1 |
+| UC-18 | Learn the portal from its user manual | Author, reviewer, operator | R1 |
 
 ## 6. Core concepts
 
@@ -420,9 +428,9 @@ Priorities: **R1** Store, **R2** Retrieve, **R3** Connect (together they form v1
 | FR-A1 | Upload one or more files to a document (multipart) | R1 |
 | FR-A2 | Detect the type from file content and reject disallowed types (executables, HTML). Enforce size limits (default 25 MB) | R1 |
 | FR-A3 | Download with the correct content type, `ETag` and cache headers. Active content is served as an attachment | R1 |
-| FR-A4 | Replacing an asset creates a new asset version; older versions stay addressable | R1 |
-| FR-A5 | Deleting an asset is a soft delete. Documents referencing it get a broken-link issue | R1 |
-| FR-A6 | List a document's assets with size, type, checksum and whether the current version references them | R1 |
+| FR-A4 | Replacing an asset creates a new asset version; older versions stay addressable. The versions of an asset can be listed, and any of them downloaded | R1 |
+| FR-A5 | Deleting an asset is a soft delete: the asset leaves the lists at once and can be restored during retention, as a deleted document can (FR-D6). Restoring is refused with `409` when a live asset has taken its name. Documents referencing a deleted asset get a broken-link issue | R1 |
+| FR-A6 | List a document's assets with size, type, checksum and whether the current version references them. Administrators can include the deleted ones | R1 |
 | FR-A7 | Index the text of text-type assets together with the parent document | R2 |
 | FR-A8 | Issue presigned upload and download URLs | R3 |
 
@@ -436,6 +444,7 @@ Priorities: **R1** Store, **R2** Retrieve, **R3** Connect (together they form v1
 | FR-L4 | Cursor pagination: default 50, maximum 200 items. `count=true` returns the total | R1 |
 | FR-L5 | Return counts by type, status, collection, owner and tag for the current filter | R2 |
 | FR-L6 | Exclude deleted documents unless an administrator asks for them | R1 |
+| FR-L7 | List the folders under a collection, or under one of its folders: one level at a time, each with its path prefix and the number of live documents under it, so that a folder tree can be shown without reading every document | R1 |
 
 ### 8.7 Search
 
@@ -533,15 +542,29 @@ Priorities: **R1** Store, **R2** Retrieve, **R3** Connect (together they form v1
 | FR-P5 | The portal can be hosted as static files without the API serving it, including in an S3 bucket behind CloudFront. Its files hold no secrets | R2 |
 | FR-P6 | The API accepts the calls of a portal hosted on another origin: that origin, the `Authorization` header, the methods and the response headers the portal uses. No other origin is allowed | R2 |
 
+### 8.15 Documentation
+
+The product owner asked on 2026-11-29 for a user manual for the portal and for a developer guide, and suggested an API reference as well. What each of the three holds, and the rules below, are a proposal until he has read them.
+
+| ID | Requirement | Priority |
+|---|---|---|
+| FR-G1 | Ship three documents, one for each kind of user: a **user manual** for people who use the portal, a **developer guide** for those who build on the API or on MCP, and an **API reference** for every operation. Each covers everything its part ships, and no release ships a screen, a route or a tool that they do not cover | R1 |
+| FR-G2 | The **developer guide** takes a developer from a token to a working integration: a quick start; credentials and scopes; the header; documents, versions and concurrency; listing and search; assets; errors; MCP. A person, or a coding agent working for one, can integrate from it alone. Every request it shows is sent by a test, and every answer it shows is the one the service gave | R1 |
+| FR-G3 | The **API reference** is generated from the code (FR-X1) and read without credentials, as it is today. Every operation has a summary, a description, the errors it can give and an example of a request with its answer; a test fails on an operation without them. The tools and resources of MCP are described from what the MCP server lists, so they cannot fall behind either | R1 |
+| FR-G4 | The **user manual** explains the portal by what a person does with it: signing in, finding and reading, writing a document and filling its header, versions, assets, approving, and the administration screens. Every screen has its page, and the portal links to its manual | R1 |
+| FR-G5 | The manual and the guide are **Markdown in this repository**, changed together with the code they describe. CI checks them with the code: every link resolves, and every example still gets the answer it shows | R1 |
+
+Where the manual and the guide are read, on GitHub or as a site built from them, is a decision still open (section 13).
+
 ## 9. API surface
 
 | Area | Operations |
 |---|---|
 | Collections | `GET/POST /v1/collections`, `GET/PATCH/DELETE /v1/collections/{kind}/{slug}` |
-| Documents | `GET/POST /v1/documents`, `GET /v1/documents/facets`, `GET/PATCH/DELETE /v1/documents/{id}`, `GET/PUT /v1/documents/{id}/content`, `POST /v1/documents/{id}/restore`, `GET /v1/resolve` |
+| Documents | `GET/POST /v1/documents`, `GET /v1/documents/folders`, `GET /v1/documents/facets`, `GET/PATCH/DELETE /v1/documents/{id}`, `GET/PUT /v1/documents/{id}/content`, `POST /v1/documents/{id}/restore`, `GET /v1/resolve` |
 | Versions | `GET /v1/documents/{id}/versions`, `GET /v1/documents/{id}/versions/{n}`, `GET …/versions/{n}/content`, `GET …/versions/{n}/diff?against={m}`, `POST /v1/documents/{id}/revert` |
 | Derived data | `GET /v1/documents/{id}/outline`, `…/links`, `…/backlinks`, `…/issues` |
-| Assets | `GET/POST /v1/documents/{id}/assets`, `GET/PATCH/DELETE /v1/documents/{id}/assets/{name}` |
+| Assets | `GET/POST /v1/documents/{id}/assets`, `GET/PATCH/DELETE /v1/documents/{id}/assets/{name}`, `GET …/assets/{name}/versions`, `GET …/assets/{name}/versions/{n}`, `POST /v1/assets/{id}/restore` |
 | Search | `GET /v1/search` |
 | Templates | `GET /v1/templates/{type}` |
 | Operations | `POST /v1/imports`, `GET /v1/jobs`, `GET /v1/jobs/{id}`, `POST /v1/jobs/{id}/retry`, `POST /v1/admin/reindex`, `POST /v1/admin/gc` |
@@ -576,18 +599,21 @@ Priorities: **R1** Store, **R2** Retrieve, **R3** Connect (together they form v1
 | Search quality on the golden query set | nDCG@10 baseline set in R2, then non-decreasing |
 | Indexing failures | < 0.1 % of writes |
 | Adoption | At least three external applications or agents integrated within a quarter of v1 |
+| Documentation | A developer, or a coding agent working for one, reaches a first successful call from the guide alone, and a person publishes a first document from the manual alone, each without asking the team. Checked in the pilot |
 
 ## 12. Releases
 
 | Release | Theme | Content |
 |---|---|---|
 | **R0** | Walking skeleton | Service skeleton on Bun, configuration, container image and Compose stack, migrations, health checks, OpenAPI scaffold |
-| **R1** | Store | Collections, documents and versions, header validation and stamping, assets, listing, the indexing queue, keyword search, link extraction and rewriting on read, service tokens and audit, Basic authentication for human users and human-only approval, templates |
-| **R2** | Retrieve | Semantic and hybrid search, outline and sections, backlinks and issues, facets, indexing metrics, reindex, blob garbage collection, MCP read tools and resources |
-| **R3** | Connect | MCP write tools, bulk import, presigned URLs, idempotent create, batch upsert, change subscriptions, search evaluation |
+| **R1** | Store | Collections, documents and versions, header validation and stamping, assets, listing, the indexing queue, keyword search, link extraction and rewriting on read, service tokens and audit, Basic authentication for human users and human-only approval, templates, and the first version of the user manual, the developer guide and the API reference |
+| **R2** | Retrieve | Semantic and hybrid search, outline and sections, backlinks and issues, facets, indexing metrics, reindex, blob garbage collection, MCP read tools and resources, with the pages of the user manual and of the developer guide for what it adds |
+| **R3** | Connect | MCP write tools, bulk import, presigned URLs, idempotent create, batch upsert, change subscriptions, search evaluation, with the three documents complete for v1 |
 | **Later** | | OpenID Connect sign-in, access control by classification, PDF and Office text extraction, reranking, configurable approval workflows, git export |
 
 The portal ([ui.md](ui.md)) is built against these releases, and its screens per release are listed there. Its two settings and its serving by the API land in R1; hosting it as static files, with the API accepting its calls from another origin, lands in R2.
+
+The documentation ([section 8.15](#815-documentation)) is written with each release and is complete for it when the release is done.
 
 ## 13. Risks, open questions and decisions needed
 
@@ -605,6 +631,7 @@ The portal ([ui.md](ui.md)) is built against these releases, and its screens per
 | Mastra releases frequently (daily publishes) | Pin exact versions; upgrade deliberately |
 | Agents treat retrieved content as instructions | Tool descriptions and response metadata flag content as untrusted |
 | A portal hosted on another server | The API answers only the origins listed for it, and the portal sends the credentials itself, never in cookies (architecture.md, section 10) |
+| The documentation falls behind the product | The reference is generated from the code, the examples of the guide are sent by the tests, and a slice changes its pages in the same change as the code (section 8.15) |
 
 ### Decisions confirmed on 2026-11-29
 
@@ -630,10 +657,13 @@ The portal ([ui.md](ui.md)) is built against these releases, and its screens per
 | Portal stack | Bun, React and Mantine |
 | Portal deployment | As static files in S3 behind CloudFront, or in a container on a server. Locally it runs in containers like the API |
 | Local development | Everything runs in containers. `bun run dev` starts the backend and, as the settings say, the frontend |
+| Documentation | A user manual for the portal and a developer guide for those who integrate Blueprint, as the product owner asked for on 2026-11-29, and an API reference, the page the service already serves at `/docs`. Section 8.15 specifies the three |
 
 ### Open questions
 
-None for the API. The last one, whether AI agents may make status changes other than approving, was answered on 2026-11-29: yes, only `approved` is reserved for humans. The questions still open about the portal are listed in ui.md, section 15.
+One, added on 2026-11-29: by which route the portal learns the upload limits (ui.md, Q9). The last one before it, whether AI agents may make status changes other than approving, was answered on 2026-11-29: yes, only `approved` is reserved for humans. The questions still open about the portal are listed in ui.md, section 15.
+
+Three are open about the documentation (plan.md, section 10): where the user manual and the developer guide are read, which tool shows the API reference, and whether those who deploy and run the service need a fourth document.
 
 ## 14. Glossary
 
@@ -649,6 +679,9 @@ None for the API. The last one, whether AI agents may make status changes other 
 | Section | The text under one heading, down to the next heading of the same or higher level |
 | API | The REST and MCP service of Blueprint. Called **Blueprint API** when it must be told apart from the portal |
 | Portal | The browser application of Blueprint for people, described in ui.md. Earlier documents called it the web interface |
+| User manual | The document that teaches people to use the portal (section 8.15) |
+| Developer guide | The document that takes a developer from a token to a working integration on the API or on MCP (section 8.15) |
+| API reference | The description of every operation of the API, generated from the code as an OpenAPI document and shown at `/docs`. Not the same as `docs/`, the folder of the repository, which holds the product's documents, the user manual and the developer guide |
 
 ## Appendix A. Decisions recorded in this PRD
 
@@ -677,6 +710,8 @@ None for the API. The last one, whether AI agents may make status changes other 
 | PD-21 | GitHub with GitHub Actions; the API on EC2 (confirmed 2026-11-29) | Another repository host or CI system; ECS or EKS |
 | PD-22 | The portal is built with Bun, React and Mantine (confirmed 2026-11-29) | shadcn/ui on Radix with Tailwind; another framework than React |
 | PD-23 | The portal runs in S3 behind CloudFront or in a container on a server. Locally everything runs in containers and `bun run dev` starts backend and frontend as the settings say (confirmed 2026-11-29) | The API on the host in development; a portal that only runs one way |
+| PD-24 | The API lists the folders of a collection itself, one level at a time (FR-L7) | The portal pages through every document of the collection to build the folder tree |
+| PD-25 | Three documents, one for each kind of user: a user manual for the portal, a developer guide, and an API reference generated from the code (requested 2026-11-29). The first two are Markdown in the repository, which is proposed | An API reference alone; documentation written after v1; the manual stored in Blueprint itself, which nobody can read before the product runs |
 
 ## Appendix B. Research sources
 

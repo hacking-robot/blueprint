@@ -8,7 +8,7 @@ owners: [blueprint]
 authors: [david]
 created: 2026-11-29
 updated: 2026-11-29
-revision: 4
+revision: 7
 tags: [tasks, checklist, blueprint]
 classification: internal
 summary: >-
@@ -25,6 +25,8 @@ The order, and the reason for it, are in [plan.md](plan.md). A task is done when
 - [x] **Commit and push.** Pushed on 2026-11-29 as `77c8abd`, 55 files, after the repository was made private.
 - [x] **The first run of CI.** Green on its first run on 2026-11-29: lint, types and 83 tests in 44 s; the Compose file; the image built, embedding with no network and starting with production settings, in 93 s.
 - [ ] **The decisions of plan.md section 10**, each by the time it starts to block a task. The question of the public repository is settled: it is private.
+- [ ] **The additions of 2026-11-29 that the product owner has not read yet:** the listing of folders (FR-L7, PD-24), the routes for the versions of an asset and for restoring a deleted asset (FR-A4, FR-A5), the upload states of ui.md, and its question Q9. He was told. prd.md and architecture.md stayed `approved`; he can send them back to `in-review` until he has read the changes.
+- [ ] **The documentation the product owner asked for on 2026-11-29**, which he has not read yet: section 8.15 of prd.md (FR-G1 to G5, PD-25), section 5.3 of plan.md, and the decisions on documentation of plan.md section 10. He asked for a user manual and a developer guide, and suggested an API reference. What each holds, and where the first two are read, is a proposal.
 - [x] **Everything in containers locally.** `bun run dev` starts the stack with the sources mounted, an edit on the host restarts the API, and Ctrl-C stops everything. Verified on 2026-11-29. The frontend joins the command in P2.
 
 ## R0 — the skeleton
@@ -57,8 +59,8 @@ Built on 2026-11-29.
   Done when a service client that sends `status: approved` gets `403` and an audit event; a stale `If-Match` gets `412`; identical content creates no version.
 - [ ] **R1.6 Move and rename, soft delete, restore.**
   Done when the old path resolves to the same id; a deleted document leaves lists at once and is restored within retention.
-- [ ] **R1.7 Listing.** Filters, sorting, cursor pagination, counts, deleted documents for administrators.
-  Done when a paged walk neither repeats nor skips a document while documents are being updated.
+- [ ] **R1.7 Listing.** Filters, sorting, cursor pagination, counts, deleted documents for administrators, the folders of a collection, and the index that serves them (architecture.md, section 9).
+  Done when a paged walk neither repeats nor skips a document while documents are being updated; the folders under a prefix come back one level at a time, each with the number of live documents under it, and a deleted document is not counted; with sequential scans disabled, the plan of the folders query shows an index condition on `path`.
 - [ ] **R1.8 Markdown pipeline.** Outline, references, chunks with their search vector.
   Done when links inside fenced code are ignored, and reference-style definitions and links in raw HTML are found.
 - [ ] **R1.9 Queue and worker.** Retries, backoff, dead jobs, per-document index state, queue lag in `/readyz`.
@@ -68,11 +70,11 @@ Built on 2026-11-29.
 - [ ] **R1.11 Link rewriting on read, and the links of a document.**
   Done when the default response is byte-identical to the stored content, and `links=resolved` changes only the URL ranges.
 - [ ] **R1.12 Assets.**
-  Done when an executable and an HTML file are refused, and an SVG is served as an attachment with the sandboxing policy.
+  Done when an executable and an HTML file are refused, and an SVG is served as an attachment with the sandboxing policy; the versions of an asset are listed and an old one downloads; an administrator lists a deleted asset and restores it, and the restore gets `409` once a live asset has the name.
 - [ ] **R1.13 Templates, and the audit query.**
   Done when each of the six templates validates against its own schema, and the audit route answers by document, by client and by time range.
 - [ ] **R1.14 Seed and measure.**
-  Done when the p95 of listing, keyword search and indexing lag are recorded on 100,000 documents and meet NFR-2 and NFR-3.
+  Done when the p95 of listing (documents and folders), keyword search and indexing lag are recorded on 100,000 documents and meet NFR-2 and NFR-3.
 
 ## R1 — Store, portal track
 
@@ -81,10 +83,11 @@ Built on 2026-11-29.
   Done when a header accepted by the portal is accepted by the API, and one refused by either is refused by both.
 - [ ] **P2 The API side of the portal.** `PORTAL_ENABLED`, `PORTAL_API_BASE_URL`, serving the files, `config.json`, the reserved paths, the build stage, and `bun run dev` starting the portal's dev server when the switch is on.
   Done when, with the switch off, `/` answers `404` and every API route is unchanged; with it on, `/` answers the portal and `/v1`, `/docs`, `/mcp`, `/healthz` and `/readyz` stay API routes; `config.json` carries the configured backend address; and one image serves a deployment with the portal and one without.
-- [ ] **P3 `web/` scaffold.** Build, frame, one API client, the sign-in page, routing.
-  Done when a person can sign in, `GET /v1/whoami` answers for them, and signing out clears the credentials.
+- [ ] **P3 `web/` scaffold.** Build, frame with its link to the user manual, one API client, the sign-in page, routing.
+  Done when a person can sign in, `GET /v1/whoami` answers for them, signing out clears the credentials, and the link of the frame opens the manual where R1.D1 put it.
 - [ ] **P4 Screens: Home, Collection, Document (Read).**
 - [ ] **P5 Screens: Document (Edit, Header, Versions, Assets, Activity), New document.**
+  Before it, the editor libraries of ui.md 13.2 are tried in a scratch project: the editor, the renderer, the code highlighter, the diagrams and the difference view.
 - [ ] **P6 Screens: Admin (Collections, Clients, deleted documents).**
 
   P4 to P6 are each done when every state of ui.md section 8 is covered by a component test for that screen.
@@ -92,12 +95,25 @@ Built on 2026-11-29.
 - [ ] **P7 End-to-end.**
   Done when the main flows pass against the Compose `app` profile: sign in, create, edit, approve, delete, restore.
 
+## R1 — documentation
+
+Each slice that adds a route or a screen writes its page in the same change (plan.md, section 2).
+
+- [ ] **R1.D1 The home of the documentation.** Where the user manual and the developer guide live, how they are read, and their checks in CI. The README links to the three documents.
+  Done when the checks pass on the seven operations of today, each with an example, and fail on a broken link, on an example whose answer changed, and on an operation without a summary, a description or an example.
+- [ ] **R1.D2 The API reference of R1.** Every error an operation can give, the operations grouped by area, and an introduction: credentials, scopes, errors, concurrency, pagination.
+  Done when `/docs` shows every route of R1 under its area, with the errors it can give, and the introduction covers the five conventions.
+- [ ] **R1.D3 The developer guide of R1.** Quick start, credentials and scopes, the header, documents, versions and concurrency, listing and search, assets, errors, a typed client generated from the OpenAPI document.
+  Done when every request in the guide is sent by a test and gets the answer the guide shows, and a coding agent that has not seen the code integrates a sample application from the guide alone.
+- [ ] **R1.D4 The user manual of R1.** Signing in, finding and reading, writing a document and its header, versions, assets, approving, collections, clients, deleted documents.
+  Done when a person who did not build the portal signs in, creates, edits, approves, deletes and restores a document with the manual alone.
+
 ## R1 — outside the slices
 
 - [ ] **A shared deployment on EC2.**
   Done when a deployment that is not a laptop answers `/readyz` with 200, and the S3 contract test has run against its bucket.
 
-R1 is done when every requirement marked R1 in prd.md has an integration test and the checks above pass.
+R1 is done when every requirement marked R1 in prd.md has an integration test, the checks above pass, and the user manual, the developer guide and the API reference cover everything R1 ships.
 
 ## R2 — Retrieve, API track
 
@@ -134,13 +150,18 @@ R1 is done when every requirement marked R1 in prd.md has an integration test an
 
 - [ ] **R2.P** Search with Hybrid and Semantic, Links and issues, index state, facets, revision diff, Admin (Jobs, Search index, Storage, Audit log).
 
+## R2 — documentation
+
+- [ ] **R2.D Documentation of R2.**
+  Done when every route, tool and screen of R2 has its page in the reference, the guide or the manual, and every example is sent by a test.
+
 ## R2 — outside the slices
 
 - [ ] **AWS preparations.** Model access, IAM permission, credentials, quota.
 - [ ] **The golden query set**, collected during the pilot of search.
 - [ ] **The search quality baseline** measured on it (nDCG@10).
 
-R2 is done when every requirement marked R2 has an integration test and the checks above pass.
+R2 is done when every requirement marked R2 has an integration test, the checks above pass, and the user manual, the developer guide and the API reference cover what R2 adds.
 
 ## R3 — Connect
 
@@ -156,5 +177,7 @@ R2 is done when every requirement marked R2 has an integration test and the chec
 - [ ] **R3.7 The search evaluation in CI.**
   Done when nDCG@10 and the zero-result rate are reported by CI.
 - [ ] **R3.P** Portal screens: Import with its report, subscriptions.
+- [ ] **R3.D Documentation of R3.**
+  Done when no route, tool or screen of v1 is without its page in the reference, the guide or the manual.
 
-R3 is done when every requirement marked R3 has an integration test and the checks above pass. Version 1 is complete then.
+R3 is done when every requirement marked R3 has an integration test, the checks above pass, and the three documents are complete for v1. Version 1 is complete then.

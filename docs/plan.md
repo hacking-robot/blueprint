@@ -8,14 +8,15 @@ owners: [blueprint]
 authors: [david]
 created: 2026-11-29
 updated: 2026-11-29
-revision: 4
+revision: 7
 tags: [plan, releases, roadmap, blueprint]
 classification: internal
 summary: >-
   How Blueprint is built: the four releases of prd.md cut into ordered work,
   what each release proves before the next one starts, the two tracks of the
-  API and the portal, the work the releases do not schedule, and the decisions
-  still open. The task list with its status is in tasks.md.
+  API and the portal, the documentation that ships with them, the work the
+  releases do not schedule, and the decisions still open. The task list with
+  its status is in tasks.md.
 ---
 
 # Blueprint — Implementation plan
@@ -29,7 +30,7 @@ Requirements are in [prd.md](prd.md), the design in [architecture.md](architectu
 | Release | State on 2026-11-29 |
 |---|---|
 | R0, the skeleton | Built, committed and pushed on 2026-11-29 (`77c8abd`). The CI workflow was green on its first run on GitHub |
-| R1, Store | Started on 2026-11-29. R1.1, principals, is built and not committed; the other slices are open |
+| R1, Store | Started on 2026-11-29. R1.1, principals, is built and pushed (`a09fad9`), and the CI workflow was green on it; the other slices are open |
 | R2, Retrieve | Not started |
 | R3, Connect | Not started |
 
@@ -39,6 +40,7 @@ Requirements are in [prd.md](prd.md), the design in [architecture.md](architectu
 - **Risk first.** Inside a release, the task that could invalidate the design goes before the tasks that depend on it.
 - **A slice ends in a check.** Every slice lands with its migration, its update of the OpenAPI snapshot, and integration tests against real PostgreSQL and object storage (architecture.md, section 12.3).
 - **Two tracks from R1 on:** the API and the portal. A portal screen ships only with the API parts it uses (ui.md, section 14).
+- **Documentation ships with the slice** (prd.md, section 8.15). A slice that adds a route describes it in the API reference, with an example of a request and its answer. A slice that adds a screen writes its page of the user manual. From R1.3 on, a slice is not done while its page is missing: the same CI checks the pages and the code.
 - **Near in detail, far in slices.** R0 and R1 have a check for every task. R2 and R3 are cut into slices with what each must prove; their detailed checks are written when their turn comes.
 
 ## 3. What each release proves
@@ -46,9 +48,9 @@ Requirements are in [prd.md](prd.md), the design in [architecture.md](architectu
 | Release | It proves | It is done when |
 |---|---|---|
 | R0 | The stack holds together on Bun, in containers, against real stores | A clean copy installs, lints, type-checks and passes its tests, and the container stack comes up with no manual step |
-| R1 | A document can be stored, versioned, approved and found by keyword, and people can do that in the portal served by the API | Every requirement marked R1 has an integration test; the measurements on a corpus of 100,000 documents meet NFR-2 and NFR-3; a shared deployment runs on EC2 |
-| R2 | A document can be found by meaning, the links between documents are known, agents can read through MCP, and the portal can be hosted on its own | Every requirement marked R2 has an integration test; hybrid search meets NFR-2 on the seeded corpus; the search quality baseline is measured; the portal is hosted from S3 behind CloudFront |
-| R3 | Other systems connect in bulk | Every requirement marked R3 has an integration test. Version 1 is complete |
+| R1 | A document can be stored, versioned, approved and found by keyword, and people can do that in the portal served by the API | Every requirement marked R1 has an integration test; the measurements on a corpus of 100,000 documents meet NFR-2 and NFR-3; a shared deployment runs on EC2; the user manual, the developer guide and the API reference cover everything R1 ships |
+| R2 | A document can be found by meaning, the links between documents are known, agents can read through MCP, and the portal can be hosted on its own | Every requirement marked R2 has an integration test; hybrid search meets NFR-2 on the seeded corpus; the search quality baseline is measured; the portal is hosted from S3 behind CloudFront; the three documents cover what R2 adds |
+| R3 | Other systems connect in bulk | Every requirement marked R3 has an integration test, and the three documents are complete for v1. Version 1 is complete |
 
 ## 4. R0, the skeleton: done
 
@@ -82,14 +84,14 @@ The order has four reasons. Principals come first because every write must recor
 | R1.4 | Documents: create, read, resolve by id, path or alias; the indexing job is committed with the version | FR-D1, D2, D7, D8 | Stored bytes come back unchanged |
 | R1.5 | Versions: replace with `If-Match`, no new version for identical content, list, read, revert, header patch, approval by people only | FR-D3, D4, V1 to V4, U7, X3 | History is immutable and concurrent edits are detected |
 | R1.6 | Move and rename with aliases; soft delete and restore | FR-D5, D6, L6 | An old path still resolves; a deleted document can be restored |
-| R1.7 | Listing: filters, sorting, cursor pagination, counts, deleted documents for administrators | FR-L1, L3, L4, L6 | A paged walk neither repeats nor skips a document |
+| R1.7 | Listing: filters, sorting, cursor pagination, counts, deleted documents for administrators, the folders of a collection, and the index that serves them | FR-L1, L3, L4, L6, L7 | A paged walk neither repeats nor skips a document; the folders are read through the index on `path` |
 | R1.8 | Markdown pipeline: outline, references, chunks with their search vector | FR-K2, K6 | Links are found wherever Markdown can hide them |
 | R1.9 | Queue and worker: retries, backoff, dead jobs, per-document index state | FR-I1, I2, I4, O1 | A killed worker loses nothing; stale sections are never returned |
 | R1.10 | Keyword search on the listing filters | FR-S1, S4, S7 | A document is findable within 10 s of its write |
 | R1.11 | Link rewriting on read, and the links of a document | FR-K1 | Resolved links change only the URL ranges |
-| R1.12 | Assets: upload, type detection from bytes, limits, download headers, versions, soft delete | FR-A1 to A6 | A hostile file is refused, and active content is never served inline |
+| R1.12 | Assets: upload, type detection from bytes, limits, download headers, versions, soft delete and restore | FR-A1 to A6 | A hostile file is refused, and active content is never served inline; an old version of an asset downloads, and a deleted asset is restored |
 | R1.13 | Templates; the audit query | FR-H11, U4 | Each template validates against its own schema |
-| R1.14 | Seeding script for 100,000 documents; measurement of listing, keyword search and indexing lag | NFR-1, NFR-2, NFR-3 | The targets hold at scale, before anything is built on top |
+| R1.14 | Seeding script for 100,000 documents; measurement of listing (documents and folders), keyword search and indexing lag | NFR-1, NFR-2, NFR-3 | The targets hold at scale, before anything is built on top |
 
 ### 5.2 Portal track
 
@@ -98,13 +100,30 @@ The order has four reasons. Principals come first because every write must recor
 | P0 | Frontend stack: Bun, React and Mantine | | Decided by the product owner on 2026-11-29 | |
 | P1 | `packages/schemas`: the header schemas shared by the API and the portal | | R1.2 | Both validate with the same rules |
 | P2 | The API side of the portal: `PORTAL_ENABLED`, `PORTAL_API_BASE_URL`, serving the files, `config.json`, the reserved paths, the build stage; `bun run dev` starts the portal's dev server when the switch is on | FR-P2, P3, P4 | R1.4, P3 | A deployment without the portal can switch it on later without a new image |
-| P3 | `web/` scaffold on Bun: build, dev server, frame, one API client, the sign-in page, routing | FR-P1 | P0 | A person can sign in and be known to the API |
+| P3 | `web/` scaffold on Bun: build, dev server, frame with its link to the user manual, one API client, the sign-in page, routing | FR-P1, G4 | P0, R1.D1 | A person can sign in and be known to the API, and the frame links to the manual |
 | P4 | Screens: Home, Collection, Document (Read) | | R1.3, R1.4, R1.7, R1.11 | |
-| P5 | Screens: Document (Edit, Header, Versions, Assets, Activity), New document | | R1.5, R1.12, R1.13 | |
+| P5 | Screens: Document (Edit, Header, Versions, Assets, Activity), New document. Before it, a scratch project tries the editor, the renderer, the code highlighter, the diagrams and the difference view (ui.md, 13.2) | | R1.5, R1.12, R1.13 | |
 | P6 | Screens: Admin (Collections, Clients, deleted documents) | | R1.1, R1.3, R1.6 | |
 | P7 | End-to-end tests of the main flows against the Compose `app` profile | | P4 to P6 | |
 
-R1 is done when every requirement marked R1 has an integration test, the measurements of R1.14 meet the targets, and a shared deployment runs on EC2 (section 8).
+### 5.3 Documentation track
+
+Three documents, one for each kind of user (prd.md, section 8.15). The **API reference** is generated from the code and shown at `/docs`. The **developer guide** and the **user manual** are written by hand.
+
+The reference has been served since R0.5, with a snapshot test. It describes seven operations today, each without an example, and its introduction is one sentence. It is a scaffold, not yet a document to integrate from.
+
+R1.D1 comes before R1.3, the first slice that adds routes. From there on every route and every screen is documented in the slice that adds it, and the checks refuse one that is not. The other three close each document for R1, once what it describes exists.
+
+| # | Slice | Requirements | Depends on | It proves |
+|---|---|---|---|---|
+| R1.D1 | The home of the documentation: where the manual and the guide live, how they are read, and the checks that run on them in CI. Every link resolves, every example of the guide gets the answer it shows, and every operation of the reference has a summary, a description and an example. The README links to the three documents | FR-G1, G5 | A decision of section 10 | A change to a page is checked like a change to the code |
+| R1.D2 | The API reference of R1: the errors each operation can give, the operations grouped as the areas of prd.md section 9, and an introduction: credentials, scopes, errors, concurrency and pagination | FR-G3 | R1.1 to R1.13, R1.D1 | A developer finds every route of R1 on the page, and understands each without reading the source |
+| R1.D3 | The developer guide of R1: quick start, credentials and scopes, the header, documents, versions and concurrency, listing and search, assets, errors, and how to generate a typed client from the OpenAPI document | FR-G2 | R1.D2 | Every request in the guide is sent by a test and gets the answer the guide shows. A coding agent that has not seen the code integrates a sample application from the guide alone |
+| R1.D4 | The user manual of R1: signing in, finding and reading, writing a document and filling its header, versions, assets, approving, collections, clients and deleted documents | FR-G4 | P3 to P6, R1.D1 | A person who did not build the portal completes each flow of P7 with the manual alone |
+
+The link from the portal to its manual (FR-G4) belongs to the frame of P3, and ui.md, section 5, shows it there. The link needs the manual's address, which is where the manual is read, so P3 depends on R1.D1.
+
+R1 is done when every requirement marked R1 has an integration test, the measurements of R1.14 meet the targets, a shared deployment runs on EC2 (section 8), and the three documents cover everything R1 ships.
 
 ## 6. R2, Retrieve
 
@@ -129,6 +148,7 @@ The real call to Bedrock comes first: it is the one claim in the architecture th
 | R2.14 | Metrics and traces; the choice of a Prometheus client | FR-O3, NFR-9 | |
 | R2.15 | The portal hosted on its own: `PORTAL_ORIGINS`, cross-origin answers, the upload of the portal's files, the CloudFront settings | FR-P5, P6 | The portal works from S3 behind CloudFront against an API elsewhere |
 | R2.P | Portal screens: Search with Hybrid and Semantic, Links and issues, index state, facets, revision diff, Admin (Jobs, Search index, Storage, Audit log) | ui.md, section 14 | |
+| R2.D | Documentation of R2: the guide and the reference for semantic and hybrid search, the outline and sections, backlinks and issues, facets, jobs and reindex, and the tools and resources of MCP, described from the `tools/list` snapshot; the manual for the screens of R2.P | FR-G2, G3, G4 | Every operation, tool and screen of R2 has its page, and every example is sent by a test |
 
 Also in R2, outside the slices: the golden query set is collected during the pilot of search, and the baseline of nDCG@10 is measured on it.
 
@@ -144,24 +164,28 @@ Also in R2, outside the slices: the golden query set is collected during the pil
 | R3.6 | Subscriptions to document changes | FR-O6 | How they work is a decision still open (section 10) |
 | R3.7 | The search evaluation: golden queries, nDCG@10, in CI | FR-S10 | Quality does not drop unnoticed |
 | R3.P | Portal screens: Import with its report, subscriptions | ui.md, section 14 | |
+| R3.D | Documentation of R3: the guide and the reference for the MCP write tools, import, batch upsert, idempotent create, presigned URLs and subscriptions; the manual for the screens of R3.P | FR-G1 to G4 | The three documents are complete for v1: no route, tool or screen without its page |
 
 ## 8. Not scheduled by the releases
 
 - **A shared deployment on EC2**, by the end of R1. The releases build and test the image but never deploy it. Other applications and agents cannot integrate against a laptop, and the S3 contract test is meant to run against a real bucket. It needs decisions: how the container runs on the instance, what terminates TLS, where the database comes from, and where the image is pushed to.
 - **AWS preparations, before R2.** Model access for `amazon.titan-embed-text-v2:0` in `us-east-2`, an IAM permission for `bedrock:InvokeModel`, credentials for the spike, and the requests-per-minute quota.
 - **The golden query set, during R2.** Section 11 of prd.md sets the nDCG@10 baseline in R2, so real queries are collected then, not after.
-- **A pilot, after R1.** The store with the team's own documents, starting with the three documents of this repository. It is where the assumptions A1 and A2 of prd.md are examined.
+- **A pilot, after R1.** The store with the team's own documents, starting with the three documents of this repository. It is where the assumptions A1 and A2 of prd.md are examined. It is also the first test of the documentation: a developer, or a coding agent, integrates from the guide alone, and an author works from the manual alone. Where they get stuck is the first revision of each.
 
 ## 9. What is not verified
 
 - The S3 contract test against a real bucket.
 - A call to the real Bedrock service. First task of R2.
 - Everything of the portal. Nothing is built. The sign-in page and the CloudFront settings of ui.md are a design.
+- The portal's proposed libraries (ui.md, section 13.2). No alternative was weighed, and none has been tried under Bun. The bundler, the router and the API client are first tried in P3; the editor, the renderer, the code highlighter, the diagrams and the difference view before P5.
+- The documentation. `/docs` is served and its document is snapshotted, but it has seven operations, no example and an introduction of one sentence, and nobody has tried to integrate from it. Its page loads Scalar from jsDelivr (architecture.md, D-02), so it has not been seen on a network that cannot reach the CDN. The user manual and the developer guide do not exist.
+- The index of the folder listing. A prefix match on `path` is an index scan only under collation `C`, or with the `text_pattern_ops` operator class (architecture.md, section 9). Read in the documentation of PostgreSQL, not run. R1.7 builds it with a check on the plan of the query, and R1.14 measures it.
 - The managed database: which PostgreSQL version with which pgvector version it offers. NFR-8 sets the floor at PostgreSQL 17 with pgvector 0.7.
 
 ## 10. Decisions the plan waits for
 
-The repository was made private on 2026-11-29, which settled whether it may hold the documents marked internal. The portal's stack is settled too: Bun, React and Mantine.
+The repository was made private on 2026-11-29, which settled whether it may hold the documents marked internal. The portal's stack is settled too: Bun, React and Mantine. The documentation was asked for on 2026-11-29; its decisions are 11 to 13, and its proposal is in section 5.3.
 
 | # | Decision | Blocks |
 |---|---|---|
@@ -174,3 +198,7 @@ The repository was made private on 2026-11-29, which settled whether it may hold
 | 7 | The sign-in page of ui.md, section 7.7 | P3 |
 | 8 | Which tool bundles the portal and serves it in development: Vite on Bun, or Bun's own bundler | P3 |
 | 9 | The questions Q2, Q3, Q5 and Q8 of ui.md | The portal |
+| 10 | How the portal learns the upload limits it shows before an upload (ui.md, Q9) | R1.12, P5 |
+| 11 | Where are the user manual and the developer guide read? The repository is private, so Markdown read on GitHub reaches only those with access to it. A site built from the same files reaches everyone who has an account. Proposal: GitHub for R1, because the accounts are a small trusted list (ui.md, Q2), and a site when a reader cannot reach the repository | R1.D1, R1.D4 |
+| 12 | Which tool shows the API reference: Scalar, as built in R0.5, or another, such as Swagger UI, Redoc or Stoplight Elements? Each shows the same OpenAPI document, so the choice can be changed without touching a route. Proposal: keep Scalar | Nothing. It can be changed at any time |
+| 13 | Do those who deploy and run the service need a fourth document, an operations guide grown from the configuration and the runbooks of architecture.md (sections 11.1 and 11.3)? Proposal: yes, written with the shared deployment | The shared deployment |
