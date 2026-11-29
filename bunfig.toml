@@ -1,0 +1,28 @@
+# Bun configuration. Reference: https://bun.com/docs/runtime/bunfig
+
+[install]
+# Versions published less than three days ago are not resolved, which limits the
+# damage a compromised package release can do. Mastra publishes daily, so the gate
+# matters for every dependency change.
+minimumReleaseAge = "3d"
+# Exact versions that were reviewed and tested before the gate existed. The list
+# can be emptied once every entry is older than three days. When a dependency is
+# upgraded, a transitive exact pin that is younger than the gate is reported by
+# name; check who requires it and what was published around it, then add it here.
+minimumReleaseAgeExcludes = [
+  "@ai-sdk/amazon-bedrock@5.0.150",
+  # Required exactly by @ai-sdk/amazon-bedrock 5.0.150, published in the same release.
+  "@ai-sdk/anthropic@4.0.111",
+  "@aws-sdk/client-s3@3.1179.0",
+  "@aws-sdk/lib-storage@3.1179.0",
+  "@aws-sdk/s3-request-presigner@3.1179.0",
+  "@hono/otel@1.4.1",
+  "hono@4.13.23",
+]
+
+[test]
+# Coverage is collected when `bun test --coverage` or `bun run test:coverage` is run.
+coverageSkipTestFiles = true
+coverageReporter = ["text", "lcov"]
+# A floor against regressions, not a target. A run below it fails.
+coverageThreshold = { lines = 0.9, functions = 0.9 }

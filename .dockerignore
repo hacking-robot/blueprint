@@ -1,0 +1,24 @@
+# Everything here stays out of the container image.
+.git
+.github
+.idea
+.vscode
+.DS_Store
+
+node_modules
+coverage
+out
+dist
+
+.env
+.env.*
+!.env.example
+
+# Not needed at run time.
+docs
+test
+Dockerfile
+compose.yaml
+drizzle.config.ts
+biome.json
+*.md

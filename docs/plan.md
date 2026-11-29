@@ -1,0 +1,176 @@
+---
+schema_version: 1
+title: "Blueprint — Implementation plan"
+type: guide
+status: draft
+collection: applications/blueprint
+owners: [blueprint]
+authors: [david]
+created: 2026-11-29
+updated: 2026-11-29
+revision: 1
+tags: [plan, releases, roadmap, blueprint]
+classification: internal
+summary: >-
+  How Blueprint is built: the four releases of prd.md cut into ordered work,
+  what each release proves before the next one starts, the two tracks of the
+  API and the portal, the work the releases do not schedule, and the decisions
+  still open. The task list with its status is in tasks.md.
+---
+
+# Blueprint — Implementation plan
+
+Requirements are in [prd.md](prd.md), the design in [architecture.md](architecture.md), the portal's design in [ui.md](ui.md). The tasks, with their status, are in [tasks.md](tasks.md).
+
+> This plan was proposed on 2026-11-29. The product owner accepted the order of R0, which is built. The rest is a proposal until he has read it. Requirement IDs (FR-…) are those of prd.md section 8.
+
+## 1. Where things stand
+
+| Release | State on 2026-11-29 |
+|---|---|
+| R0, the skeleton | Built. Not committed. The CI workflow is written and has not run on GitHub |
+| R1, Store | Not started |
+| R2, Retrieve | Not started |
+| R3, Connect | Not started |
+
+## 2. How the work is cut
+
+- **Four releases**, those of prd.md section 12. Each proves one thing before the next starts.
+- **Risk first.** Inside a release, the task that could invalidate the design goes before the tasks that depend on it.
+- **A slice ends in a check.** Every slice lands with its migration, its update of the OpenAPI snapshot, and integration tests against real PostgreSQL and object storage (architecture.md, section 12.3).
+- **Two tracks from R1 on:** the API and the portal. A portal screen ships only with the API parts it uses (ui.md, section 14).
+- **Near in detail, far in slices.** R0 and R1 have a check for every task. R2 and R3 are cut into slices with what each must prove; their detailed checks are written when their turn comes.
+
+## 3. What each release proves
+
+| Release | It proves | It is done when |
+|---|---|---|
+| R0 | The stack holds together on Bun, in containers, against real stores | A clean copy installs, lints, type-checks and passes its tests, and the container stack comes up with no manual step |
+| R1 | A document can be stored, versioned, approved and found by keyword, and people can do that in the portal served by the API | Every requirement marked R1 has an integration test; the measurements on a corpus of 100,000 documents meet NFR-2 and NFR-3; a shared deployment runs on EC2 |
+| R2 | A document can be found by meaning, the links between documents are known, agents can read through MCP, and the portal can be hosted on its own | Every requirement marked R2 has an integration test; hybrid search meets NFR-2 on the seeded corpus; the search quality baseline is measured; the portal is hosted from S3 behind CloudFront |
+| R3 | Other systems connect in bulk | Every requirement marked R3 has an integration test. Version 1 is complete |
+
+## 4. R0, the skeleton: done
+
+| Task | Result |
+|---|---|
+| R0.1 Repository | Bun 1.4.5, exact versions from the architecture's package list, a committed lockfile, Biome, `bun check` |
+| R0.2 Testcontainers under Bun | Works; no fallback needed |
+| R0.3 Configuration | Every variable validated at start-up; a bad start names each variable |
+| R0.4 HTTP skeleton | Hono on `Bun.serve`, request IDs, secure headers, request timeout, RFC 9457 errors, `/healthz` |
+| R0.5 OpenAPI | `/v1/openapi.json` and `/docs`, with a snapshot test |
+| R0.6 Migrations | First migration installs the extensions; safe to run again |
+| R0.7 Blob store | Conditional put, streaming get, bucket administration; 19 contract checks against RustFS |
+| R0.8 Readiness | `/readyz` names each dependency and why it is not ready |
+| R0.9 Image and Compose | Both profiles, one-shot `s3-init` and `migrate`, watch mode |
+| R0.10 Distroless image | Works, 770 MB against 868 MB; slim stays the default |
+| R0.11 CI workflow | Written; its image steps were run by hand |
+
+Measured: 83 tests in about 8 seconds; 100 % of functions and 99.45 % of lines covered. R0 also delivered FR-X1, FR-X2, FR-O2 and FR-O7. FR-X4, additive changes only, is a rule that the OpenAPI snapshot enforces from here on.
+
+## 5. R1, Store
+
+### 5.1 API track
+
+The order has four reasons. Principals come first because every write must record who made it, and the approval rule needs the difference between a person and a service. The header module comes early because it is the most intricate part and needs no storage to be tested. The indexer comes before search, because keyword search reads what the indexer writes. The seed and the measurements come last, because they judge everything before it.
+
+| # | Slice | Requirements | It proves |
+|---|---|---|---|
+| R1.1 | Principals: service tokens (hashed, scoped, revocable), human accounts, scope middleware, audit events, `GET /v1/whoami`, creating and revoking clients | FR-U1 to U3, U5, U8, U10 | Every write knows its author, and only a person can approve |
+| R1.2 | Header module: frontmatter parsing with positions, a schema per type, defaults, line-based stamping | FR-H1 to H6, H8, H9 | An invalid header is never stored, and the body's bytes survive any header change |
+| R1.3 | Collections | FR-C1, C2, C4 | A document cannot name a collection that does not exist |
+| R1.4 | Documents: create, read, resolve by id, path or alias; the indexing job is committed with the version | FR-D1, D2, D7, D8 | Stored bytes come back unchanged |
+| R1.5 | Versions: replace with `If-Match`, no new version for identical content, list, read, revert, header patch, approval by people only | FR-D3, D4, V1 to V4, U7, X3 | History is immutable and concurrent edits are detected |
+| R1.6 | Move and rename with aliases; soft delete and restore | FR-D5, D6, L6 | An old path still resolves; a deleted document can be restored |
+| R1.7 | Listing: filters, sorting, cursor pagination, counts, deleted documents for administrators | FR-L1, L3, L4, L6 | A paged walk neither repeats nor skips a document |
+| R1.8 | Markdown pipeline: outline, references, chunks with their search vector | FR-K2, K6 | Links are found wherever Markdown can hide them |
+| R1.9 | Queue and worker: retries, backoff, dead jobs, per-document index state | FR-I1, I2, I4, O1 | A killed worker loses nothing; stale sections are never returned |
+| R1.10 | Keyword search on the listing filters | FR-S1, S4, S7 | A document is findable within 10 s of its write |
+| R1.11 | Link rewriting on read, and the links of a document | FR-K1 | Resolved links change only the URL ranges |
+| R1.12 | Assets: upload, type detection from bytes, limits, download headers, versions, soft delete | FR-A1 to A6 | A hostile file is refused, and active content is never served inline |
+| R1.13 | Templates; the audit query | FR-H11, U4 | Each template validates against its own schema |
+| R1.14 | Seeding script for 100,000 documents; measurement of listing, keyword search and indexing lag | NFR-1, NFR-2, NFR-3 | The targets hold at scale, before anything is built on top |
+
+### 5.2 Portal track
+
+| # | Slice | Requirements | Depends on | It proves |
+|---|---|---|---|---|
+| P0 | Choose the frontend stack | | A decision of the product owner (ui.md, Q1) | |
+| P1 | `packages/schemas`: the header schemas shared by the API and the portal | | R1.2 | Both validate with the same rules |
+| P2 | The API side of the portal: `PORTAL_ENABLED`, `PORTAL_API_BASE_URL`, serving the files, `config.json`, the reserved paths, the Compose wiring and the build stage | FR-P2, P3, P4 | R1.4, P3 | A deployment without the portal can switch it on later without a new image |
+| P3 | `web/` scaffold: build, frame, one API client, the sign-in page, routing | FR-P1 | P0 | A person can sign in and be known to the API |
+| P4 | Screens: Home, Collection, Document (Read) | | R1.3, R1.4, R1.7, R1.11 | |
+| P5 | Screens: Document (Edit, Header, Versions, Assets, Activity), New document | | R1.5, R1.12, R1.13 | |
+| P6 | Screens: Admin (Collections, Clients, deleted documents) | | R1.1, R1.3, R1.6 | |
+| P7 | End-to-end tests of the main flows against the Compose `app` profile | | P4 to P6 | |
+
+R1 is done when every requirement marked R1 has an integration test, the measurements of R1.14 meet the targets, and a shared deployment runs on EC2 (section 8).
+
+## 6. R2, Retrieve
+
+The real call to Bedrock comes first: it is the one claim in the architecture that was tested only against a simulated response. The index profile and the embedders follow, then vectors in the indexer, then semantic and hybrid search. Search quality is measured as soon as hybrid search exists, so that the baseline of prd.md section 11 is set on real queries.
+
+| # | Slice | Requirements | It proves |
+|---|---|---|---|
+| R2.0 | A real call to Bedrock: dimensions, normalisation, latency, the requests-per-minute limit | | The production embedding path works |
+| R2.1 | Index profiles and one `Embedder` interface with the local and the Bedrock implementation; rate limiting | FR-I5 | Nothing else in the service knows which model is active |
+| R2.2 | Vectors in the indexer: the vector index, the atomic replace of a document's vectors | FR-I4, I5 | Search never returns sections of a stale revision |
+| R2.3 | Semantic search with the listing filters | FR-S2 | |
+| R2.4 | Hybrid search by reciprocal rank fusion: one result per document with its best sections, scores, snippets, section-level results, debug scores | FR-S3, S5, S6 | Hybrid search meets NFR-2 |
+| R2.5 | Facets, filters on the relations of type blocks, a filter for every header field, counts per collection, the text-search configuration by `language` | FR-L2, L5, H7, H10, C3, S9 | |
+| R2.6 | The outline of a document, and fetching one section | | |
+| R2.7 | Backlinks and issues (broken links, missing assets, unknown anchors, raw HTML, header warnings), recomputed in the documents that refer to a changed one | FR-K3, K4, K5 | |
+| R2.8 | The text of text-type assets is indexed with its document | FR-A7 | |
+| R2.9 | Jobs: list and retry. Reindex of one document, a collection or everything. A change of embedding model without downtime | FR-I3, S8 | Reindexing is safe to repeat |
+| R2.10 | Blob garbage collection in the soft and hard modes; purging versions past retention | FR-O5 | No acknowledged version is ever lost |
+| R2.11 | The diff between two versions | FR-V5 | |
+| R2.12 | Rate limit per token | FR-X5 | |
+| R2.13 | MCP read tools and resources over Streamable HTTP, with bounded responses; whether `tools/list` can differ per caller | FR-M1, M2, M4 to M7 | An agent reads the same data as the REST API, under the same rules |
+| R2.14 | Metrics and traces; the choice of a Prometheus client | FR-O3, NFR-9 | |
+| R2.15 | The portal hosted on its own: `PORTAL_ORIGINS`, cross-origin answers, the upload of the portal's files, the CloudFront settings | FR-P5, P6 | The portal works from S3 behind CloudFront against an API elsewhere |
+| R2.P | Portal screens: Search with Hybrid and Semantic, Links and issues, index state, facets, revision diff, Admin (Jobs, Search index, Storage, Audit log) | ui.md, section 14 | |
+
+Also in R2, outside the slices: the golden query set is collected during the pilot of search, and the baseline of nDCG@10 is measured on it.
+
+## 7. R3, Connect
+
+| # | Slice | Requirements | It proves |
+|---|---|---|---|
+| R3.1 | Idempotent create with `Idempotency-Key` | FR-D9 | A retried request creates one document |
+| R3.2 | Batch upsert with a result per item | FR-D10 | |
+| R3.3 | Import of a folder or a zip as an asynchronous job, with a report per file; the status of a job | FR-O4 | An archive cannot write outside its place |
+| R3.4 | Presigned upload and download URLs | FR-A8 | |
+| R3.5 | MCP write tools, under the caller's scopes | FR-M3 | An agent can never approve a document |
+| R3.6 | Subscriptions to document changes | FR-O6 | How they work is a decision still open (section 10) |
+| R3.7 | The search evaluation: golden queries, nDCG@10, in CI | FR-S10 | Quality does not drop unnoticed |
+| R3.P | Portal screens: Import with its report, subscriptions | ui.md, section 14 | |
+
+## 8. Not scheduled by the releases
+
+- **A shared deployment on EC2**, by the end of R1. The releases build and test the image but never deploy it. Other applications and agents cannot integrate against a laptop, and the S3 contract test is meant to run against a real bucket. It needs decisions: how the container runs on the instance, what terminates TLS, where the database comes from, and where the image is pushed to.
+- **AWS preparations, before R2.** Model access for `amazon.titan-embed-text-v2:0` in `us-east-2`, an IAM permission for `bedrock:InvokeModel`, credentials for the spike, and the requests-per-minute quota.
+- **The golden query set, during R2.** Section 11 of prd.md sets the nDCG@10 baseline in R2, so real queries are collected then, not after.
+- **A pilot, after R1.** The store with the team's own documents, starting with the three documents of this repository. It is where the assumptions A1 and A2 of prd.md are examined.
+
+## 9. What is not verified
+
+- The CI workflow on GitHub. It needs the first push.
+- The S3 contract test against a real bucket.
+- A call to the real Bedrock service. First task of R2.
+- Everything of the portal. Nothing is built. The sign-in page and the CloudFront settings of ui.md are a design.
+- The managed database: which PostgreSQL version with which pgvector version it offers. NFR-8 sets the floor at PostgreSQL 17 with pgvector 0.7.
+
+## 10. Decisions the plan waits for
+
+| # | Decision | Blocks |
+|---|---|---|
+| 1 | May the public repository hold the documents marked internal, or does it become private? | The first push |
+| 2 | Which registry holds the image for EC2: Amazon ECR or GitHub Container Registry? | The shared deployment |
+| 3 | Which frontend stack? (ui.md, Q1) | P3, and every portal screen after it |
+| 4 | The names of the three settings (ui.md, Q7) | P2, R2.15 |
+| 5 | For a portal hosted on its own: does the API allow its origin directly, or does one CloudFront distribution sit in front of both? (ui.md, Q6) | R2.15 |
+| 6 | Does static hosting of the portal belong to R2, as written here, or to R1? | R2.15 |
+| 7 | How do subscriptions to document changes work? | R3.6 |
+| 8 | The shape of the deployment on EC2: one instance or several, and what terminates TLS | The shared deployment |
+| 9 | The sign-in page of ui.md, section 7.7 | P3 |
+| 10 | The questions Q2, Q3, Q5 and Q8 of ui.md | The portal |

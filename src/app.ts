@@ -1,0 +1,113 @@
+import { Scalar } from '@scalar/hono-api-reference'
+import { Hono } from 'hono'
+import { HTTPException } from 'hono/http-exception'
+import { requestId } from 'hono/request-id'
+import { secureHeaders } from 'hono/secure-headers'
+import { timeout } from 'hono/timeout'
+import { describeRoute, openAPIRouteHandler } from 'hono-openapi'
+import { z } from 'zod'
+import type { Config } from './config'
+import type { AppEnv } from './domain/http'
+import { problemResponse, problems, toProblem } from './domain/problems'
+import { SERVICE_VERSION } from './domain/service'
+import { requestLogging } from './obs/http'
+import type { Logger } from './obs/logger'
+import { metaRoutes } from './routes/meta'
+import { internalProblem, jsonContent } from './routes/openapi'
+import type { Readiness } from './storage/readiness'
+
+/** A request that has not been answered after this long gets a 503. */
+export const REQUEST_TIMEOUT_MS = 30_000
+
+/**
+ * Scalar's script, loaded by the browser from a CDN. The version is the one
+ * released together with `@scalar/hono-api-reference`; bump both together.
+ */
+const DOCS_CDN = 'https://cdn.jsdelivr.net/npm/@scalar/api-reference@1.85.0'
+
+export interface AppDeps {
+  role: Config['role']
+  logger: Logger
+  readiness: Readiness
+  /** Defaults to `REQUEST_TIMEOUT_MS`. Tests pass a shorter one. */
+  requestTimeoutMs?: number
+}
+
+export function createApp(deps: AppDeps): Hono<AppEnv> {
+  const app = new Hono<AppEnv>()
+
+  app.use(requestId())
+  app.use(requestLogging(deps.logger))
+
+  // The documentation page loads its script from a CDN, so it has a content
+  // security policy of its own. It is registered before the general one, which
+  // therefore does not apply to it.
+  app.get(
+    '/docs',
+    secureHeaders({
+      contentSecurityPolicy: {
+        scriptSrc: ["'self'", "'unsafe-inline'", DOCS_CDN],
+        styleSrc: ["'self'", "'unsafe-inline'"],
+        imgSrc: ["'self'", 'data:', 'https:'],
+      },
+    }),
+    Scalar({ spec: { url: '/v1/openapi.json' }, pageTitle: 'Blueprint API', cdn: DOCS_CDN }),
+  )
+
+  app.use(secureHeaders())
+  app.use(
+    timeout(
+      deps.requestTimeoutMs ?? REQUEST_TIMEOUT_MS,
+      () => new HTTPException(503, { cause: problems.timeout() }),
+    ),
+  )
+
+  app.route('/', metaRoutes(deps))
+
+  app.get(
+    '/v1/openapi.json',
+    describeRoute({
+      summary: 'The OpenAPI document',
+      description: 'The OpenAPI 3.1 description of this API.',
+      tags: ['Meta'],
+      responses: {
+        200: {
+          description: 'The OpenAPI document.',
+          content: jsonContent(z.record(z.string(), z.unknown())),
+        },
+        500: internalProblem,
+      },
+    }),
+    openAPIRouteHandler(app, {
+      // The default drops every path whose last segment contains a period, which would drop this one.
+      excludeStaticFile: false,
+      documentation: {
+        openapi: '3.1.0',
+        info: {
+          title: 'Blueprint API',
+          version: SERVICE_VERSION,
+          description:
+            'Stores, versions, indexes and searches R&D documents and their files for applications, agents and people.',
+        },
+      },
+    }),
+  )
+
+  app.onError((error, c) => {
+    const problem = toProblem(error)
+    const logger = c.get('logger') ?? deps.logger
+    if (problem.status >= 500) {
+      logger.error({ err: error }, problem.title)
+    }
+    return problemResponse(problem, { requestId: c.get('requestId'), instance: c.req.path })
+  })
+
+  app.notFound((c) =>
+    problemResponse(problems.notFound('route'), {
+      requestId: c.get('requestId'),
+      instance: c.req.path,
+    }),
+  )
+
+  return app
+}

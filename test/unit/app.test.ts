@@ -1,0 +1,230 @@
+import { describe, expect, test } from 'bun:test'
+import { HTTPException } from 'hono/http-exception'
+import { validator } from 'hono-openapi'
+import pino from 'pino'
+import { z } from 'zod'
+import { createApp } from '../../src/app'
+import {
+  problemBody,
+  problemResponse,
+  problems,
+  problemTypes,
+  toProblem,
+} from '../../src/domain/problems'
+import { onInvalid } from '../../src/routes/validation'
+import type { Readiness, ReadinessReport } from '../../src/storage/readiness'
+
+const logger = pino({ level: 'silent' })
+
+function readinessWith(report: ReadinessReport): Readiness {
+  return { check: async () => report }
+}
+
+const ready: ReadinessReport = {
+  status: 'ok',
+  checks: [
+    { name: 'database', ok: true, duration_ms: 1, detail: undefined, versioning: undefined },
+    { name: 'object store', ok: true, duration_ms: 2, detail: undefined, versioning: 'Enabled' },
+  ],
+}
+
+function appWith(overrides: Partial<Parameters<typeof createApp>[0]> = {}) {
+  const app = createApp({ role: 'all', logger, readiness: readinessWith(ready), ...overrides })
+  // Routes that only exist to exercise the error handling.
+  app.get('/boom', () => {
+    throw new Error('a database password in a message that must not leave the service')
+  })
+  app.get('/forbidden-resource', () => {
+    throw problems.notFound('document')
+  })
+  app.get('/slow', async () => {
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    return new Response('late')
+  })
+  app.get(
+    '/search',
+    validator('query', z.object({ limit: z.coerce.number().int().max(200) }), onInvalid('query')),
+    (c) => c.text('ok'),
+  )
+  return app
+}
+
+describe('the application', () => {
+  test('answers liveness with the service and the request ID', async () => {
+    const response = await appWith().request('/healthz')
+    expect(response.status).toBe(200)
+    expect(response.headers.get('Cache-Control')).toBe('no-store')
+    const requestId = response.headers.get('X-Request-Id')
+    expect(requestId).toMatch(/^[\da-f-]{36}$/)
+    expect(await response.json()).toEqual({
+      status: 'ok',
+      service: 'blueprint',
+      version: '0.0.0',
+      role: 'all',
+      uptime_seconds: expect.any(Number),
+    })
+  })
+
+  test('keeps the request ID a client sends', async () => {
+    const response = await appWith().request('/healthz', {
+      headers: { 'X-Request-Id': 'req_from_client' },
+    })
+    expect(response.headers.get('X-Request-Id')).toBe('req_from_client')
+  })
+
+  test('answers readiness with 200 when every dependency is ready', async () => {
+    const response = await appWith().request('/readyz')
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual(ready)
+  })
+
+  test('answers readiness with 503 and the failing checks otherwise', async () => {
+    const unavailable: ReadinessReport = {
+      status: 'unavailable',
+      checks: [
+        { name: 'database', ok: true, duration_ms: 1, detail: undefined, versioning: undefined },
+        {
+          name: 'object store',
+          ok: false,
+          duration_ms: 4,
+          detail: 'ECONNREFUSED',
+          versioning: undefined,
+        },
+      ],
+    }
+    const response = await appWith({ readiness: readinessWith(unavailable) }).request('/readyz')
+    expect(response.status).toBe(503)
+    expect(await response.json()).toEqual(unavailable)
+  })
+
+  test('sends the security headers on every response', async () => {
+    const response = await appWith().request('/healthz')
+    expect(response.headers.get('X-Content-Type-Options')).toBe('nosniff')
+  })
+
+  test('sends the request ID on every response', async () => {
+    const response = await appWith().request('/boom')
+    expect(response.headers.get('X-Request-Id')).toBeTruthy()
+  })
+})
+
+describe('errors', () => {
+  test('an unknown route is an RFC 9457 problem that names the request', async () => {
+    const response = await appWith().request('/v1/nothing-here')
+    expect(response.status).toBe(404)
+    expect(response.headers.get('Content-Type')).toBe('application/problem+json')
+    expect(await response.json()).toEqual({
+      type: `https://blueprint.example/problems/${problemTypes.notFound}`,
+      title: 'Not found',
+      status: 404,
+      detail: 'No route exists at this path or identifier.',
+      instance: '/v1/nothing-here',
+      request_id: response.headers.get('X-Request-Id'),
+    })
+  })
+
+  test('a problem a handler raises keeps its status and type', async () => {
+    const response = await appWith().request('/forbidden-resource')
+    expect(response.status).toBe(404)
+    const body = (await response.json()) as { type: string; detail: string }
+    expect(body.type).toBe(`https://blueprint.example/problems/${problemTypes.notFound}`)
+    expect(body.detail).toBe('No document exists at this path or identifier.')
+  })
+
+  test('an unexpected error becomes an internal problem that hides the message', async () => {
+    const response = await appWith().request('/boom')
+    expect(response.status).toBe(500)
+    expect(response.headers.get('Content-Type')).toBe('application/problem+json')
+    const text = await response.text()
+    expect(text).toContain(`"type":"https://blueprint.example/problems/${problemTypes.internal}"`)
+    expect(text).not.toContain('database password')
+  })
+
+  test('a request that exceeds the timeout is answered with 503', async () => {
+    const response = await appWith({ requestTimeoutMs: 50 }).request('/slow')
+    expect(response.status).toBe(503)
+    const body = (await response.json()) as { type: string }
+    expect(body.type).toBe(`https://blueprint.example/problems/${problemTypes.timeout}`)
+  }, 5_000)
+
+  test('a request that fails validation lists every field, as problem details', async () => {
+    const response = await appWith().request('/search?limit=lots&other=1')
+    expect(response.status).toBe(400)
+    expect(response.headers.get('Content-Type')).toBe('application/problem+json')
+    const body = (await response.json()) as {
+      type: string
+      request_id: string
+      errors: { path: string; message: string }[]
+    }
+    expect(body.type).toBe(`https://blueprint.example/problems/${problemTypes.requestValidation}`)
+    expect(body.errors).toEqual([{ path: 'query.limit', message: expect.any(String) }])
+    expect(response.headers.get('X-Request-Id')).toBe(body.request_id)
+  })
+
+  test('a valid request reaches its handler', async () => {
+    const response = await appWith().request('/search?limit=50')
+    expect(response.status).toBe(200)
+    expect(await response.text()).toBe('ok')
+  })
+
+  test('toProblem passes a Problem through and turns the rest into internal problems', () => {
+    const problem = problems.validation(
+      [{ path: 'title', message: 'Required' }],
+      'The header is not valid',
+    )
+    expect(toProblem(problem)).toBe(problem)
+    expect(toProblem(new Error('unexpected'))).toMatchObject({
+      status: 500,
+      type: problemTypes.internal,
+    })
+    expect(toProblem(new HTTPException(503, { cause: problem }))).toBe(problem)
+    expect(problemResponse(problem, { requestId: 'req_1' }).status).toBe(422)
+    expect(problemBody(problem, { requestId: 'req_1' })).toEqual({
+      type: 'https://blueprint.example/problems/validation',
+      title: 'Validation failed',
+      status: 422,
+      detail: 'The header is not valid',
+      request_id: 'req_1',
+      errors: [{ path: 'title', message: 'Required' }],
+    })
+  })
+})
+
+describe('the documentation routes', () => {
+  test('the documentation page has a policy that allows its pinned script only', async () => {
+    const response = await appWith().request('/docs')
+    expect(response.status).toBe(200)
+    expect(response.headers.get('Content-Type')).toContain('text/html')
+    const policy = response.headers.get('Content-Security-Policy') ?? ''
+    expect(policy).toContain(
+      "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net/npm/@scalar/api-reference@1.85.0",
+    )
+    expect(policy).not.toContain('https://cdn.jsdelivr.net/npm/@scalar/api-reference;')
+    expect(policy).not.toMatch(/script-src[^;]*\*/)
+  })
+
+  test('publishes an OpenAPI 3.1 document that covers every route', async () => {
+    // The application without the routes this file adds to exercise error handling.
+    const response = await createApp({
+      role: 'all',
+      logger,
+      readiness: readinessWith(ready),
+    }).request('/v1/openapi.json')
+    expect(response.status).toBe(200)
+    const document = (await response.json()) as {
+      openapi: string
+      info: { title: string; version: string }
+      paths: Record<string, Record<string, { responses: Record<string, unknown> }>>
+      components: { schemas: Record<string, unknown> }
+    }
+    expect(document.openapi).toBe('3.1.0')
+    expect(document.info.title).toBe('Blueprint API')
+    expect(Object.keys(document.paths).sort()).toEqual(['/healthz', '/readyz', '/v1/openapi.json'])
+    expect(document.paths['/readyz']?.get?.responses['503']).toBeDefined()
+    expect(Object.keys(document.components.schemas).sort()).toEqual([
+      'Health',
+      'Problem',
+      'Readiness',
+    ])
+  })
+})

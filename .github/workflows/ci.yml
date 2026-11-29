@@ -1,0 +1,91 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# One run per branch or pull request; a new push cancels the run of the previous one.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Lint, types and tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      # Installs exactly what bun.lock records, after the release-age gate of bunfig.toml.
+      - run: bun install --frozen-lockfile
+      - run: bun run lint
+      - run: bun run typecheck
+      # Docker is present on the runner: the integration and contract tests start
+      # their own PostgreSQL and RustFS containers.
+      - run: bun test --coverage
+      - uses: actions/upload-artifact@v7
+        with:
+          name: coverage
+          path: coverage/lcov.info
+          if-no-files-found: error
+
+  compose:
+    name: Compose file
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker compose --profile app config --quiet
+
+  image:
+    name: Image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          tags: blueprint:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      # The local embedding model is baked into the image, so this works with no network.
+      - name: The image computes an embedding without a network
+        run: |
+          docker run --rm --network none blueprint:${{ github.sha }} bun -e '
+            import { FlagEmbedding } from "@mastra/fastembed"
+            const model = await FlagEmbedding.init({ cacheDir: process.env.EMBEDDING_CACHE_DIR })
+            const dimensions = (await model.queryEmbed("a query")).length
+            if (dimensions !== 384) throw new Error(`expected 384 dimensions, got ${dimensions}`)
+            console.log(`embedding dimensions: ${dimensions}`)
+          '
+      # Production settings, with dependencies that cannot be reached: the image must start,
+      # report that it is alive and not ready, and publish its OpenAPI document. A production
+      # start refuses the local embedding provider, so Bedrock is named; nothing calls it yet.
+      - name: The service starts in the image
+        run: |
+          docker run -d --name blueprint --init -p 3000:3000 \
+            -e DATABASE_URL=postgres://service:secret@127.0.0.1:1/blueprint \
+            -e S3_BUCKET=blueprint-ci \
+            -e S3_ENDPOINT=http://127.0.0.1:1 \
+            -e S3_ACCESS_KEY_ID=ci \
+            -e S3_SECRET_ACCESS_KEY=ci \
+            -e PUBLIC_BASE_URL=http://127.0.0.1:3000 \
+            -e AI_PROVIDER=bedrock \
+            blueprint:${{ github.sha }}
+          for attempt in $(seq 1 60); do
+            curl -fsS -o /dev/null http://127.0.0.1:3000/healthz 2>/dev/null && break
+            sleep 0.5
+          done
+          status() { curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:3000$1"; }
+          test "$(status /healthz)" = 200
+          test "$(status /readyz)" = 503
+          test "$(status /v1/openapi.json)" = 200
+          test "$(status /no-such-route)" = 404
+          echo "healthz 200, readyz 503 (dependencies unreachable), openapi 200, unknown route 404"

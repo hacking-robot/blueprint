@@ -1,0 +1,88 @@
+import { Hono } from 'hono'
+import { describeRoute } from 'hono-openapi'
+import { z } from 'zod'
+import type { Config } from '../config'
+import type { AppEnv } from '../domain/http'
+import { PROCESS_STARTED_AT, SERVICE_NAME, SERVICE_VERSION } from '../domain/service'
+import type { Readiness } from '../storage/readiness'
+import { internalProblem, jsonContent } from './openapi'
+
+export const healthSchema = z
+  .object({
+    status: z.literal('ok'),
+    service: z.string(),
+    version: z.string(),
+    role: z.enum(['api', 'all']),
+    uptime_seconds: z.number(),
+  })
+  .meta({ ref: 'Health' })
+
+export const readinessSchema = z
+  .object({
+    status: z.enum(['ok', 'unavailable']),
+    checks: z.array(
+      z.object({
+        name: z.enum(['database', 'object store']),
+        ok: z.boolean(),
+        duration_ms: z.number(),
+        detail: z.string().optional(),
+        versioning: z.enum(['Enabled', 'Suspended', 'none']).optional(),
+      }),
+    ),
+  })
+  .meta({ ref: 'Readiness' })
+
+const noStore = { 'Cache-Control': 'no-store' }
+
+export function metaRoutes(deps: { role: Config['role']; readiness: Readiness }): Hono<AppEnv> {
+  const routes = new Hono<AppEnv>()
+
+  routes.get(
+    '/healthz',
+    describeRoute({
+      summary: 'Liveness',
+      description: 'Reports that the process is running. It says nothing about its dependencies.',
+      tags: ['Meta'],
+      responses: {
+        200: { description: 'The process is running.', content: jsonContent(healthSchema) },
+        500: internalProblem,
+      },
+    }),
+    (c) =>
+      c.json(
+        {
+          status: 'ok',
+          service: SERVICE_NAME,
+          version: SERVICE_VERSION,
+          role: deps.role,
+          uptime_seconds: Math.floor((Date.now() - PROCESS_STARTED_AT) / 1000),
+        },
+        200,
+        noStore,
+      ),
+  )
+
+  routes.get(
+    '/readyz',
+    describeRoute({
+      summary: 'Readiness',
+      description:
+        'Checks the database and the object store, including whether the bucket is versioned when versioning is required.',
+      tags: ['Meta'],
+      responses: {
+        200: { description: 'Every dependency is ready.', content: jsonContent(readinessSchema) },
+        503: {
+          description: 'A dependency is not ready. The body says which one and why.',
+          content: jsonContent(readinessSchema),
+        },
+        500: internalProblem,
+      },
+    }),
+    async (c) => {
+      const report = await deps.readiness.check()
+      return c.json(report, report.status === 'ok' ? 200 : 503, noStore)
+    },
+  )
+
+  return routes
+}

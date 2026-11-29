@@ -1,0 +1,159 @@
+---
+schema_version: 1
+title: "Blueprint — Task list"
+type: guide
+status: draft
+collection: applications/blueprint
+owners: [blueprint]
+authors: [david]
+created: 2026-11-29
+updated: 2026-11-29
+revision: 1
+tags: [tasks, checklist, blueprint]
+classification: internal
+summary: >-
+  Every task of the four releases of Blueprint, with its state and the check
+  that ends it. It follows plan.md and is updated as tasks are done.
+---
+
+# Blueprint — Task list
+
+The order, and the reason for it, are in [plan.md](plan.md). A task is done when its check passes. `[ ]` is open and `[x]` is done. This file is updated as work progresses.
+
+## Now
+
+- [ ] **Commit and push.** R0 is built and sits uncommitted in the working tree. The product owner decides first whether the public repository may hold `docs/` (plan.md, decision 1). Done when the first push is on GitHub.
+- [ ] **The first run of CI.** Done when the workflow is green on GitHub, or its failures are fixed.
+- [ ] **The decisions of plan.md section 10**, each by the time it starts to block a task.
+
+## R0 — the skeleton
+
+Built on 2026-11-29.
+
+- [x] R0.1 Repository: Bun 1.4.5, exact versions, lockfile, Biome, `bun check`
+- [x] R0.2 Testcontainers under Bun
+- [x] R0.3 Configuration validated at start-up
+- [x] R0.4 HTTP skeleton: Hono on `Bun.serve`, request IDs, secure headers, timeout, RFC 9457 errors, `/healthz`
+- [x] R0.5 OpenAPI document, documentation page, snapshot test
+- [x] R0.6 Migrations: the first one installs the extensions
+- [x] R0.7 Blob store and the S3 contract test
+- [x] R0.8 `/readyz`
+- [x] R0.9 Image and Compose stack with the `infra` and `app` profiles
+- [x] R0.10 Distroless image: works; slim stays the default
+- [x] R0.11 CI workflow: written, not yet run on GitHub
+
+## R1 — Store, API track
+
+- [ ] **R1.1 Principals.** Service tokens, human accounts, scope middleware, audit events, `GET /v1/whoami`, creating and revoking clients.
+  Done when a token without a scope gets `403`; a production start refuses a plaintext password; `GET /v1/whoami` returns the kind, the name and the scopes of the caller.
+- [ ] **R1.2 Header module.** Parsing with positions, a schema per type, defaults, line-based stamping.
+  Done when the bytes after the closing `---` are identical before and after a header patch, with CRLF and a BOM included; every error names the field, the line and the column; each example of prd.md section 7.7 is accepted, and refused once one field is made invalid.
+- [ ] **R1.3 Collections.**
+  Done when an archived collection rejects a new document and a header naming an unknown collection is refused.
+- [ ] **R1.4 Documents: create, read, resolve.** The indexing job is committed in the same transaction as the version.
+  Done when the content route returns the stored bytes unchanged, and a path already taken answers `409`.
+- [ ] **R1.5 Versions.** Replace with `If-Match`, no new version for identical content, list, read, revert, header patch, approval by people only.
+  Done when a service client that sends `status: approved` gets `403` and an audit event; a stale `If-Match` gets `412`; identical content creates no version.
+- [ ] **R1.6 Move and rename, soft delete, restore.**
+  Done when the old path resolves to the same id; a deleted document leaves lists at once and is restored within retention.
+- [ ] **R1.7 Listing.** Filters, sorting, cursor pagination, counts, deleted documents for administrators.
+  Done when a paged walk neither repeats nor skips a document while documents are being updated.
+- [ ] **R1.8 Markdown pipeline.** Outline, references, chunks with their search vector.
+  Done when links inside fenced code are ignored, and reference-style definitions and links in raw HTML are found.
+- [ ] **R1.9 Queue and worker.** Retries, backoff, dead jobs, per-document index state, queue lag in `/readyz`.
+  Done when a worker killed mid-job ends with the job retried and `indexed`; a job that fails five times is `dead` with its last error.
+- [ ] **R1.10 Keyword search.**
+  Done when a 50 KB document is findable within 10 s of the acknowledged write, at p95.
+- [ ] **R1.11 Link rewriting on read, and the links of a document.**
+  Done when the default response is byte-identical to the stored content, and `links=resolved` changes only the URL ranges.
+- [ ] **R1.12 Assets.**
+  Done when an executable and an HTML file are refused, and an SVG is served as an attachment with the sandboxing policy.
+- [ ] **R1.13 Templates, and the audit query.**
+  Done when each of the six templates validates against its own schema, and the audit route answers by document, by client and by time range.
+- [ ] **R1.14 Seed and measure.**
+  Done when the p95 of listing, keyword search and indexing lag are recorded on 100,000 documents and meet NFR-2 and NFR-3.
+
+## R1 — Store, portal track
+
+- [ ] **P0 Frontend stack chosen.** A decision of the product owner (ui.md, Q1).
+- [ ] **P1 `packages/schemas`.**
+  Done when a header accepted by the portal is accepted by the API, and one refused by either is refused by both.
+- [ ] **P2 The API side of the portal.** `PORTAL_ENABLED`, `PORTAL_API_BASE_URL`, serving the files, `config.json`, the reserved paths, Compose and the build stage.
+  Done when, with the switch off, `/` answers `404` and every API route is unchanged; with it on, `/` answers the portal and `/v1`, `/docs`, `/mcp`, `/healthz` and `/readyz` stay API routes; `config.json` carries the configured backend address; and one image serves a deployment with the portal and one without.
+- [ ] **P3 `web/` scaffold.** Build, frame, one API client, the sign-in page, routing.
+  Done when a person can sign in, `GET /v1/whoami` answers for them, and signing out clears the credentials.
+- [ ] **P4 Screens: Home, Collection, Document (Read).**
+- [ ] **P5 Screens: Document (Edit, Header, Versions, Assets, Activity), New document.**
+- [ ] **P6 Screens: Admin (Collections, Clients, deleted documents).**
+
+  P4 to P6 are each done when every state of ui.md section 8 is covered by a component test for that screen.
+
+- [ ] **P7 End-to-end.**
+  Done when the main flows pass against the Compose `app` profile: sign in, create, edit, approve, delete, restore.
+
+## R1 — outside the slices
+
+- [ ] **A shared deployment on EC2.**
+  Done when a deployment that is not a laptop answers `/readyz` with 200, and the S3 contract test has run against its bucket.
+
+R1 is done when every requirement marked R1 in prd.md has an integration test and the checks above pass.
+
+## R2 — Retrieve, API track
+
+- [ ] **R2.0 A real call to Bedrock.**
+  Done when 512 normalised dimensions come back from the real service; latency and the requests-per-minute limit are recorded in architecture.md.
+- [ ] **R2.1 Index profiles and the `Embedder` interface.**
+  Done when both implementations give the dimensions of the profile, and the rate limiter never exceeds `BEDROCK_MAX_RPM`.
+- [ ] **R2.2 Vectors in the indexer.**
+  Done when a re-indexed document leaves no vector of its previous revision.
+- [ ] **R2.3 Semantic search.**
+  Done when a filter that matches few documents still returns every match.
+- [ ] **R2.4 Hybrid search.**
+  Done when hybrid search is at p95 below 600 ms on the seeded corpus, and returns one result per document with its best sections.
+- [ ] **R2.5 Facets, relation filters, a filter for every header field, collection counts, text search by `language`.**
+- [ ] **R2.6 Outline and sections.**
+- [ ] **R2.7 Backlinks and issues.**
+  Done when deleting a document marks the links to it as broken in the documents that refer to it.
+- [ ] **R2.8 Text assets indexed.**
+  Done when text that occurs only inside a text asset is found.
+- [ ] **R2.9 Jobs, reindex, change of model.**
+  Done when reindexing twice leaves the same state, and two index profiles coexist with an atomic switch.
+- [ ] **R2.10 Garbage collection.**
+  Done when a blob that any version references is never collected, and a purged one is.
+- [ ] **R2.11 Diff between two versions.**
+- [ ] **R2.12 Rate limit per token.**
+  Done when a client over its limit gets `429` with `Retry-After`.
+- [ ] **R2.13 MCP read tools and resources.**
+  Done when the `tools/list` snapshot passes, every tool enforces its scope, and no response exceeds its bound.
+- [ ] **R2.14 Metrics and traces.**
+- [ ] **R2.15 The portal hosted on its own.**
+  Done when a portal served from S3 behind CloudFront works against an API on EC2, and an origin not in `PORTAL_ORIGINS` is refused.
+
+## R2 — Retrieve, portal track
+
+- [ ] **R2.P** Search with Hybrid and Semantic, Links and issues, index state, facets, revision diff, Admin (Jobs, Search index, Storage, Audit log).
+
+## R2 — outside the slices
+
+- [ ] **AWS preparations.** Model access, IAM permission, credentials, quota.
+- [ ] **The golden query set**, collected during the pilot of search.
+- [ ] **The search quality baseline** measured on it (nDCG@10).
+
+R2 is done when every requirement marked R2 has an integration test and the checks above pass.
+
+## R3 — Connect
+
+- [ ] **R3.1 Idempotent create.**
+  Done when a request sent twice with the same `Idempotency-Key` creates one document.
+- [ ] **R3.2 Batch upsert.** A result per item.
+- [ ] **R3.3 Import of a folder or a zip, and the status of a job.**
+  Done when a report exists per file, and an archive cannot write outside its place.
+- [ ] **R3.4 Presigned upload and download URLs.**
+- [ ] **R3.5 MCP write tools.**
+  Done when every tool enforces its scope, and `status: approved` is refused with an explanation.
+- [ ] **R3.6 Subscriptions to document changes.** How they work is a decision still open (plan.md, decision 7).
+- [ ] **R3.7 The search evaluation in CI.**
+  Done when nDCG@10 and the zero-result rate are reported by CI.
+- [ ] **R3.P** Portal screens: Import with its report, subscriptions.
+
+R3 is done when every requirement marked R3 has an integration test and the checks above pass. Version 1 is complete then.
