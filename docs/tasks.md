@@ -8,7 +8,7 @@ owners: [blueprint]
 authors: [david]
 created: 2026-11-29
 updated: 2026-11-29
-revision: 3
+revision: 4
 tags: [tasks, checklist, blueprint]
 classification: internal
 summary: >-
@@ -25,6 +25,7 @@ The order, and the reason for it, are in [plan.md](plan.md). A task is done when
 - [x] **Commit and push.** Pushed on 2026-11-29 as `77c8abd`, 55 files, after the repository was made private.
 - [x] **The first run of CI.** Green on its first run on 2026-11-29: lint, types and 83 tests in 44 s; the Compose file; the image built, embedding with no network and starting with production settings, in 93 s.
 - [ ] **The decisions of plan.md section 10**, each by the time it starts to block a task. The question of the public repository is settled: it is private.
+- [x] **Everything in containers locally.** `bun run dev` starts the stack with the sources mounted, an edit on the host restarts the API, and Ctrl-C stops everything. Verified on 2026-11-29. The frontend joins the command in P2.
 
 ## R0 — the skeleton
 
@@ -75,10 +76,10 @@ Built on 2026-11-29.
 
 ## R1 — Store, portal track
 
-- [ ] **P0 Frontend stack chosen.** A decision of the product owner (ui.md, Q1).
+- [x] **P0 Frontend stack chosen.** Bun, React and Mantine, on 2026-11-29.
 - [ ] **P1 `packages/schemas`.**
   Done when a header accepted by the portal is accepted by the API, and one refused by either is refused by both.
-- [ ] **P2 The API side of the portal.** `PORTAL_ENABLED`, `PORTAL_API_BASE_URL`, serving the files, `config.json`, the reserved paths, Compose and the build stage.
+- [ ] **P2 The API side of the portal.** `PORTAL_ENABLED`, `PORTAL_API_BASE_URL`, serving the files, `config.json`, the reserved paths, the build stage, and `bun run dev` starting the portal's dev server when the switch is on.
   Done when, with the switch off, `/` answers `404` and every API route is unchanged; with it on, `/` answers the portal and `/v1`, `/docs`, `/mcp`, `/healthz` and `/readyz` stay API routes; `config.json` carries the configured backend address; and one image serves a deployment with the portal and one without.
 - [ ] **P3 `web/` scaffold.** Build, frame, one API client, the sign-in page, routing.
   Done when a person can sign in, `GET /v1/whoami` answers for them, and signing out clears the credentials.
@@ -151,7 +152,7 @@ R2 is done when every requirement marked R2 has an integration test and the chec
 - [ ] **R3.4 Presigned upload and download URLs.**
 - [ ] **R3.5 MCP write tools.**
   Done when every tool enforces its scope, and `status: approved` is refused with an explanation.
-- [ ] **R3.6 Subscriptions to document changes.** How they work is a decision still open (plan.md, decision 6).
+- [ ] **R3.6 Subscriptions to document changes.** How they work is a decision still open (plan.md, decision 5).
 - [ ] **R3.7 The search evaluation in CI.**
   Done when nDCG@10 and the zero-result rate are reported by CI.
 - [ ] **R3.P** Portal screens: Import with its report, subscriptions.

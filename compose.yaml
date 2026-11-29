@@ -1,7 +1,8 @@
 # The local stack (architecture, D-16).
 #
-#   bun run compose:infra   PostgreSQL and RustFS in containers, the service on the host
-#   bun run compose:app     everything in containers, with source changes synced into them
+#   bun run dev             everything in containers, in the foreground; the sources are mounted,
+#                           so an edit restarts the API, and Ctrl-C stops it all
+#   bun run compose:infra   only PostgreSQL and RustFS, for scripts and tests that need the stores
 #
 # Credentials here are the fixed ones of the local development tools and are used nowhere else.
 
@@ -19,6 +20,9 @@ x-app-environment: &app-environment
   S3_SECRET_ACCESS_KEY: rustfsadmin
   PUBLIC_BASE_URL: http://localhost:3000
   LOG_LEVEL: debug
+  # Set by the developer, in the shell or in a .env file: the accounts of the portal, and whether it runs (D-17).
+  AUTH_BASIC_USERS: ${AUTH_BASIC_USERS:-}
+  PORTAL_ENABLED: ${PORTAL_ENABLED:-false}
 
 services:
   postgres:
@@ -80,14 +84,20 @@ services:
 
   api:
     profiles: ["app"]
-    # Watch mode needs the build context on the service it watches.
     build: .
     image: blueprint:local
-    # Restart the process when synced source files change.
+    # Bun restarts the process when a mounted source file changes.
     command: ["bun", "--hot", "src/main.ts"]
     environment: *app-environment
     ports:
       - "3000:3000"
+    # The sources are mounted, so that an edit on the host reaches the container at once.
+    # The dependencies are not mounted: they are the image's, and a change to package.json
+    # or bun.lock takes effect with `up --build`, which `bun run dev` runs every time.
+    volumes:
+      - ./src:/app/src
+      - ./scripts:/app/scripts
+      - ./drizzle:/app/drizzle
     # Bun's recommendations for running in a container.
     init: true
     ulimits:
@@ -110,22 +120,6 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
-    develop:
-      watch:
-        # Source changes are synced into the container; dependencies are not, they are the image's.
-        - path: .
-          target: /app
-          action: sync
-          ignore:
-            - .git
-            - node_modules
-            - coverage
-            - test
-            - docs
-        - path: package.json
-          action: rebuild
-        - path: bun.lock
-          action: rebuild
 
 volumes:
   postgres-data:

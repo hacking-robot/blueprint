@@ -8,7 +8,7 @@ owners: [blueprint]
 authors: [david]
 created: 2026-11-29
 updated: 2026-11-29
-revision: 3
+revision: 4
 tags: [plan, releases, roadmap, blueprint]
 classification: internal
 summary: >-
@@ -95,10 +95,10 @@ The order has four reasons. Principals come first because every write must recor
 
 | # | Slice | Requirements | Depends on | It proves |
 |---|---|---|---|---|
-| P0 | Choose the frontend stack | | A decision of the product owner (ui.md, Q1) | |
+| P0 | Frontend stack: Bun, React and Mantine | | Decided by the product owner on 2026-11-29 | |
 | P1 | `packages/schemas`: the header schemas shared by the API and the portal | | R1.2 | Both validate with the same rules |
-| P2 | The API side of the portal: `PORTAL_ENABLED`, `PORTAL_API_BASE_URL`, serving the files, `config.json`, the reserved paths, the Compose wiring and the build stage | FR-P2, P3, P4 | R1.4, P3 | A deployment without the portal can switch it on later without a new image |
-| P3 | `web/` scaffold: build, frame, one API client, the sign-in page, routing | FR-P1 | P0 | A person can sign in and be known to the API |
+| P2 | The API side of the portal: `PORTAL_ENABLED`, `PORTAL_API_BASE_URL`, serving the files, `config.json`, the reserved paths, the build stage; `bun run dev` starts the portal's dev server when the switch is on | FR-P2, P3, P4 | R1.4, P3 | A deployment without the portal can switch it on later without a new image |
+| P3 | `web/` scaffold on Bun: build, dev server, frame, one API client, the sign-in page, routing | FR-P1 | P0 | A person can sign in and be known to the API |
 | P4 | Screens: Home, Collection, Document (Read) | | R1.3, R1.4, R1.7, R1.11 | |
 | P5 | Screens: Document (Edit, Header, Versions, Assets, Activity), New document | | R1.5, R1.12, R1.13 | |
 | P6 | Screens: Admin (Collections, Clients, deleted documents) | | R1.1, R1.3, R1.6 | |
@@ -161,16 +161,16 @@ Also in R2, outside the slices: the golden query set is collected during the pil
 
 ## 10. Decisions the plan waits for
 
-The repository was made private on 2026-11-29, which settled whether it may hold the documents marked internal.
+The repository was made private on 2026-11-29, which settled whether it may hold the documents marked internal. The portal's stack is settled too: Bun, React and Mantine.
 
 | # | Decision | Blocks |
 |---|---|---|
 | 1 | Which registry holds the image for EC2: Amazon ECR or GitHub Container Registry? | The shared deployment |
-| 2 | Which frontend stack? (ui.md, Q1) | P3, and every portal screen after it |
-| 3 | The names of the three settings (ui.md, Q7) | P2, R2.15 |
-| 4 | For a portal hosted on its own: does the API allow its origin directly, or does one CloudFront distribution sit in front of both? (ui.md, Q6) | R2.15 |
-| 5 | Does static hosting of the portal belong to R2, as written here, or to R1? | R2.15 |
-| 6 | How do subscriptions to document changes work? | R3.6 |
-| 7 | The shape of the deployment on EC2: one instance or several, and what terminates TLS | The shared deployment |
-| 8 | The sign-in page of ui.md, section 7.7 | P3 |
+| 2 | The names of the three settings (ui.md, Q7) | P2, R2.15 |
+| 3 | For a portal hosted on its own: does the API allow its origin directly, or does one CloudFront distribution sit in front of both? (ui.md, Q6) | R2.15 |
+| 4 | Does static hosting of the portal belong to R2, as written here, or to R1? | R2.15 |
+| 5 | How do subscriptions to document changes work? | R3.6 |
+| 6 | The shape of the deployment on EC2: one instance or several, and what terminates TLS | The shared deployment |
+| 7 | The sign-in page of ui.md, section 7.7 | P3 |
+| 8 | Which tool bundles the portal and serves it in development: Vite on Bun, or Bun's own bundler | P3 |
 | 9 | The questions Q2, Q3, Q5 and Q8 of ui.md | The portal |

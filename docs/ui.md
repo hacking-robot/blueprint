@@ -8,7 +8,7 @@ owners: [blueprint]
 authors: [david]
 created: 2026-11-29
 updated: 2026-11-29
-revision: 5
+revision: 6
 tags: [architecture, ui, frontend, blueprint]
 classification: internal
 summary: >-
@@ -526,7 +526,7 @@ When the portal is switched off, none of the routes in this table exist.
 
 ## 13. How the portal is built and switched on
 
-The shape in 13.1, the two settings and the three deployments are what the product owner confirmed on 2026-11-29: the portal shares the repository with the backend, one setting switches it on, a second points it at a backend, and it must also run in S3 behind CloudFront. The stack in 13.2 is a proposal and has not been chosen.
+The shape in 13.1, the two settings and the three deployments are what the product owner confirmed on 2026-11-29: the portal shares the repository with the backend, one setting switches it on, a second points it at a backend, and it runs in S3 behind CloudFront or in a container on a server. Bun, React and Mantine are decided as well. Locally everything runs in containers, and `bun run dev` starts backend and frontend as the settings say. The rest of the stack in 13.2 is a proposal.
 
 ### 13.1 Shape
 
@@ -569,12 +569,16 @@ architecture.md D-17 and its sections 9, 11.1 and 11.4 describe these three depl
 
 ### 13.2 Recommended libraries
 
-| Need | Proposal | Why |
+Bun, React and Mantine are decided (product owner, 2026-11-29). Everything else in this table is a proposal.
+
+| Need | Choice or proposal | Why |
 |---|---|---|
-| Framework and build | React with Vite | The widest choice of components and tooling |
+| Runtime and package manager | Bun (decided) | One toolchain for the API and the portal |
+| Framework | React (decided) | The widest choice of components and tooling |
+| Interface components | Mantine (decided) | A complete set of accessible components |
+| Build and dev server | Vite on Bun, or Bun's own bundler | Decided when the portal's first slice is built |
 | Server data | TanStack Query | Caching, background re-reads for the index state |
 | Routing | TanStack Router | Typed routes |
-| Interface components | shadcn/ui on Radix primitives, styled with Tailwind | Accessible components that can be changed |
 | Editor | CodeMirror 6 | Markdown editing with a marked region for the header |
 | Markdown rendering | `markdown-it`, sanitised with DOMPurify | Fast, strict CommonMark. The API does not render, so the choice is independent of the API's parser |
 | Code highlighting | Shiki | |
@@ -582,7 +586,7 @@ architecture.md D-17 and its sections 9, 11.1 and 11.4 describe these three depl
 | Differences | jsdiff | Revisions and conflicts |
 | Forms | react-hook-form with Zod | The header form uses the shared schemas |
 
-All of these run with Bun as the package manager; nothing here has been tested in this project yet.
+Nothing of the portal has been built or tested in this project yet.
 
 ### 13.3 Rules
 
@@ -594,7 +598,9 @@ All of these run with Bun as the package manager; nothing here has been tested i
 
 ### 13.4 Deployment
 
-**Same server.** The portal's files are built in a stage on `oven/bun:1.4.5-slim` and copied into the Blueprint API image, next to the API's sources. There is one image for the API and the indexer, as in architecture D-16, and no separate container for the portal. The Compose `app` profile runs `api` and `worker`, with the portal switched on for `api`.
+**Same server.** The portal's files are built in a stage on `oven/bun:1.4.5-slim` and copied into the Blueprint API image, next to the API's sources. There is one image for the API and the indexer, as in architecture D-16, and no separate container for the portal. This is also how the portal runs in a container on a server (product owner, 2026-11-29).
+
+**Locally.** Everything runs in containers (product owner, 2026-11-29). `bun run dev` starts `api`, and when the portal is switched on also `web`, a container that runs the portal's dev server on the sources mounted from `web/`, with hot reload. That server forwards the API paths to `api`, so that the browser sees one origin, as on the same server (architecture D-16).
 
 **S3 behind CloudFront.** The same files are uploaded to a bucket, together with a `config.json` that names the backend. What the distribution needs:
 
@@ -626,7 +632,7 @@ The portal is built against the API releases. A screen can only ship with the AP
 
 | # | Question | Current proposal |
 |---|---|---|
-| Q1 | Which frontend stack? | Section 13.2 |
+| Q1 | Which libraries around Bun, React and Mantine? | Bun, React and Mantine are decided (2026-11-29). The rest of section 13.2 is a proposal |
 | Q2 | Do all human accounts have administration rights in version 1? | Yes. They are a small, hardcoded, trusted list |
 | Q3 | What domain names serve Blueprint? | One origin in the same-server deployment. In static hosting, the CloudFront domain or a custom domain for the portal, which the backend must allow |
 | Q4 | How much must work on a phone? | Reading well, editing possible (section 10) |

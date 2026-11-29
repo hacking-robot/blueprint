@@ -8,7 +8,7 @@ owners: [blueprint]
 authors: [david]
 created: 2026-11-29
 updated: 2026-11-29
-revision: 12
+revision: 13
 approved_by: david
 approved_at: 2026-11-29
 tags: [architecture, bun, docker, hono, mastra, postgres, s3, mcp, search, portal]
@@ -56,6 +56,7 @@ Blueprint stores, versions, indexes and searches R&D documents (mainly Markdown)
 | Blueprint is one product and one repository, `github.com/hacking-robot/blueprint`, with the API and the portal as separate parts of the code. The API is complete on its own; a setting switches the portal on | Product owner, 2026-11-29 |
 | By default the API serves the portal. A setting can point the portal at an API running elsewhere, and the portal can also be hosted as static files, including in an S3 bucket behind CloudFront | Product owner, 2026-11-29 |
 | CI is GitHub Actions, and the API runs on EC2 | Product owner, 2026-11-29 |
+| The portal is built with Bun, React and Mantine. It runs in S3 behind CloudFront or in a container on a server. Locally everything runs in containers, and `bun run dev` starts backend and frontend as the settings say | Product owner, 2026-11-29 |
 
 ### 1.3 Quality goals
 
@@ -446,12 +447,20 @@ The slim variant is the default. The distroless variant was built and tried on 2
 
 The image built from the repository's `Dockerfile` in release R0 is 868 MB and builds in about 20 seconds. With `--network none` it loads the embedding model in about 100 ms and answers a query in about 80 ms, with about 225 MB of resident memory.
 
-**Local development.** The brief was "Docker Compose if necessary, or better". Nothing better fits one service with two infrastructure dependencies, so Docker Compose it is, with profiles:
+**Local development.** The brief was "Docker Compose if necessary, or better". Nothing better fits one service with two infrastructure dependencies, so Docker Compose it is. Locally everything runs in containers (product owner, 2026-11-29), and one command starts them:
+
+```sh
+bun run dev
+```
+
+It builds the image when something in it changed, starts the infrastructure, runs the one-shot jobs, and then runs `api` in the foreground. An edit to a source file on the host reaches the container at once and Bun restarts the process. Ctrl-C stops everything. From R1 on, `PORTAL_ENABLED=true` makes the same command start the portal's dev server as well, in a container of its own (D-17).
+
+The profiles underneath:
 
 | Profile | Services | Use |
 |---|---|---|
-| `infra` (default) | `postgres`, `s3`, and `s3-init`, a one-shot job from the application image that creates the bucket and applies versioning and the lifecycle rules | The usual loop: infrastructure in containers, the service on the host with `bun --hot`. `bun run compose:infra` waits for the first two and then runs the job |
-| `app` | `migrate`, a one-shot job that applies the migrations, then `api`; `worker` joins from R1 on, when the indexer exists | Full parity: everything in containers. `bun run compose:app` builds the image and syncs source changes into the containers |
+| `infra` (default) | `postgres`, `s3`, and `s3-init`, a one-shot job from the application image that creates the bucket and applies versioning and the lifecycle rules | `bun run compose:infra` waits for the first two and then runs the job, for scripts and tests that need the stores and not the service |
+| `app` | `migrate`, a one-shot job that applies the migrations, then `api`; `worker` joins from R1 on, when the indexer exists, and `web`, the portal's dev server, when `PORTAL_ENABLED` is on | Everything in containers, which is what `bun run dev` starts |
 
 Details of the Compose file that are easy to get wrong:
 
@@ -463,20 +472,20 @@ Details of the Compose file that are easy to get wrong:
 | `api` waits for `migrate` and `s3-init` to have completed, and those wait for a healthy `postgres` and `s3` | The service must not start before the schema and the bucket exist |
 | Compose's `--wait` reports a one-shot job that exits with 0 as a failure | The scripts wait for the long-running services only, then run the jobs |
 | The services of the local stack set `NODE_ENV=development` | The image sets `NODE_ENV=production`, which asks for the settings of a production deployment (11.1). The local stack uses the local embedding model |
-| Watch mode needs `build:` on the service it watches, and must not sync `node_modules` | The dependencies in the image are Linux binaries; the ones on the host are not |
-| Compose 5.0.2 ends `watch` with `panic: close of closed channel` when it is interrupted | A fault in Compose's own file watcher on macOS. The containers keep running; start `watch` again |
+| The sources of the API are mounted into its container, and its dependencies are not | An edit on the host reaches the container at once and Bun restarts the process. The dependencies in the image are Linux binaries, and a change to `package.json` or `bun.lock` takes effect with `up --build`, which `bun run dev` runs every time |
+| `bun run dev` does not use Compose's watch mode | Compose 5.0.2 ends `watch` with `panic: close of closed channel` when it is interrupted, and leaves the containers running. Mounted sources give the same reload, and Ctrl-C stops everything |
 
 Integration tests do not use Compose. Testcontainers starts a fresh PostgreSQL and S3 for each run, so tests never share state with development. Verified under Bun in release R0.
 
-Alternatives considered: Kubernetes-in-Docker with Tilt (far more setup than this project needs), and running everything on the host (loses parity with production). The production target is EC2 (product owner, 2026-11-29). How the container is started there, and what terminates TLS in front of it, is designed with the first shared deployment.
+Alternatives considered: Kubernetes-in-Docker with Tilt (far more setup than this project needs), and running everything on the host (loses parity with production; `bun --hot src/main.ts` still starts the API on the host for a quick check). The production target is EC2 (product owner, 2026-11-29). How the container is started there, and what terminates TLS in front of it, is designed with the first shared deployment.
 
-Verified with the repository's `compose.yaml` in release R0 (2026-11-29): both profiles, the one-shot jobs, an edit on the host synced into the running `api` container, and `/readyz` answering 200 from inside the stack.
+Verified with the repository's `compose.yaml` in release R0 (2026-11-29): both profiles, the one-shot jobs, and `/readyz` answering 200 from inside the stack. Verified again on the same day with mounted sources, as `bun run dev`: from a stopped stack `/healthz` and `/readyz` answer 200, an edit on the host restarts the API, and Ctrl-C leaves no container running and prints no panic.
 
 ### D-17 Portal: a separate static application in the same repository, served by the API or hosted on its own
 
 Blueprint is one product with two parts: the **API**, described here, and the **portal**, the browser application for people designed in [ui.md](ui.md) (product owner, 2026-11-29). Both live in one repository, `github.com/hacking-robot/blueprint`, as separate parts of the code: the API at the root, the portal in `web/`, and the schemas both need in `packages/schemas`. The API does not depend on the portal; the portal depends on the API.
 
-The portal is a single-page application of static files. It calls the same REST API as every other client and needs no process of its own, because it signs people in itself and sends the `Authorization` header with every call (ui.md, section 7.7). The API never produces HTML for it. The portal renders Markdown itself, and the API only hands out its files.
+The portal is a single-page application of static files, built with **Bun, React and Mantine** (product owner, 2026-11-29). Which tool bundles it and serves it in development is settled when its first slice is built: Vite on Bun, as ui.md proposes, or Bun's own bundler. In production the portal needs no process of its own, because it signs people in itself and sends the `Authorization` header with every call (ui.md, section 7.7). The API never produces HTML for it. The portal renders Markdown itself, and the API only hands out its files.
 
 Two settings control the portal (11.1):
 
@@ -495,7 +504,9 @@ Three ways to deploy it:
 | Static hosting | An S3 bucket behind CloudFront, or any other static server or CDN | Set in the `config.json` uploaded with the files | Needed. `PORTAL_ORIGINS` on the API names the portal's origin |
 | One address for both | A CloudFront distribution or a reverse proxy in front of the API and of the portal's files | empty | Not needed |
 
-The same-server deployment is the default. Static hosting is required as well (product owner, 2026-11-29): the backend then runs elsewhere and must accept the portal's calls from the browser, which is what `PORTAL_ORIGINS` and the cross-origin convention in section 9 do. What the S3 bucket and the CloudFront distribution need is listed in ui.md, section 13.4; none of it has been tried. The third deployment suits a backend that should not accept browser requests from other origins at all.
+**Locally** everything runs in containers (product owner, 2026-11-29). `bun run dev` starts the API, and with `PORTAL_ENABLED=true` also `web`, a container that runs the portal's dev server on the sources mounted from `web/`, with hot reload. That server forwards the API paths to `api`, so that the browser sees one origin, as in the same-server deployment.
+
+The same-server deployment is the default, and it is how the portal runs in a container on a server (product owner, 2026-11-29): its files travel in the API image, and no second container is needed. Static hosting is required as well (product owner, 2026-11-29): the backend then runs elsewhere and must accept the portal's calls from the browser, which is what `PORTAL_ORIGINS` and the cross-origin convention in section 9 do. What the S3 bucket and the CloudFront distribution need is listed in ui.md, section 13.4; none of it has been tried. The third deployment suits a backend that should not accept browser requests from other origins at all.
 
 Rejected: pages rendered by the API service, which would put presentation into the API and make people and AI clients share one release cycle; a portal with a process of its own, which could not be hosted as static files; a backend address fixed in the portal's build, which would need one build per deployment.
 
@@ -874,7 +885,7 @@ Example of a validation error:
 | `CHAT_PROVIDER`, `ZHIPU_API_KEY` | For future chat-model features: `glm-coding-plan` in development, `bedrock` in production |
 | `AUTH_BASIC_USERS` | Human accounts for the portal, as `name:password-hash` pairs. `bun run hash-password --name <name>` writes an entry. The password is a scrypt hash, `scrypt$N$r$p$salt$hash`; outside production it may be in plain text. One account per person. Hardcoded for now |
 | `PUBLIC_BASE_URL` | Base of rewritten links. Required in production |
-| `PORTAL_ENABLED` | Serve the portal from the API's origin (D-17). Off by default. Not built until R1 |
+| `PORTAL_ENABLED` | Serve the portal from the API's origin (D-17). Off by default. Locally it also makes `bun run dev` start the portal's dev server. Not built until R1 |
 | `PORTAL_API_BASE_URL` | The backend the portal calls. Empty means the API's own origin. The API writes the value into the portal's `config.json`. Not built until R1 |
 | `PORTAL_ORIGINS` | Comma-separated origins of a portal hosted elsewhere, the only origins allowed to call `/v1` from a browser (section 9). Empty when the portal is served by the API or shares its address. Not built until R2 |
 | `MAX_DOCUMENT_BYTES`, `MAX_ASSET_BYTES` | 2 MB and 25 MB by default |
@@ -922,16 +933,21 @@ Outside production, the variables have defaults that match the services of the C
 
 ```sh
 bun install                 # installs exactly what bun.lock records
-bun run compose:infra       # Compose profile "infra": PostgreSQL and RustFS in containers
-bun run migrate
-bun run create-client --name my-pipeline --scopes docs:read,docs:write   # the first service token, shown once
-bun run hash-password --name alice                                      # an entry for AUTH_BASIC_USERS
-AUTH_BASIC_USERS=alice:scrypt$… bun run dev                             # the service on the host, with hot reload
+bun run dev                 # everything in containers, in the foreground; Ctrl-C stops it
 ```
 
-From here on every route under `/v1` needs credentials, except the OpenAPI document: a service token for an application or an agent, an account for a person. Without them `/v1/whoami` answers 401.
+`bun run dev` starts the infrastructure, runs the one-shot jobs `s3-init` and `migrate`, and then the API with its sources mounted, so that an edit restarts the process. The service listens on <http://localhost:3000>. From R1 on, `PORTAL_ENABLED=true bun run dev` also starts the portal's dev server (D-17).
 
-For everything in containers, `bun run compose:app` runs `docker compose --profile app up --watch`.
+From here on every route under `/v1` needs credentials, except the OpenAPI document: a service token for an application or an agent, an account for a person. Without them `/v1/whoami` answers 401. The first token and an account are made with two scripts, in another terminal while the stack runs; they reach the database through the port that the Compose file publishes:
+
+```sh
+bun run create-client --name my-pipeline --scopes docs:read,docs:write   # the token is shown once
+bun run hash-password --name alice                                      # writes an entry for AUTH_BASIC_USERS
+```
+
+The API takes the account entry, and the portal's setting, from the environment: put them in a `.env` file or in the shell, as in `AUTH_BASIC_USERS=alice:scrypt$… bun run dev`.
+
+`bun run compose:infra` starts only the infrastructure, for scripts and tests that need the stores and not the service. `bun run compose:down` removes the containers and keeps their volumes.
 
 ### 12.2 Repository layout
 
@@ -949,7 +965,7 @@ src/                 the API, at the repository root
   search/            keyword, semantic, fusion
   storage/           blob store, readiness; db/ holds the table definitions, the migrations runner and the queries for clients and audit events
   obs/               logging, tracing
-web/                 the portal (from R1; ui.md, section 13.1)
+web/                 the portal: React with Mantine, on Bun; its dev server runs as the Compose service `web` (from R1; ui.md, section 13)
 packages/schemas/    header schemas and API types shared by the API and the portal (from R1)
 drizzle/             migrations
 scripts/             bootstrap (bucket), migrate, download-model, hash-password, create-client
@@ -974,7 +990,7 @@ bunfig.toml          test, coverage and minimumReleaseAge settings
 
 ### 12.4 Package list
 
-`drizzle-kit`, `@types/*`, `@biomejs/biome`, `testcontainers`, `@testcontainers/postgresql` and `pino-pretty` are development dependencies. Everything else in the table is a runtime dependency. The Bun toolchain itself (runtime, package manager, test runner and type checker) is not a dependency. The packages of the portal are chosen with its stack (ui.md, section 13.2).
+`drizzle-kit`, `@types/*`, `@biomejs/biome`, `testcontainers`, `@testcontainers/postgresql` and `pino-pretty` are development dependencies. Everything else in the table is a runtime dependency. The Bun toolchain itself (runtime, package manager, test runner and type checker) is not a dependency. The portal is built with Bun, React and Mantine (decided); its packages are added with its first slice, and the rest of its stack is chosen then (ui.md, section 13.2).
 
 | Package | Version | Role |
 |---|---|---|
@@ -1039,7 +1055,6 @@ At 13 sections per second, 100,000 sections take about two hours per indexer pro
 | Prometheus client situation | Decide in R2 |
 | A portal hosted on another origin | Only the origins in `PORTAL_ORIGINS` are answered. The credentials are sent by the portal's own code, never in cookies, so another site cannot use a signed-in browser. None of this is built or tried |
 | The portal's files are served by the API from R1 on | They are static files with their own caching; the API's content security policy for its own pages does not apply to them, and the portal sets its own (ui.md, section 13.3) |
-| Compose 5.0.2 ends `watch` with a panic when interrupted | Harmless: the containers stay up. Start `watch` again |
 | A scope check registered with `use` reaches routes it was not meant for | Each check is given to its routes by hand, and every route has a test with and without credentials (D-14) |
 | An attacker guesses a password | Each wrong guess costs a full scrypt hash, about 70 ms at the default cost, and nothing is cached for it. Locking an account after failures comes with the rate limits of R2 |
 
@@ -1088,6 +1103,7 @@ At 13 sections per second, 100,000 sections take about two hours per indexer pro
 | Drizzle wraps the error of the driver | Found by the integration test: a unique violation arrives inside Drizzle's own error, with the database error as its cause, so the 409 was not recognised until the chain of causes was read |
 | A `use` without a path in a sub-application reaches the routes registered after it | Found by the tests of R0 once R1.1 was mounted: every later route answered 500 (D-14) |
 | Hono 4.13.23 answers JSON that does not parse with a 400 of its own | Found by the tests of R1.1. The error handler keeps that status and adds the issue |
+| `bun run dev` with mounted sources, in place of Compose's watch mode | Tried on 2026-11-29 from a stopped stack: `/healthz` and `/readyz` answer 200; an edit on the host restarts the API; a token and an account made from the host work against it; Ctrl-C leaves no container running and prints no panic |
 
 ## 15. Sources
 

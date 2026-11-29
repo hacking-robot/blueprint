@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "LOG_FORMAT=pretty bun --hot src/main.ts",
+    "dev": "docker compose --profile app up --build",
     "start": "bun src/main.ts",
     "typecheck": "bun check",
     "lint": "biome check .",
@@ -18,7 +18,6 @@
     "hash-password": "bun scripts/hash-password.ts",
     "create-client": "bun scripts/create-client.ts",
     "compose:infra": "docker compose up -d --wait postgres s3 && docker compose run --rm s3-init",
-    "compose:app": "docker compose --profile app up --build --watch",
     "compose:down": "docker compose --profile app down"
   },
   "dependencies": {

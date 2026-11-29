@@ -8,7 +8,7 @@ owners: [blueprint]
 authors: [david]
 created: 2026-11-29
 updated: 2026-11-29
-revision: 8
+revision: 9
 approved_by: david
 approved_at: 2026-11-29
 tags: [prd, blueprint, rest, mcp, search, markdown, portal]
@@ -627,6 +627,9 @@ The portal ([ui.md](ui.md)) is built against these releases, and its screens per
 | Portal hosting | Served by the API on the same server, or hosted as static files on another server, including in an S3 bucket behind CloudFront |
 | Repository and CI | GitHub, with GitHub Actions |
 | Production deployment | The API runs on EC2 |
+| Portal stack | Bun, React and Mantine |
+| Portal deployment | As static files in S3 behind CloudFront, or in a container on a server. Locally it runs in containers like the API |
+| Local development | Everything runs in containers. `bun run dev` starts the backend and, as the settings say, the frontend |
 
 ### Open questions
 
@@ -672,6 +675,8 @@ None for the API. The last one, whether AI agents may make status changes other 
 | PD-19 | Two portal settings: the switch, and the backend the portal calls, which is the API serving the portal unless it is set (confirmed 2026-11-29) | One backend address fixed in the portal's build |
 | PD-20 | The portal can also be hosted as static files, including in an S3 bucket behind CloudFront (confirmed 2026-11-29) | The API as the only server of the portal |
 | PD-21 | GitHub with GitHub Actions; the API on EC2 (confirmed 2026-11-29) | Another repository host or CI system; ECS or EKS |
+| PD-22 | The portal is built with Bun, React and Mantine (confirmed 2026-11-29) | shadcn/ui on Radix with Tailwind; another framework than React |
+| PD-23 | The portal runs in S3 behind CloudFront or in a container on a server. Locally everything runs in containers and `bun run dev` starts backend and frontend as the settings say (confirmed 2026-11-29) | The API on the host in development; a portal that only runs one way |
 
 ## Appendix B. Research sources
 
