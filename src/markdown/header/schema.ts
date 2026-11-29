@@ -206,8 +206,10 @@ function givenKeys(value: unknown): value is Record<string, unknown> {
 /**
  * Adds a check that runs whatever else is wrong in the schema. Zod skips a
  * check once an earlier issue exists, and a header reports all of its problems
- * in one round. The check therefore cannot trust its value to be complete: it
- * looks at what it is given, and says nothing when that is nothing.
+ * in one round. The check therefore cannot trust its value: it is `undefined`
+ * for a field that is missing, and when the schema before it has refused the
+ * field, it is what was sent, of any kind. The check looks only at the parts
+ * that are of the kind it expects, and leaves the rest to that schema.
  */
 function reporting<T extends z.ZodType>(
   schema: T,
@@ -249,6 +251,8 @@ function block(
 const labels = reporting(z.record(z.string(), z.string()), (ctx) => {
   if (!givenKeys(ctx.value)) return
   for (const [key, value] of Object.entries(ctx.value)) {
+    // A value that is not text, such as an empty one, is already refused by the record.
+    if (typeof value !== 'string') continue
     const name = key.slice(key.lastIndexOf('/') + 1)
     if (
       key.length > LABEL_KEY_LIMIT ||

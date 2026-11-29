@@ -78,11 +78,20 @@ const STORED = {
   created: '2026-11-20',
   updated: '2026-11-29T10:15:30Z',
   revision: 3,
+  status: 'draft' as const,
   aliases: ['applications/checkout/old.md'],
 }
 
-/** What it holds about one that alice approved. */
-const STORED_APPROVED = { ...STORED, approvedBy: 'alice', approvedAt: '2026-11-20T09:12:00Z' }
+/** What it holds about one that alice approved, which is still approved. */
+const STORED_APPROVED = {
+  ...STORED,
+  status: 'approved' as const,
+  approvedBy: 'alice',
+  approvedAt: '2026-11-20T09:12:00Z',
+}
+
+/** What it holds about one that alice approved, which has since left that status. */
+const STORED_LEFT_APPROVED = { ...STORED_APPROVED, status: 'in-review' as const }
 
 /** A copy of a header with one field replaced; `REMOVE` takes the field out. */
 function withPath(base: Object, path: Path, value: unknown): Object {
@@ -309,6 +318,13 @@ describe('the fields of a header', () => {
       'is the number 1, and this field is text. Quote it to keep it as text, as "1"',
     ],
     [
+      'a label with an empty value',
+      ['labels'],
+      { team: null },
+      'labels.team',
+      'is empty. Leave the line out, or give it a value',
+    ],
+    [
       'a classification that is not one of the four',
       ['classification'],
       'secret',
@@ -497,6 +513,19 @@ describe('the fields of a header', () => {
     expect(
       await refusals(withPath(PRD, ['collection'], REMOVE), { path: 'notes/checkout-v2.md' }),
     ).toEqual([['collection', 'is required']])
+  })
+
+  test('refuses labels that are a list holding nothing, once, and a label whose value is a list, once', async () => {
+    // Before the fix, the check of the labels threw on a value that was not text, and a label whose value was a block was reported twice.
+    expect(await refusals(withPath(PRD, ['labels'], ['a', null]))).toEqual([
+      ['labels', 'is a list, and this field is a block of `key: value` lines'],
+    ])
+    expect(await refusals(withPath(PRD, ['labels'], ['a', {}]))).toEqual([
+      ['labels', 'is a list, and this field is a block of `key: value` lines'],
+    ])
+    expect(await refusals(withPath(PRD, ['labels'], { team: {} }))).toEqual([
+      ['labels.team', 'is a block, and this field is text'],
+    ])
   })
 
   const taken: [string, Path, unknown, Partial<HeaderContext>?][] = [
@@ -809,6 +838,13 @@ describe('keys that are not fields', () => {
       ['zzz', `is not a field of the header. ${NOT_A_FIELD}`],
     ])
   })
+
+  test('give a one-letter key no suggestion, since anything is within two changes of it', async () => {
+    expect(await refusals({ ...PRD, a: 1, x: 1 })).toEqual([
+      ['a', `is not a field of the header. ${NOT_A_FIELD}`],
+      ['x', `is not a field of the header. ${NOT_A_FIELD}`],
+    ])
+  })
 })
 
 describe('keys that start with x_', () => {
@@ -854,6 +890,17 @@ describe('keys that start with x_', () => {
     expect(issues[0]?.[1]).toBe(
       'is nested deeper than 64 levels, which is more than a header may hold',
     )
+  })
+
+  test('hold a whole number too large to be kept exactly are refused, as JSON would change it', async () => {
+    // An integer above 2^53 - 1 is refused whatever its value: the header cannot tell the ones a double happens to keep, such as 2^60, from 9223372036854775807, which comes back changed.
+    expect(await refusals({ ...PRD, x_big: 2 ** 60 })).toEqual([
+      ['x_big', 'is a whole number too large to be kept exactly. Write it in quotes, as text'],
+    ])
+    expect(await accepted({ ...PRD, x_ok: 2 ** 53 - 1, x_float: 1.5 })).toMatchObject({
+      x_ok: 2 ** 53 - 1,
+      x_float: 1.5,
+    })
   })
 })
 
@@ -1058,6 +1105,35 @@ describe('approval', () => {
     ).toMatchObject({ status: 'in-review', approved_by: 'alice' })
   })
 
+  test("does not let a write set the status back to approved, which is a person's change each time", async () => {
+    // Before the fix, the approval a document kept was enough for any writer to set the status back.
+    expect(await refusals(approved, { stored: STORED_LEFT_APPROVED })).toEqual([
+      [
+        'status',
+        'is set to approved, which only a person can do, and nobody approved the document in this write. It was approved by alice at 2026-11-20T09:12:00Z, before it left that status, and that approval does not cover this write',
+      ],
+    ])
+  })
+
+  test('is recorded anew when a person approves a document that had left the status', async () => {
+    expect(
+      await accepted(approved, {
+        stored: STORED_LEFT_APPROVED,
+        approval: { by: 'bob', at: new Date('2026-11-29T14:30:00Z') },
+      }),
+    ).toMatchObject({ status: 'approved', approved_by: 'bob', approved_at: NOW_STAMPED })
+  })
+
+  test('given for a write whose header does not say approved is left out', async () => {
+    // An approval never sticks to a document that is not approved; the one it already had stays.
+    const approval = { by: 'bob', at: new Date('2026-11-29T14:30:00Z') }
+    const inReview = withPath(PRD, ['status'], 'in-review')
+    expect((await accepted(inReview, { stored: STORED, approval })).approved_by).toBeUndefined()
+    expect((await accepted(inReview, { stored: STORED_APPROVED, approval })).approved_by).toBe(
+      'alice',
+    )
+  })
+
   test('may be sent again when it is what the service holds', async () => {
     const header = await accepted(
       { ...approved, approved_by: 'alice', approved_at: '2026-11-20T09:12:00Z' },
@@ -1228,6 +1304,20 @@ describe('the references of a header', () => {
       'applications/checkout/prd/adr/x.md#decision',
     ])
     expect(fake.asked.collections).toEqual(['applications/checkout'])
+  })
+
+  test('keep the fragment of an id with it, instead of reading the id as a path', async () => {
+    const fake = fakeHeaderContext()
+    await processObjectHeader(
+      {
+        ...COMMON,
+        type: 'runbook',
+        runbook: {},
+        related: ['0193F3A0-6C1E-7C52-9B2E-3F6A9D0B3333#decision'],
+      },
+      fake.context,
+    )
+    expect(fake.asked.documents).toEqual(['0193f3a0-6c1e-7c52-9b2e-3f6a9d0b3333#decision'])
   })
 })
 

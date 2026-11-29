@@ -19,13 +19,14 @@ import {
   isExtension,
   MAX_SUMMARY_LENGTH,
   type ServiceFields,
+  type Status,
   type SubmittedHeader,
   serviceFields,
   stampedFields,
   submittedHeaderSchemas,
 } from './schema'
 import { type FieldValue, isWritableField, writeFields } from './stamp'
-import { type HeaderPair, MAX_DEPTH, readHeaderSource } from './yaml'
+import { type Appending, type HeaderPair, MAX_DEPTH, readHeaderSource } from './yaml'
 
 export { HEADER_PATH, type HeaderIssue, type Position } from './issue'
 export type {
@@ -45,6 +46,12 @@ export interface StoredHeader {
   /** The time of the last write, `YYYY-MM-DDThh:mm:ssZ`. */
   readonly updated: string
   readonly revision: number
+  /**
+   * The status of the document as it is stored. A write that sends `approved`
+   * keeps it when the document is approved, and sets it anew otherwise, which
+   * only a person may do (prd.md, section 7.5).
+   */
+  readonly status: Status
   /** The account that most recently approved the document, and when. Both absent while the document was never approved. */
   readonly approvedBy?: string
   readonly approvedAt?: string
@@ -129,7 +136,10 @@ export async function processMarkdownHeader(
       issues: [
         {
           path: HEADER_PATH,
-          message: 'is not UTF-8 from this line on. Save the file as UTF-8',
+          message:
+            text.problem === 'not-utf8'
+              ? 'is not UTF-8 from this line on. Save the file as UTF-8'
+              : 'has a line that ends with a lone carriage return. Line endings must be LF or CRLF',
           line: text.line + 1,
           column: 1,
         },
@@ -144,13 +154,14 @@ export async function processMarkdownHeader(
     locate: (path) => source.locate(path),
     lineOf: (offset) => source.position(offset).line,
     pairs: source.pairs,
+    appending: source.appending,
     body: bytes.subarray(block.bodyStart),
   })
   if (!prepared.ok) return prepared
 
   return {
     ...prepared,
-    content: stampedBytes(text.text, block, source.pairs, bytes, prepared.header),
+    content: stampedBytes(text.text, block, source.pairs, bytes, prepared.header, source.appending),
   }
 }
 
@@ -174,6 +185,8 @@ interface Origin {
   readonly sourceIssues?: readonly HeaderIssue[]
   /** The fields at the top of the header, for a header that came from a file. */
   readonly pairs?: ReadonlyMap<string, HeaderPair>
+  /** Where a field may be added at the top of the header, for a header that came from a file. */
+  readonly appending?: Appending
   /** The line of an offset in the text of the header, for a header that came from a file. */
   readonly lineOf?: (offset: number) => number
   /** The body of a Markdown document: what follows its header. */
@@ -270,12 +283,40 @@ async function validate(value: unknown, origin: Origin): Promise<HeaderResult<un
     )
   }
   checkServiceFields(submitted, context, refuse)
-  const approval = approvalOf(context)
+  const approval = approvalOf(context, submitted.status)
   if (submitted.status === 'approved' && approval === undefined) {
     refuse(
       ['status'],
       'is approved, but nobody is recorded as having approved the document. Only a person can approve, in the portal',
     )
+  } else if (
+    submitted.status === 'approved' &&
+    context.approval === undefined &&
+    context.stored?.status !== 'approved'
+  ) {
+    // The approval the document kept from before does not cover a change back to approved: that change is a person's, each time.
+    refuse(
+      ['status'],
+      `is set to approved, which only a person can do, and nobody approved the document in this write. It was approved by ${String(context.stored?.approvedBy)} at ${String(context.stored?.approvedAt)}, before it left that status, and that approval does not cover this write`,
+    )
+  }
+  // ---- A header that cannot take a new line must already hold every field this write stamps (D-05, rule 1) ----
+  const pairs = origin.pairs
+  const appending = origin.appending
+  if (pairs !== undefined && appending !== undefined && 'problem' in appending) {
+    const needsLine = stampedFields.some(
+      (field) =>
+        !pairs.has(field) &&
+        ((field !== 'approved_by' && field !== 'approved_at') || approval !== undefined),
+    )
+    if (needsLine) {
+      refuse(
+        [],
+        appending.problem === 'flow'
+          ? 'is written as one flow collection, { … }, and the service cannot add its own fields to it. Write each field as a line of its own: key: value'
+          : 'does not write each field as a plain `key: value` line, and the service cannot add its own fields after them. Write each field as a line of its own: key: value',
+      )
+    }
   }
   if (issues.length > 0) return { ok: false, issues }
 
@@ -307,8 +348,11 @@ function stampedBytes(
   pairs: ReadonlyMap<string, HeaderPair>,
   bytes: Uint8Array,
   header: EffectiveHeader,
+  appending: Appending,
 ): Uint8Array {
-  const written = writeFields(text, pairs, block.lineEnding, stampedValues(header))
+  // A header that cannot take a line was refused before this point.
+  const indent = 'problem' in appending ? 0 : appending.indent
+  const written = writeFields(text, pairs, block.lineEnding, indent, stampedValues(header))
   assertReadsBack(written, header)
   return withHeaderText(bytes, block, written)
 }
@@ -464,8 +508,8 @@ function unwrap(schema: z.core.$ZodType | undefined): z.core.$ZodType | undefine
  */
 function nearest(fields: readonly string[], key: string): string | undefined {
   let best: string | undefined
-  // Two changes for a short key, and one more for every three letters beyond: "priorities" is three changes from "priority".
-  let bestDistance = Math.max(2, Math.floor(key.length / 3))
+  // Two changes for a short key, and one more for every three letters beyond: "priorities" is three changes from "priority". Never as many as the key has letters: anything is within two changes of a key of one letter, which would get a suggestion it does not deserve.
+  let bestDistance = Math.min(Math.max(2, Math.floor(key.length / 3)), key.length - 1)
   for (const field of fields) {
     const distance = field.startsWith(key) ? 1 : editDistance(field, key)
     if (distance > 0 && distance <= bestDistance) {
@@ -537,7 +581,9 @@ function shown(input: unknown): string {
 
 /**
  * The values under `x_` keys pass through unchecked, but they must be values
- * the service can store and give back as JSON.
+ * the service can store and give back as JSON. A number that is not finite, a
+ * whole number too large to be kept exactly, a key called `__proto__` and
+ * nesting beyond the limit are refused.
  */
 function checkExtensions(header: SubmittedHeader, refuse: Refuse): void {
   // Walked in order from the first key, so that the issues come in the order of the header.
@@ -549,6 +595,13 @@ function checkExtensions(header: SubmittedHeader, refuse: Refuse): void {
     const { value, path } = pending[index] as { value: unknown; path: string[] }
     if (typeof value === 'number' && !Number.isFinite(value)) {
       refuse(path, 'is not a number the service can store: it is infinite or not a number')
+    } else if (
+      typeof value === 'number' &&
+      Number.isInteger(value) &&
+      !Number.isSafeInteger(value)
+    ) {
+      // It would come back changed: 9223372036854775807 as 9223372036854776000.
+      refuse(path, 'is a whole number too large to be kept exactly. Write it in quotes, as text')
     } else if (value !== null && typeof value === 'object') {
       if (path.length > MAX_DEPTH) {
         refuse(
@@ -644,12 +697,19 @@ function shownValue(held: string | number | readonly string[]): string {
   return typeof held === 'object' ? `[${held.join(', ')}]` : String(held)
 }
 
-/** The approval the document has after this write: one made now, or the one it already had. */
+/**
+ * The approval the document has after this write: one made now, or the one it
+ * already had. An approval given for a write whose header does not say
+ * `approved` is left out: one never sticks to a document that is not approved.
+ */
 function approvalOf(
   context: HeaderContext,
+  status: Status,
 ): Pick<ServiceFields, 'approved_by' | 'approved_at'> | undefined {
   const made = context.approval
-  if (made !== undefined) return { approved_by: made.by, approved_at: moment(made.at) }
+  if (made !== undefined && status === 'approved') {
+    return { approved_by: made.by, approved_at: moment(made.at) }
+  }
   const stored = context.stored
   if (stored?.approvedBy !== undefined && stored.approvedAt !== undefined) {
     return { approved_by: stored.approvedBy, approved_at: stored.approvedAt }
@@ -795,13 +855,14 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 /**
  * What a document reference names, for asking whether it exists: the id, or
  * the absolute path without its leading slash. A relative path is resolved
- * against the folder of the document that refers (prd.md, section 7.3), and
- * a `#fragment` is kept apart.
+ * against the folder of the document that refers (prd.md, section 7.3). A
+ * `#fragment` is kept apart from what it is attached to, and asked along with it.
  */
 function documentReferenceIn(reference: string, documentPath: string): string {
-  if (UUID.test(reference)) return reference.toLowerCase()
   const [target, ...fragment] = reference.split('#')
   if (target === '' || target === undefined) return reference
+  const suffix = fragment.length === 0 ? '' : `#${fragment.join('#')}`
+  if (UUID.test(target)) return `${target.toLowerCase()}${suffix}`
   const absolute = target.startsWith('/')
     ? target.slice(1)
     : `${documentPath.slice(0, Math.max(0, documentPath.lastIndexOf('/')))}/${target}`
@@ -811,7 +872,7 @@ function documentReferenceIn(reference: string, documentPath: string): string {
     if (segment === '..') segments.pop()
     else segments.push(segment)
   }
-  return fragment.length === 0 ? segments.join('/') : `${segments.join('/')}#${fragment.join('#')}`
+  return `${segments.join('/')}${suffix}`
 }
 
 // ---- Small things ----

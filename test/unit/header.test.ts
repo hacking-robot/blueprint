@@ -6,6 +6,7 @@ import {
   processMarkdownHeader,
   type StoredHeader,
 } from '../../src/markdown/header'
+import { findHeader, MAX_HEADER_BYTES } from '../../src/markdown/header/frontmatter'
 import { PARAGRAPH_WINDOW_BYTES } from '../../src/markdown/parse'
 import {
   afterHeader,
@@ -27,6 +28,7 @@ const STORED: StoredHeader = {
   created: '2026-11-29',
   updated: '2026-11-29T10:15:30Z',
   revision: 1,
+  status: 'draft',
   aliases: [],
 }
 const APPROVAL = { by: 'alice', at: new Date('2026-11-20T09:12:00Z') }
@@ -63,7 +65,8 @@ function storedOf(text: string): StoredHeader {
     created: field('created') ?? '2026-11-29',
     updated: field('updated') ?? NOW_STAMPED,
     revision: Number(field('revision') ?? 1),
-    // An example that says the document is approved describes a document a person approved.
+    // An example that says the document is approved describes a document a person approved, and that is still approved.
+    status: approved ? 'approved' : 'draft',
     approvedBy: field('approved_by') ?? (approved ? 'alice' : undefined),
     approvedAt: field('approved_at') ?? (approved ? '2026-11-20T09:12:00Z' : undefined),
     aliases: [],
@@ -405,6 +408,79 @@ describe('stamping the service fields into a file', () => {
     expect(result.content.startsWith('--- \n')).toBe(true)
     expect(result.content.endsWith('\n---  ')).toBe(true)
   })
+
+  test('indents the lines it adds like the other fields of a header whose lines are indented', async () => {
+    // Before the fix, a line was added at the left margin of such a header, which could not be read back, and the module threw.
+    const text = [
+      '---',
+      '  title: "Reconcile payments"',
+      '  type: runbook',
+      '  runbook: {}',
+      '  collection: applications/checkout',
+      '  owners: [payments-platform]',
+      '---',
+      '',
+      '# Reconcile payments',
+      '',
+      'Run the reconciliation job and read its report.',
+    ].join('\n')
+    const result = await accepted(text)
+    expect(writtenHeaderOf(result.content).split('\n').slice(-5)).toEqual([
+      ...stamped.slice(0, -1).map((line) => `  ${line}`),
+      '',
+    ])
+    expect(afterHeaderBytes(result.bytes, result.content)).toEqual(
+      afterHeaderBytes(encode(text), text),
+    )
+  })
+
+  test('refuses a header written as one flow collection when a service field is missing, and says why', async () => {
+    // Before the fix, the module threw on this header.
+    const fields =
+      'title: "Reconcile payments", type: runbook, runbook: {}, collection: applications/checkout, owners: [payments-platform]'
+    for (const text of [
+      `---\n{${fields}}\n---\nBody.\n`,
+      `---\n{\n  title: "Reconcile payments",\n  type: runbook,\n  runbook: {},\n  collection: applications/checkout,\n  owners: [payments-platform]\n}\n---\nBody.\n`,
+    ]) {
+      expect(await refusals(text)).toEqual([
+        {
+          path: 'header',
+          message:
+            'is written as one flow collection, { … }, and the service cannot add its own fields to it. Write each field as a line of its own: key: value',
+          line: 1,
+          column: 1,
+        },
+      ])
+    }
+  })
+
+  test('still writes into a flow collection that holds every field this write stamps', async () => {
+    // The two fields of an approval are not stamped while the document was never approved, so they may be missing.
+    const text = `---\n{title: "Reconcile payments", type: runbook, runbook: {}, collection: applications/checkout, owners: [payments-platform], id: ${NEW_ID}, created: 2026-11-29, updated: 2026-11-29T10:15:30Z, revision: 1}\n---\nBody.\n`
+    const result = await accepted(text, { stored: STORED })
+    expect(writtenHeaderOf(result.content)).toContain(`updated: ${NOW_STAMPED}`)
+    expect(writtenHeaderOf(result.content)).toContain('revision: 2')
+  })
+
+  test('refuses a flow collection when a person approves, since the two fields of the approval are missing', async () => {
+    const text = `---\n{title: "Reconcile payments", type: runbook, status: approved, runbook: {}, collection: applications/checkout, owners: [payments-platform], id: ${NEW_ID}, created: 2026-11-29, updated: 2026-11-29T10:15:30Z, revision: 1}\n---\nBody.\n`
+    const issues = await refusals(text, {
+      stored: STORED,
+      approval: { by: 'alice', at: new Date('2026-11-29T14:30:00Z') },
+    })
+    expect(issues.map(({ message }) => message)).toContain(
+      'is written as one flow collection, { … }, and the service cannot add its own fields to it. Write each field as a line of its own: key: value',
+    )
+  })
+
+  test('refuses a header whose keys are explicit when a service field is missing', async () => {
+    const text =
+      '---\n? title\n: "Reconcile payments"\ntype: runbook\nrunbook: {}\ncollection: applications/checkout\nowners: [payments-platform]\n---\n'
+    const issues = await refusals(text)
+    expect(issues.map(({ message }) => message)).toContain(
+      'does not write each field as a plain `key: value` line, and the service cannot add its own fields after them. Write each field as a line of its own: key: value',
+    )
+  })
 })
 
 describe('where an issue says it is', () => {
@@ -675,7 +751,48 @@ describe('the YAML of a header', () => {
     expect(issues.map(({ path, message }) => [path, message])).toEqual([
       ['header', 'is nested too deeply to be read'],
     ])
-    expect(Date.now() - started).toBeLessThan(5_000)
+    expect(Date.now() - started).toBeLessThan(2_000)
+  })
+
+  // Two shapes that took seconds before the review of R1.2: each alias made the reader walk the whole header again, and each error of the reader looked at every field. A header may take 64 KiB.
+  const head = [
+    '---',
+    'title: "Reconcile payments"',
+    'type: runbook',
+    'runbook: {}',
+    'collection: applications/checkout',
+    'owners: [payments-platform]',
+  ]
+
+  /** A file whose header holds `line` as often as fits in 64 KiB after `lines`, closed and followed by a body. */
+  function filled(lines: string[], line: string): string {
+    const start = [...head, ...lines].join('\n')
+    const room = MAX_HEADER_BYTES - encode(start).length - '\n---\n'.length
+    const times = Math.floor(room / (encode(line).length + 1))
+    return `${start}\n${Array.from({ length: times }, () => line).join('\n')}\n---\n\nBody.\n`
+  }
+
+  test('answers a header of nine thousand aliases in little time', async () => {
+    // It took 2.0 s before the fix.
+    const text = filled(['x_a: &a [1, 2, 3]', 'x_list:'], '  - *a')
+    expect('problem' in findHeader(encode(text))).toBe(false)
+    const started = Date.now()
+    const issues = await refusals(text)
+    expect(issues.map(({ message }) => message)).toContain(
+      'follows its aliases more than 100 times. Anchors and aliases are allowed, but not to that extent',
+    )
+    expect(Date.now() - started).toBeLessThan(500)
+  })
+
+  test('answers a header with an error on every line in little time', async () => {
+    // Each line holds a dot, which the reader reports twice. It took 4.7 s before the fix; the first call is the slowest.
+    const text = filled([], '.')
+    expect('problem' in findHeader(encode(text))).toBe(false)
+    const started = Date.now()
+    const issues = await refusals(text)
+    expect(issues).toHaveLength(101)
+    expect(issues[0]?.message).toBe('Implicit map keys need to be followed by map values')
+    expect(Date.now() - started).toBeLessThan(1_500)
   })
 
   test('lists a hundred issues at most, in the order of the file, and says how many are left out', async () => {
@@ -691,6 +808,118 @@ describe('the YAML of a header', () => {
     expect(issues[100]).toEqual({
       path: 'header',
       message: 'has 49 more issues that are not listed. Correct the ones above and write again',
+    })
+  })
+
+  test('refuses a label with an empty value, wherever it stands, instead of failing', async () => {
+    // Before the fix, each of these threw.
+    for (const [lines, at] of [
+      [['labels: { team: ~ }'], 'team:'],
+      [['labels:', '  team:'], 'team:'],
+    ] as const) {
+      const text = header([...lines])
+      expect(
+        (await refusals(text)).map(({ path, message, line, column }) => [
+          path,
+          line,
+          column,
+          message,
+        ]),
+      ).toEqual([
+        ['labels.team', ...points(text, at), 'is empty. Leave the line out, or give it a value'],
+      ])
+    }
+    // Given a list, the record speaks of the list as a whole, whatever the list holds.
+    for (const lines of [['labels: [a, ~]'], ['labels:', '  - team', '  -']]) {
+      expect((await refusals(header(lines))).map(({ message }) => message)).toEqual([
+        'is a list, and this field is a block of `key: value` lines',
+      ])
+    }
+  })
+
+  test('refuses a tag on a key, as on a value', async () => {
+    // Before the fix, a tagged key was taken, and one with a tag the reader knows made it print a warning.
+    const text = MINIMAL_DOCUMENT.replace(
+      'title: "Reconcile payments"',
+      '!!str title: "Reconcile payments"',
+    )
+    const issues = await refusals(text)
+    expect(issues.map(({ path, message }) => [path, message])).toEqual([
+      [
+        'header',
+        'uses the YAML tag !!str on a key, and tags are not supported in the header. Write the key as plain YAML',
+      ],
+    ])
+    expect(at(issues)).toEqual([points(text, 'title:')])
+    expect(
+      (await refusals(header(['x_m: {!mytag k: v}']))).map(({ path, message }) => [path, message]),
+    ).toEqual([
+      [
+        'x_m',
+        'uses the YAML tag !mytag on a key, and tags are not supported in the header. Write the key as plain YAML',
+      ],
+    ])
+  })
+
+  test('refuses a key that is not text under x_, since plain data would change it', async () => {
+    const text = header(['x_m: {1: a, ~: d, "1.0": kept}'])
+    expect(
+      (await refusals(text)).map(({ path, message, line, column }) => [
+        path,
+        line,
+        column,
+        message,
+      ]),
+    ).toEqual([
+      [
+        'x_m',
+        ...points(text, '1: a'),
+        'has the key "1", and a key under x_ must be text. Write it in quotes',
+      ],
+      [
+        'x_m',
+        ...points(text, '~: d'),
+        'has an empty key, and a key under x_ must be text. Write it in quotes',
+      ],
+    ])
+  })
+
+  test('refuses a whole number too large to be kept exactly under x_', async () => {
+    const text = header(['x_big: 9223372036854775807', 'x_ok: 9007199254740991'])
+    expect((await refusals(text)).map(({ path, message }) => [path, message])).toEqual([
+      ['x_big', 'is a whole number too large to be kept exactly. Write it in quotes, as text'],
+    ])
+  })
+
+  test('refuses a line of the header that ends with a lone carriage return, naming the line', async () => {
+    // The reader of YAML takes such a return for no line ending, and used to report the lines as errors of its own.
+    expect(await refusals('---\ntitle: a\ntype: runbook\r---\r\rBody\r')).toEqual([
+      {
+        path: 'header',
+        message:
+          'has a line that ends with a lone carriage return. Line endings must be LF or CRLF',
+        line: 3,
+        column: 1,
+      },
+    ])
+  })
+
+  test('gives a key of one letter no suggestion, since anything is within two changes of it', async () => {
+    expect(
+      (await refusals(header(['a: 1', 'x: 1']))).map(({ path, message }) => [path, message]),
+    ).toEqual([
+      ['a', 'is not a field of the header. A key that starts with x_ is kept as it is'],
+      ['x', 'is not a field of the header. A key that starts with x_ is kept as it is'],
+    ])
+  })
+
+  test('tells an alias whose anchor is set after it from one whose anchor is set before it', async () => {
+    expect(
+      (await refusals(header(['x_list: [*a]', 'x_anchor: &a 1']))).map(({ message }) => message),
+    ).toEqual(['is an alias to "*a", and no anchor of that name is set before it'])
+    expect((await accepted(header(['x_anchor: &a 1', 'x_list: [*a]']))).header).toMatchObject({
+      x_anchor: 1,
+      x_list: [1],
     })
   })
 })
@@ -766,6 +995,23 @@ describe('a reference in a file', () => {
     expect(result.warnings.map(({ path, line, column }) => [path, line, column])).toEqual([
       ['related.0', ...points(text, '../architecture.md')],
       ['related.1', ...points(text, './deploy.md')],
+    ])
+  })
+
+  test('that is an id with a fragment is asked about as an id, with its fragment', async () => {
+    // Before the fix, the id was read as a path of the folder of the document.
+    const id = '0193F3A0-6C1E-7C52-9B2E-3F6A9D0B3333#decision'
+    const text = MINIMAL_DOCUMENT.replace(
+      'owners: [payments-platform]\n',
+      `owners: [payments-platform]\nrelated: ["${id}"]\n`,
+    )
+    const fake = fakeHeaderContext()
+    fake.missing.documents.add(id.toLowerCase())
+    const result = await processMarkdownHeader(encode(text), fake.context)
+    if (!result.ok) throw new Error(JSON.stringify(result.issues))
+    expect(fake.asked.documents).toEqual([id.toLowerCase()])
+    expect(result.warnings.map(({ path, message }) => [path, message])).toEqual([
+      ['related.0', `names a document that does not exist: ${id}`],
     ])
   })
 })

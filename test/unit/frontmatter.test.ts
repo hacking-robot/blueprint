@@ -157,6 +157,21 @@ describe('the text of a header', () => {
     if ('problem' in location) throw new Error(location.problem)
     expect(headerText(cut, location.block)).toEqual({ problem: 'not-utf8', line: 2 })
   })
+
+  test('is refused when one of its lines ends with a lone carriage return, naming the line', () => {
+    // The opening line is refused by the scan; a later one is found here, since the scan takes any line ending for a line ending.
+    const text = '---\ntitle: a\nowners: [x]\r---\n'
+    const block = located(text)
+    expect(headerText(encode(text), block)).toEqual({ problem: 'lone-cr', line: 2 })
+    expect(
+      headerText(
+        encode('---\r\ntitle: a\r\nowners: [x]\r\n---\n'),
+        located('---\r\ntitle: a\r\nowners: [x]\r\n---\n'),
+      ),
+    ).toEqual({
+      text: 'title: a\r\nowners: [x]\r\n',
+    })
+  })
 })
 
 describe('writing a new text into the header', () => {

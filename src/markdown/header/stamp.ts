@@ -31,12 +31,14 @@ export function isWritableField(pair: HeaderPair, lineOf: (offset: number) => nu
  * author's formatting is untouched elsewhere (architecture.md, D-05). A field
  * that is there has its value replaced where it stands: the key, the spaces
  * around it and a comment at the end of the line stay. A field that is missing
- * gets a line before the closing fence.
+ * gets a line before the closing fence, indented like the other fields
+ * (`indent` spaces).
  */
 export function writeFields(
   text: string,
   pairs: ReadonlyMap<string, HeaderPair>,
   lineEnding: LineEnding,
+  indent: number,
   fields: readonly FieldValue[],
 ): string {
   const replaced: { start: number; end: number; value: string }[] = []
@@ -46,7 +48,7 @@ export function writeFields(
     if (pair?.value === null || pair === undefined) {
       // A key without a value cannot have one written after it; the header is refused before this point.
       if (pair !== undefined) throw new Error(`The field "${field.key}" has no value to replace`)
-      added.push(`${field.key}: ${asYaml(field.value)}${lineEnding}`)
+      added.push(`${' '.repeat(indent)}${field.key}: ${asYaml(field.value)}${lineEnding}`)
       continue
     }
     replaced.push({

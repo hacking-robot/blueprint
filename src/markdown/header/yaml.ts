@@ -1,4 +1,5 @@
 import {
+  type Alias,
   type Document,
   isAlias,
   isMap,
@@ -8,10 +9,12 @@ import {
   type Pair,
   type ParsedNode,
   parseDocument,
+  type Scalar,
   type YAMLMap,
   type YAMLSeq,
 } from 'yaml'
 import { HEADER_PATH, type HeaderIssue, type Position } from './issue'
+import { isExtension } from './schema'
 
 /** A key and a value as the reader saw them in the text of a header. */
 export type HeaderPair = Pair<ParsedNode, ParsedNode | null>
@@ -21,6 +24,15 @@ export const MAX_DEPTH = 64
 
 /** How many times the reader of YAML follows an alias before it refuses. This is the default of the package. */
 export const MAX_ALIAS_EXPANSIONS = 100
+
+/**
+ * Where the service may add a field at the top of a header: after the last
+ * one, at the indentation of the others. Only a block mapping of plain keys
+ * at one indentation can take a line there. A flow collection is closed on
+ * the line of its last field, and an explicit key has its value on the line
+ * after it, so no line can be added after either.
+ */
+export type Appending = { readonly indent: number } | { readonly problem: 'flow' | 'keys' }
 
 /**
  * The text of a header, read as YAML, with the place of every field.
@@ -37,6 +49,8 @@ export interface HeaderSource {
   readonly issues: HeaderIssue[]
   /** The pairs at the top of the header, by key. When a key is repeated, the last one is kept (which is an issue). */
   readonly pairs: ReadonlyMap<string, HeaderPair>
+  /** Where a field may be added at the top of the header. */
+  readonly appending: Appending
   /** Where the field at `path` is; where the field that contains it is, when it is missing; the header's own place when neither is in the file. */
   locate(path: readonly PropertyKey[]): Position
   /** Where an offset in the text of the header is, in the file. */
@@ -71,6 +85,8 @@ export function readHeaderSource(text: string, firstLine: number): HeaderSource 
   /** Whether the header may be read on into plain data. */
   let readable = true
   let firstAlias: number | undefined
+  /** The aliases whose anchor is set before them, found the first time one is met. */
+  let followed: Set<Alias> | undefined
 
   // The structure is walked without recursion, so that a header nested thousands deep cannot exhaust the stack.
   const queue: { node: ParsedNode | null; path: string[] }[] = [
@@ -91,18 +107,19 @@ export function readHeaderSource(text: string, firstLine: number): HeaderSource 
     }
     if (node.tag !== undefined) {
       issues.push({
-        path: path.join('.'),
+        path: path.length === 0 ? HEADER_PATH : path.join('.'),
         message: `uses the YAML tag ${shownTag(node.tag)}, and tags are not supported in the header. Write the value as plain YAML`,
         ...position(node.range[0]),
       })
     }
     if (isAlias(node)) {
       firstAlias ??= node.range[0]
-      if (node.resolve(document) === undefined) {
+      followed ??= followedAliases(document)
+      if (!followed.has(node)) {
         // Reading on would throw for this alias, and would not say where it is.
         readable = false
         issues.push({
-          path: path.join('.'),
+          path: path.length === 0 ? HEADER_PATH : path.join('.'),
           message: `is an alias to "*${node.source}", and no anchor of that name is set before it`,
           ...position(node.range[0]),
         })
@@ -114,13 +131,30 @@ export function readHeaderSource(text: string, firstLine: number): HeaderSource 
         const key = pair.key
         if (isScalar(key)) {
           const keyPath = [...path, String(key.value)]
+          if (key.tag !== undefined) {
+            // Left out of the plain data as well: a tag on a key can resolve to a Buffer or a Date, and the reader would warn of it.
+            readable = false
+            issues.push({
+              path: path.length === 0 ? HEADER_PATH : path.join('.'),
+              message: `uses the YAML tag ${shownTag(key.tag)} on a key, and tags are not supported in the header. Write the key as plain YAML`,
+              ...position(key.range[0]),
+            })
+          }
+          if (typeof key.value !== 'string' && path[0] !== undefined && isExtension(path[0])) {
+            // Turned into plain data, such a key becomes text of the reader's choosing: `~` becomes an empty key, and `1.0` becomes `1`.
+            issues.push({
+              path: path.length === 0 ? HEADER_PATH : path.join('.'),
+              message: `has ${shownKey(key)}, and a key under x_ must be text. Write it in quotes`,
+              ...position(key.range[0]),
+            })
+          }
           starts.set(keyPath.join('.'), key.range[0])
           if (path.length === 0) pairs.set(String(key.value), pair)
           queue.push({ node: pair.value ?? null, path: keyPath })
         } else {
           readable = false
           issues.push({
-            path: path.join('.'),
+            path: path.length === 0 ? HEADER_PATH : path.join('.'),
             message:
               'has a key that is not a single value. Each field of the header is one `key: value` line',
             ...position(key.range?.[0] ?? node.range[0]),
@@ -141,8 +175,10 @@ export function readHeaderSource(text: string, firstLine: number): HeaderSource 
   // An error at the very end of the text, such as a quote never closed, belongs to the last field.
   const last = Math.max(0, text.length - 1)
   // The reader warns of a tag it does not know; the walk above has refused that tag where it stands.
+  // The errors are taken in the order of the text, where the reader reports most of them but not all.
   const warnings = document.warnings.filter((warning) => warning.code !== 'TAG_RESOLVE_FAILED')
-  for (const error of [...document.errors, ...warnings]) {
+  const errors = [...document.errors, ...warnings].sort((left, right) => left.pos[0] - right.pos[0])
+  for (const error of errors) {
     const offset = Math.max(error.pos[0], 0)
     const path = pathAt(document, Math.min(offset, last))
     issues.push({
@@ -173,6 +209,7 @@ export function readHeaderSource(text: string, firstLine: number): HeaderSource 
     value,
     issues,
     pairs,
+    appending: appendingOf(document, text, lineCounter),
     start,
     position,
     locate(path) {
@@ -183,6 +220,58 @@ export function readHeaderSource(text: string, firstLine: number): HeaderSource 
       return start
     },
   }
+}
+
+/**
+ * Where a field may be added at the top of the header: the indentation of its
+ * keys, when they are plain keys of a block mapping that each start their own
+ * line at one indentation.
+ */
+function appendingOf(document: Document.Parsed, text: string, lineCounter: LineCounter): Appending {
+  const contents = document.contents
+  if (!isMap(contents) || contents.flow === true) return { problem: 'flow' }
+  let indent: number | undefined
+  for (const { key } of (contents as unknown as YAMLMap.Parsed).items) {
+    if (!isScalar(key)) return { problem: 'keys' }
+    const [keyStart] = (key as Scalar.Parsed).range
+    const { col } = lineCounter.linePos(keyStart)
+    // Nothing but spaces may come before a key on its line. An explicit key, `? title`, has its value on the next line.
+    if (/[^ ]/.test(text.slice(keyStart - col + 1, keyStart))) return { problem: 'keys' }
+    indent ??= col - 1
+    if (col - 1 !== indent) return { problem: 'keys' }
+  }
+  return { indent: indent ?? 0 }
+}
+
+/**
+ * The aliases whose anchor is set before them, which is how the library
+ * resolves an alias when it turns the header into data. Its own `resolve`
+ * walks the whole document for every alias, so a header of thousands took
+ * seconds. This walks the document once, in the same order: a key before its
+ * value, and an anchor counts only after it has been met.
+ */
+function followedAliases(document: Document.Parsed): Set<Alias> {
+  const followed = new Set<Alias>()
+  const anchors = new Set<string>()
+  const stack: (ParsedNode | null | undefined)[] = [document.contents]
+  while (stack.length > 0) {
+    const node = stack.pop()
+    if (node === null || node === undefined) continue
+    if (isAlias(node) && anchors.has(node.source)) followed.add(node)
+    if (node.anchor !== undefined) anchors.add(node.anchor)
+    if (isMap(node)) {
+      const items = (node as unknown as YAMLMap.Parsed).items as HeaderPair[]
+      // Pushed from the last, so that the first is taken first.
+      for (let index = items.length - 1; index >= 0; index--) {
+        const pair = items[index] as HeaderPair
+        stack.push(pair.value, pair.key)
+      }
+    } else if (isSeq(node)) {
+      const items = (node as unknown as YAMLSeq.Parsed).items as (ParsedNode | null)[]
+      for (let index = items.length - 1; index >= 0; index--) stack.push(items[index])
+    }
+  }
+  return followed
 }
 
 /** What a reader's error says, in the words of the header. */
@@ -202,36 +291,88 @@ function shownTag(tag: string): string {
   return local === tag ? tag : `!!${local}`
 }
 
+/** A key that is not text, as a message names it. */
+function shownKey(key: Scalar.Parsed): string {
+  return key.value === null ? 'an empty key' : `the key "${String(key.value)}"`
+}
+
 /**
  * The path of the field that holds an offset of the text: the deepest one
- * that starts at or before it and ends after it.
+ * that starts at or before it and ends after it. The items of a collection
+ * are in the order of the text, so the one that may hold the offset is found
+ * by halving: a header with an error on every line has tens of thousands of
+ * errors, and looking at every item for each took seconds.
  */
 function pathAt(document: Document.Parsed, offset: number): string[] {
   let node: ParsedNode | null | undefined = document.contents
   const path: string[] = []
   for (let depth = 0; depth <= MAX_DEPTH && node !== null && node !== undefined; depth++) {
-    if (isMap(node)) {
-      const items: HeaderPair[] = (node as unknown as YAMLMap.Parsed).items
-      const pair = items.find(
-        (candidate) =>
-          candidate.key.range[0] <= offset &&
-          offset < (candidate.value ?? candidate.key).range[2] &&
-          isScalar(candidate.key),
-      )
-      if (pair === undefined) return path
-      path.push(isScalar(pair.key) ? String(pair.key.value) : '?')
+    const current: ParsedNode = node
+    if (isMap(current)) {
+      const items = (current as unknown as YAMLMap.Parsed).items as HeaderPair[]
+      const at = lastStartingAtOrBefore(items, (candidate) => candidate.key.range[0], offset)
+      const pair = at === undefined ? undefined : items[at]
+      if (
+        pair === undefined ||
+        !isScalar(pair.key) ||
+        offset >= (pair.value ?? pair.key).range[2]
+      ) {
+        return path
+      }
+      path.push(String(pair.key.value))
       node = pair.value
-    } else if (isSeq(node)) {
-      const items: (ParsedNode | null)[] = (node as unknown as YAMLSeq.Parsed).items
-      const index = items.findIndex(
-        (item) => item !== null && item.range[0] <= offset && offset < item.range[2],
-      )
-      if (index === -1) return path
-      path.push(String(index))
-      node = items[index] ?? null
+    } else if (isSeq(current)) {
+      const entries = filledItems(current)
+      const at = lastStartingAtOrBefore(entries, (entry) => entry.item.range[0], offset)
+      const entry = at === undefined ? undefined : entries[at]
+      if (entry === undefined || offset >= entry.item.range[2]) return path
+      path.push(String(entry.index))
+      node = entry.item
     } else {
       return path
     }
   }
   return path
+}
+
+/** The items of each sequence that hold something. They are found once for a sequence, and go with it. */
+const filled = new WeakMap<ParsedNode, { item: ParsedNode; index: number }[]>()
+
+/**
+ * The items of a sequence that hold something, each with its index in the
+ * sequence. An empty item (`-` with nothing after it) has no place of its own,
+ * so it is left out: the items that remain are in the order of the text, and
+ * each has a start.
+ */
+function filledItems(node: ParsedNode): { item: ParsedNode; index: number }[] {
+  const found = filled.get(node)
+  if (found !== undefined) return found
+  const entries: { item: ParsedNode; index: number }[] = []
+  const items = (node as unknown as YAMLSeq.Parsed).items as (ParsedNode | null)[]
+  for (let index = 0; index < items.length; index++) {
+    const item = items[index]
+    if (item !== null && item !== undefined) entries.push({ item, index })
+  }
+  filled.set(node, entries)
+  return entries
+}
+
+/**
+ * The index of the last of the items that starts at or before an offset. The
+ * items are in the order of the text and each has a start, so the place is
+ * found by halving.
+ */
+function lastStartingAtOrBefore<T>(
+  items: readonly T[],
+  start: (item: T) => number,
+  offset: number,
+): number | undefined {
+  let low = 0
+  let high = items.length
+  while (low < high) {
+    const middle = (low + high) >> 1
+    if (start(items[middle] as T) <= offset) low = middle + 1
+    else high = middle
+  }
+  return low > 0 ? low - 1 : undefined
 }

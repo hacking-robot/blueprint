@@ -89,7 +89,10 @@ export function findHeader(bytes: Uint8Array): HeaderLocation {
 }
 
 /**
- * The text between the two fences, or the first line of it that is not UTF-8.
+ * The text between the two fences, or the first line of it that cannot be read:
+ * one that is not UTF-8, or one that ends with a lone carriage return (the
+ * reader of YAML takes such a return for no line ending at all, and would
+ * report the lines after it as errors of its own).
  *
  * Each line is read on its own, with its line ending. The decoder does not say
  * where it failed, and this is what names the line; a character is never split
@@ -98,13 +101,15 @@ export function findHeader(bytes: Uint8Array): HeaderLocation {
 export function headerText(
   bytes: Uint8Array,
   block: HeaderBlock,
-): { readonly text: string } | { readonly problem: 'not-utf8'; readonly line: number } {
+): { readonly text: string } | { readonly problem: 'not-utf8' | 'lone-cr'; readonly line: number } {
   const content = bytes.subarray(block.contentStart, block.contentEnd)
   const decoder = new TextDecoder('utf-8', { fatal: true })
   const lines: string[] = []
   // The last line of the text ends with a line ending too: the one before the closing fence.
   for (let index = 0, line = 1; index < content.length; line += 1) {
-    const next = afterLineEnding(content, endOfLine(content, index))
+    const lineEnd = endOfLine(content, index)
+    if (content[lineEnd] === CR && content[lineEnd + 1] !== LF) return { problem: 'lone-cr', line }
+    const next = afterLineEnding(content, lineEnd)
     try {
       lines.push(decoder.decode(content.subarray(index, next)))
     } catch {
