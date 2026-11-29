@@ -39,6 +39,9 @@ const LABEL_KEY =
 const LABEL_VALUE =
   'is not a label value. Use letters, digits, "-", "_" or ".", starting and ending with a letter or a digit, or leave it empty'
 const NOT_A_FIELD = 'A key that starts with x_ is kept as it is'
+/** The refusal of a key called `__proto__`, which the schema would otherwise leave out in silence. */
+const NOT_KEPT =
+  'is a key the service cannot keep. "__proto__" is reserved, and it would be left out in silence. Choose another name'
 const SET_BY_SERVICE = 'is set by the service. Leave it out of the header of a new document'
 const NEVER_APPROVED =
   'is set by the service when a person approves the document, and this document was never approved. Remove the line'
@@ -847,6 +850,41 @@ describe('keys that are not fields', () => {
       ['a', `is not a field of the header. ${NOT_A_FIELD}`],
       ['x', `is not a field of the header. ${NOT_A_FIELD}`],
     ])
+  })
+
+  test('are refused when one is called __proto__, wherever a header has a block of fields', async () => {
+    // Found in the review of R1.3. Zod leaves such a key out of an object or a record without a word, so the header was accepted without it.
+    const BASE = '"title":"T","type":"runbook","collection":"applications/checkout","owners":["a"]'
+    const everywhere = JSON.parse(
+      `{${BASE},"__proto__":{"a":1},"runbook":{"__proto__":"x"},"labels":{"team":"a","__proto__":"x"},"links":[{"url":"https://example.org","__proto__":"x"}]}`,
+    )
+    // At the top, in a block, under labels and in a link: all in one round.
+    expect(await refusals(everywhere)).toEqual([
+      ['__proto__', NOT_KEPT],
+      ['labels.__proto__', NOT_KEPT],
+      ['links.0.__proto__', NOT_KEPT],
+      ['runbook.__proto__', NOT_KEPT],
+    ])
+    // The rest of the header is read in that round.
+    expect((await refusals({ ...everywhere, statu: 'draft' })).map(([path]) => path)).toEqual([
+      '__proto__',
+      'labels.__proto__',
+      'links.0.__proto__',
+      'runbook.__proto__',
+      'statu',
+    ])
+    // A value under x_ is still reported once, in words of its own.
+    expect(await refusals({ ...everywhere, x_notes: JSON.parse('{"__proto__":"x"}') })).toEqual([
+      ['__proto__', NOT_KEPT],
+      ['labels.__proto__', NOT_KEPT],
+      ['links.0.__proto__', NOT_KEPT],
+      ['runbook.__proto__', NOT_KEPT],
+      ['x_notes', 'has the key "__proto__", which is not allowed'],
+    ])
+    // A header with a label that merely looks like it is not touched.
+    expect(await accepted({ ...PRD, labels: { constructor: 'a', prototype: 'b' } })).toMatchObject({
+      labels: { constructor: 'a', prototype: 'b' },
+    })
   })
 })
 

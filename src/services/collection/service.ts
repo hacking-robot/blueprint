@@ -33,6 +33,10 @@ export interface CollectionService {
    * Changes what the patch names and leaves the rest. A patch that would change
    * nothing writes nothing: no row, no audit event. `undefined` when no
    * collection has the kind and the slug.
+   *
+   * The row is locked from the reading to the writing. The last write wins,
+   * but "nothing" and the `from` of every change are judged against what the
+   * collection holds right before this write, whoever wrote in between.
    */
   update(
     kind: CollectionKind,
@@ -209,7 +213,8 @@ export function createCollectionService(deps: CollectionDependencies): Collectio
 
     async update(kind, slug, changes, by, requestId) {
       return db.transaction(async (tx) => {
-        const existing = await findCollection(tx, kind, slug)
+        // Locked until the transaction ends: what is compared here is what the collection holds right before the write.
+        const existing = await findCollection(tx, kind, slug, { forUpdate: true })
         if (existing === undefined) return undefined
         const written = changesOf(existing, changes)
         if (Object.keys(written).length === 0) return toView(existing)

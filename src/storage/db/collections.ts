@@ -1,4 +1,4 @@
-import { and, asc, eq, isNull, sql } from 'drizzle-orm'
+import { and, asc, eq, isNull, type SQLWrapper, sql } from 'drizzle-orm'
 import type { Classification, CollectionKind } from '../../markdown/header/schema'
 import type { Executor } from './index'
 import { collections } from './schema'
@@ -62,6 +62,15 @@ export async function insertCollection(
   return toRecord(row)
 }
 
+/**
+ * A column ordered by its bytes. That is one order under every collation of
+ * the database, which a sort by the column alone is not: under `en_US.utf8` a
+ * hyphen counts for nothing at first, so `awseu` comes before `aws-eu-west-1`,
+ * and under `C` after it. The table has few rows, so they are sorted each time;
+ * its index serves the lookups.
+ */
+const byBytes = (column: SQLWrapper) => sql`${column} collate "C"`
+
 /** Every collection, or those of one kind: archived ones included, ordered by kind and then by slug. */
 export async function listCollections(
   db: Executor,
@@ -71,21 +80,27 @@ export async function listCollections(
     .select()
     .from(collections)
     .where(kind === undefined ? undefined : eq(collections.kind, kind))
-    .orderBy(asc(collections.kind), asc(collections.slug))
+    .orderBy(asc(byBytes(collections.kind)), asc(byBytes(collections.slug)))
   return rows.map(toRecord)
 }
 
-/** The collection of a kind with a slug, archived or not. */
+/**
+ * The collection of a kind with a slug, archived or not. With `forUpdate`, the
+ * row stays locked until the transaction ends, so that what a transaction read
+ * is what it then changes, whoever else wrote in between.
+ */
 export async function findCollection(
   db: Executor,
   kind: CollectionKind,
   slug: string,
+  options: { forUpdate?: boolean } = {},
 ): Promise<CollectionRecord | undefined> {
-  const rows = await db
+  const found = db
     .select()
     .from(collections)
     .where(and(eq(collections.kind, kind), eq(collections.slug, slug)))
     .limit(1)
+  const rows = await (options.forUpdate === true ? found.for('update') : found)
   return rows[0] === undefined ? undefined : toRecord(rows[0])
 }
 

@@ -107,13 +107,14 @@ afterAll(async () => {
 })
 
 describe('bucket', () => {
+  // The first request meets a store that has only just started, on a daemon that is starting the databases of the other files at the same time. It took more than the 5 s of a test in one run of four (review of R1.3), so it has the time the others take to start.
   test('is reached, created when it is missing, and described', async () => {
     expect(await store.ensureBucket()).toBe(realBucket ? 'existing' : 'created')
     if (!realBucket) {
       expect(await store.describeBucket()).toEqual({ versioning: 'none' })
     }
     await client.send(new HeadBucketCommand({ Bucket: connection.bucket }))
-  })
+  }, 30_000)
 
   test('is left alone when it exists', async () => {
     expect(await store.ensureBucket()).toBe('existing')

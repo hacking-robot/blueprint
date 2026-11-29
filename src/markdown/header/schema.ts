@@ -246,6 +246,17 @@ export function isExtension(key: string): boolean {
 }
 
 /**
+ * The refusal of a key called `__proto__`. Zod leaves such a key out of every
+ * object and record it reads without a word, because written into a plain
+ * object it would replace the prototype, and no schema of keys can refuse it.
+ * The header module therefore refuses it before the schemas, wherever a header
+ * has a block of fields, and the API under the labels of a collection; the
+ * schemas alone never see it.
+ */
+export const KEY_NOT_KEPT =
+  'is a key the service cannot keep. "__proto__" is reserved, and it would be left out in silence. Choose another name'
+
+/**
  * A block of `key: value` lines. Its keys are the fields of `shape` and, where
  * `extensions` is set, keys that start with `x_` (prd.md, section 7.2). Every
  * other key is refused by name. Keys in `ignored` are neither validated nor

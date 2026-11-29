@@ -32,6 +32,9 @@ const STORED: StoredHeader = {
   aliases: [],
 }
 const APPROVAL = { by: 'alice', at: new Date('2026-11-20T09:12:00Z') }
+/** The refusal of a key called `__proto__`, which the schema would otherwise leave out in silence. */
+const NOT_KEPT =
+  'is a key the service cannot keep. "__proto__" is reserved, and it would be left out in silence. Choose another name'
 
 /** A text with CRLF line endings. */
 const crlf = (text: string): string => text.replace(/\n/g, '\r\n')
@@ -554,6 +557,48 @@ describe('where an issue says it is', () => {
     const text = withLine('labels: { team: "a b" }')
     // The issue is at the label itself, not at the line of the field.
     expect(fields(await refusals(text))).toEqual([['labels.team', ...points(text, 'team:')]])
+  })
+
+  test('is where a key called __proto__ stands, wherever a header has a block of fields', async () => {
+    // Found in the review of R1.3. The schema left such a key out without a word, so the file was accepted without it.
+    const text = withLine(
+      [
+        '__proto__: the-top',
+        'labels:',
+        '  __proto__: a-label',
+        'links:',
+        '  - url: https://example.org',
+        '    __proto__: a-link',
+      ].join('\n'),
+    ).replace('runbook: {}', 'runbook:\n  __proto__: a-block')
+    const issues = await refusals(text)
+    // At the top, in a block, under labels and in a link: all in one round, each where it stands.
+    expect(issues.map(({ path, message }) => [path, message])).toEqual([
+      ['runbook.__proto__', NOT_KEPT],
+      ['__proto__', NOT_KEPT],
+      ['labels.__proto__', NOT_KEPT],
+      ['links.0.__proto__', NOT_KEPT],
+    ])
+    expect(at(issues)).toEqual([
+      points(text, '__proto__: a-block'),
+      points(text, '__proto__: the-top'),
+      points(text, '__proto__: a-label'),
+      points(text, '__proto__: a-link'),
+    ])
+    // The rest of the header is still read in that round.
+    const misspelt = text.replace(
+      'owners: [payments-platform]',
+      'owners: [payments-platform]\nstatu: draft',
+    )
+    expect((await refusals(misspelt)).map(({ path }) => path)).toEqual([
+      'runbook.__proto__',
+      'statu',
+      '__proto__',
+      'labels.__proto__',
+      'links.0.__proto__',
+    ])
+    // The object of the test is what it was: the key replaced no prototype.
+    expect(({} as { theTop?: unknown }).theTop).toBeUndefined()
   })
 
   test('is the first line of the file for a field that is missing', async () => {

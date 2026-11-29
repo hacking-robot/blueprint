@@ -5,6 +5,7 @@ import {
   collectionKinds,
   collectionSegments,
   collectionSlug,
+  KEY_NOT_KEPT,
   labels,
   MAX_OWNERS,
   MAX_SUMMARY_LENGTH,
@@ -36,6 +37,13 @@ export const collectionSegment = z
   .enum(Object.values(collectionSegments))
   .describe('A kind of collection as a URL writes it: its address segment.')
 
+/**
+ * Half of a surrogate pair, which is not a character. With the `u` flag the
+ * expression reads the text by its characters: a whole pair, such as an emoji,
+ * is one character outside the range, and only a half is matched.
+ */
+const LONE_SURROGATE = /[\uD800-\uDFFF]/u
+
 /** Text the store can hold and give back as it was sent. */
 const storable = (schema: z.ZodString) =>
   schema.check((ctx) => {
@@ -46,7 +54,7 @@ const storable = (schema: z.ZodString) =>
         input: value,
         message: 'contains a null character, which cannot be stored',
       })
-    } else if (/[\uD800-\uDFFF]/.test(value)) {
+    } else if (LONE_SURROGATE.test(value)) {
       ctx.issues.push({
         code: 'custom',
         input: value,
@@ -75,15 +83,38 @@ const owners = uniqueList(slug)
   .min(1, 'needs at least one owner')
   .max(MAX_OWNERS, `may hold at most ${MAX_OWNERS} owners`)
 
-const collectionLabels = labels.check((ctx) => {
-  if (Object.keys(ctx.value).length > MAX_COLLECTION_LABELS) {
-    ctx.issues.push({
-      code: 'custom',
-      input: ctx.value,
-      message: `may hold at most ${MAX_COLLECTION_LABELS} labels`,
-    })
-  }
-})
+/**
+ * The labels of a collection: those of a header, and none under a key called
+ * `__proto__`. Zod leaves such a key out of a record without a word
+ * (`KEY_NOT_KEPT`), so before the review of R1.3 a label under it vanished on
+ * a create, and a patch that sent the key read as "no labels at all" and
+ * cleared them. The record is therefore read along with a check on the value
+ * as it was sent, which the record alone cannot see. In the reference, the
+ * field shows as `allOf` of the record and an empty schema: what the check
+ * becomes there.
+ */
+const collectionLabels = labels
+  .and(
+    z.unknown().check((ctx) => {
+      if (typeof ctx.value !== 'object' || ctx.value === null) return
+      if (!Object.hasOwn(ctx.value, '__proto__')) return
+      ctx.issues.push({
+        code: 'custom',
+        input: ctx.value,
+        path: ['__proto__'],
+        message: KEY_NOT_KEPT,
+      })
+    }),
+  )
+  .check((ctx) => {
+    if (Object.keys(ctx.value).length > MAX_COLLECTION_LABELS) {
+      ctx.issues.push({
+        code: 'custom',
+        input: ctx.value,
+        message: `may hold at most ${MAX_COLLECTION_LABELS} labels`,
+      })
+    }
+  })
 
 const defaultClassification = z
   .enum(classifications)

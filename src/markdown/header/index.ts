@@ -17,6 +17,7 @@ import {
   headerWithoutTypeSchema,
   isDocumentType,
   isExtension,
+  KEY_NOT_KEPT,
   MAX_SUMMARY_LENGTH,
   type ServiceFields,
   type Status,
@@ -236,6 +237,7 @@ async function validate(value: unknown, origin: Origin): Promise<HeaderResult<un
     refuse([], 'is not a block of `key: value` lines')
     return { ok: false, issues }
   }
+  refuseProtoKeys(value, refuse)
 
   // ---- What comes from elsewhere when the author left a field out ----
   const type = value.type
@@ -585,6 +587,41 @@ function shown(input: unknown): string {
 }
 
 // ---- Rules that span fields ----
+
+/**
+ * A key called `__proto__`, wherever a header has a block of fields: at its
+ * top, in a block of its type, in a link and under `labels`. Zod leaves such
+ * a key out of an object without a word (`KEY_NOT_KEPT`), so the header would
+ * be accepted and the key dropped. Here the header is still as it was sent,
+ * so the key is refused in the same round as everything else. A value under
+ * `x_` at the top is left to `checkExtensions`, which reports the key there.
+ *
+ * Walked without recursion and with each object taken once, so that a header
+ * cannot make it throw, however deep or however it refers to itself.
+ */
+function refuseProtoKeys(value: unknown, refuse: Refuse): void {
+  interface Place {
+    value: unknown
+    path: string[]
+  }
+  // Walked in order from the first key, so that the issues come in the order of the header.
+  const pending: Place[] = [{ value, path: [] }]
+  const seen = new Set<object>()
+  for (let index = 0; index < pending.length; index++) {
+    const place = pending[index] as Place
+    if (!isRecord(place.value) && !Array.isArray(place.value)) continue
+    const object = place.value as object
+    if (seen.has(object)) continue
+    seen.add(object)
+    if (Object.hasOwn(object, '__proto__')) {
+      refuse([...place.path, '__proto__'], KEY_NOT_KEPT)
+    }
+    for (const [key, child] of Object.entries(object)) {
+      if (place.path.length === 0 && isExtension(key)) continue
+      pending.push({ value: child, path: [...place.path, key] })
+    }
+  }
+}
 
 /**
  * The values under `x_` keys pass through unchecked, but they must be values

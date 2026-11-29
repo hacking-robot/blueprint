@@ -153,7 +153,7 @@ export function collectionRoutes(deps: { collections: CollectionService }): Hono
     '/v1/collections/:kind/:slug',
     describeRoute({
       summary: 'Change a collection',
-      description: `Changes the fields the body names and leaves the rest as it is. A field set to null is cleared. The kind and the slug never change, and a collection is archived with DELETE, not changed into another. A change that changes nothing is not an error, and writes nothing. ${needsAdmin}`,
+      description: `Changes the fields the body names and leaves the rest as it is. \`description\`, \`default_classification\` and \`labels\` can be set to \`null\`, which clears them; \`name\` and \`owners\` always need a value. The kind and the slug never change, and a collection is archived with DELETE, not changed into another. A change that changes nothing is not an error, and writes nothing. ${needsAdmin}`,
       tags: ['Collections'],
       security: anyCredentials,
       requestBody: {

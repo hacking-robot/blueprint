@@ -548,13 +548,18 @@
           "labels": {
             "default": {},
             "description": "Key/value pairs in the syntax of Kubernetes labels, as on a document.",
-            "type": "object",
-            "propertyNames": {
-              "type": "string"
-            },
-            "additionalProperties": {
-              "type": "string"
-            }
+            "allOf": [
+              {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              {}
+            ]
           }
         },
         "required": [
@@ -629,13 +634,18 @@
           "labels": {
             "anyOf": [
               {
-                "type": "object",
-                "propertyNames": {
-                  "type": "string"
-                },
-                "additionalProperties": {
-                  "type": "string"
-                }
+                "allOf": [
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  },
+                  {}
+                ]
               },
               {
                 "type": "null"
@@ -1530,7 +1540,7 @@
       "patch": {
         "operationId": "patchV1CollectionsByKindBySlug",
         "summary": "Change a collection",
-        "description": "Changes the fields the body names and leaves the rest as it is. A field set to null is cleared. The kind and the slug never change, and a collection is archived with DELETE, not changed into another. A change that changes nothing is not an error, and writes nothing. A service client needs the collections:admin scope to call this.",
+        "description": "Changes the fields the body names and leaves the rest as it is. `description`, `default_classification` and `labels` can be set to `null`, which clears them; `name` and `owners` always need a value. The kind and the slug never change, and a collection is archived with DELETE, not changed into another. A change that changes nothing is not an error, and writes nothing. A service client needs the collections:admin scope to call this.",
         "tags": [
           "Collections"
         ],

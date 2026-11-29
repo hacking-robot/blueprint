@@ -237,7 +237,7 @@ Content-Type: application/json
 
 ## 4. Change a collection
 
-`PATCH` sends only what changes. A field left out stays as it is, and a field set to `null` is cleared:
+`PATCH` sends only what changes, and a field left out stays as it is:
 
 ```http
 PATCH /v1/collections/applications/checkout
@@ -275,6 +275,42 @@ Content-Type: application/json
 
 The body needs at least one of `name`, `description`, `owners`, `default_classification` and `labels`. `kind` and `slug` are refused: they never change. `status` is refused too: a collection is archived, not edited into another status.
 
+Three of the fields can be set to `null`, which clears them: `description`, `default_classification` and `labels`. `name` and `owners` always need a value.
+
+```http
+PATCH /v1/collections/applications/checkout
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{
+  "description": null,
+  "labels": null
+}
+```
+
+```http
+200 OK
+Content-Type: application/json
+
+{
+  "collection": {
+    "id": "<checkout.id>",
+    "kind": "application",
+    "slug": "checkout",
+    "address": "applications/checkout",
+    "name": "Checkout",
+    "description": null,
+    "owners": ["payments-platform"],
+    "default_classification": "confidential",
+    "labels": {},
+    "status": "active",
+    "created_at": "<created>",
+    "updated_at": "<cleared>",
+    "archived_at": null
+  }
+}
+```
+
 A change that changes nothing is not an error, and it writes nothing. `updated_at` is still the time of the change before:
 
 ```http
@@ -298,13 +334,13 @@ Content-Type: application/json
     "slug": "checkout",
     "address": "applications/checkout",
     "name": "Checkout",
-    "description": "The checkout service: its API, its outbox relay, and its contracts with ledger, pricing and the message bus.",
+    "description": null,
     "owners": ["payments-platform"],
     "default_classification": "confidential",
-    "labels": { "team": "payments", "app.kubernetes.io/name": "checkout" },
+    "labels": {},
     "status": "active",
     "created_at": "<created>",
-    "updated_at": "<changed>",
+    "updated_at": "<cleared>",
     "archived_at": null
   }
 }

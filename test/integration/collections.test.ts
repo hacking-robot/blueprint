@@ -478,16 +478,79 @@ describe('the service of collections against PostgreSQL', () => {
     })
   })
 
+  test('keeps a name and a description with a character outside the Basic Multilingual Plane as they were sent', async () => {
+    // The API refused every such character until the review of R1.3, taking a whole pair for half of one.
+    const name = 'Payments 💶'
+    const description = 'Ledger, pricing and 𝕏'
+    const view = await collections.create(
+      { kind: 'initiative', slug: 'unicode', name, description, owners: ['david'] },
+      alice,
+      nextRequest(),
+    )
+    expect(view).toMatchObject({ name, description })
+    expect(await collections.get('initiative', 'unicode')).toEqual(view)
+    expect(await stored(view.id)).toMatchObject({ name, description })
+  })
+
+  test('reads a collection under a lock, so that what its event says was there is what was there right before the write', async () => {
+    // Found in the review of R1.3. The patch read the row without a lock, so a write that landed between its reading and its writing left the event naming the value from before that write.
+    const created = await collections.create(
+      { kind: 'application', slug: 'locked', name: 'Before', owners: ['david'] },
+      alice,
+      nextRequest(),
+    )
+    // Another writer holds the row while it changes the name, as a patch of its own does from its reading to its commit.
+    const other = await database.pool.connect()
+    try {
+      await other.query('begin')
+      await other.query('select id from collections where id = $1 for update', [created.id])
+      let written = false
+      const patching = collections
+        .update('application', 'locked', { name: 'After' }, alice, nextRequest())
+        .then((view) => {
+          written = true
+          return view
+        })
+      await Bun.sleep(300)
+      // The patch has not written: it waits for the row.
+      expect(written).toBe(false)
+      await other.query("update collections set name = 'Interim' where id = $1", [created.id])
+      await other.query('commit')
+      expect((await patching)?.name).toBe('After')
+    } finally {
+      other.release()
+    }
+    expect((await audit()).at(-1)?.detail.changes).toEqual({
+      name: { from: 'Interim', to: 'After' },
+    })
+  })
+
+  test('lists slugs in one order under every collation of the database: by their bytes', async () => {
+    // Found in the review of R1.3. The database of these tests sorts under en_US.utf8, where a hyphen counts for nothing at first, so awseu came before aws-eu-west-1: the other way round from the bytes.
+    for (const slug of ['awseu', 'aws-eu-west-1', 'aws', 'a-b', 'ab', 'a1']) {
+      await collections.create(
+        { kind: 'infrastructure', slug, name: slug, owners: ['platform'] },
+        alice,
+        nextRequest(),
+      )
+    }
+    const slugs = (await collections.list({ kind: 'infrastructure' })).map(
+      (collection) => collection.slug,
+    )
+    // By their bytes: a hyphen comes before a digit and before a letter, and `aws` before `aws-eu-west-1` before `awseu`.
+    expect(slugs).toEqual(['a-b', 'a1', 'ab', 'aws', 'aws-eu-west-1', 'awseu', 'kafka', 'race'])
+  })
+
   test('has an audit event for every write, and none for a write that wrote nothing', async () => {
     const rows = await audit()
     const count = (action: string) => rows.filter((row) => row.action === action).length
-    // Created: checkout, ledger, the initiative, kafka, three of the race, pricing.
-    expect(count('collection.created')).toBe(8)
+    // Created: checkout, ledger, the initiative, kafka, three of the race, pricing, unicode, locked, and six of the list order.
+    expect(count('collection.created')).toBe(16)
     // Archived: the initiative, kafka, ledger. The second archiving of ledger wrote nothing.
     expect(count('collection.archived')).toBe(3)
-    // Updated: ledger once, checkout twice. The patch that changed nothing wrote nothing.
+    // Updated: ledger once, checkout twice, and locked once, read under a lock. The patch that changed nothing wrote nothing.
     // ... and the description of the archived initiative.
-    expect(count('collection.updated')).toBe(4)
+    expect(count('collection.updated')).toBe(5)
     for (const requestId of wroteNothing) {
       expect(
         rows.some((row) => row.request_id === requestId),

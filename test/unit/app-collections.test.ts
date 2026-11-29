@@ -29,6 +29,14 @@ const problemType = (name: string) => `https://blueprint.example/problems/${name
 const errorsOf = async (response: Response) =>
   ((await problemOf(response)).errors ?? []).map((issue) => [issue.path, issue.message] as const)
 
+/** A patch of the example collection, as alice. The body may be text, for what an object literal cannot hold. */
+const change = (app: TestApp, body: string | object) =>
+  app.request('/v1/collections/applications/checkout', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', ...asAlice() },
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  })
+
 const CHECKOUT = {
   kind: 'application',
   slug: 'checkout',
@@ -231,13 +239,71 @@ describe('creating a collection', () => {
     expect(collections.calls.create).toHaveLength(0)
   })
 
-  test('refuses text the store could not give back as it was sent', async () => {
+  test('refuses text the store could not give back as it was sent: a null character, or half of a surrogate pair', async () => {
     const { app, collections } = createTestApp()
     const nul = await post(app, { ...CHECKOUT, name: 'Checkout\u0000' }, asAlice())
     expect(nul.status).toBe(400)
     expect((await errorsOf(nul))[0]?.[0]).toBe('body.name')
-    const half = await post(app, { ...CHECKOUT, description: 'a\uD800b' }, asAlice())
-    expect(half.status).toBe(400)
+    for (const half of ['a\uD800b', 'a\uDC00b']) {
+      const broken = await post(app, { ...CHECKOUT, description: half }, asAlice())
+      expect(broken.status, JSON.stringify(half)).toBe(400)
+      expect((await errorsOf(broken))[0]?.[0]).toBe('body.description')
+    }
+    expect(collections.calls.create).toHaveLength(0)
+  })
+
+  test('takes a whole pair, such as an emoji, in the name and in the description', async () => {
+    // Found in the review of R1.3: the check for half of a pair read the text by its units, so a whole pair matched too, and an emoji was refused as "half of a pair".
+    const { app, collections } = createTestApp()
+    const name = 'Checkout 🛒'
+    const description = 'Ships 🚀 every week'
+    const created = await post(app, { ...CHECKOUT, name, description }, asAlice())
+    expect(created.status).toBe(201)
+    // What the route hands the service is the text as it was sent.
+    expect(collections.calls.create[0]?.input).toMatchObject({ name, description })
+    expect(((await created.json()) as { collection: unknown }).collection).toMatchObject({
+      name,
+      description,
+    })
+    collections.add(aCollection())
+    const changed = await change(app, { description: 'Ledger, pricing and 𝕏' })
+    expect(changed.status).toBe(200)
+  })
+
+  test('refuses a label key called __proto__, which would otherwise be left out in silence', async () => {
+    // Found in the review of R1.3. The record of Zod drops the key without a word, so a patch that sent it read as "no labels at all", and cleared them.
+    const { app, collections } = createTestApp()
+    collections.add(aCollection())
+    // Sent as text, since JSON.stringify cannot write such a key from an object literal.
+    const onCreate = await post(
+      app,
+      '{"kind":"application","slug":"till","name":"Till","owners":["payments-platform"],"labels":{"team":"a","__proto__":"x"}}',
+      asAlice(),
+    )
+    expect(onCreate.status).toBe(400)
+    expect((await errorsOf(onCreate))[0]).toEqual([
+      'body.labels.__proto__',
+      'is a key the service cannot keep. "__proto__" is reserved, and it would be left out in silence. Choose another name',
+    ])
+    expect(collections.calls.create).toHaveLength(0)
+
+    const onPatch = await change(app, '{"labels":{"__proto__":"x"}}')
+    expect(onPatch.status).toBe(400)
+    expect((await errorsOf(onPatch))[0]?.[0]).toBe('body.labels.__proto__')
+    // The patch never reached the service: the labels are as they were.
+    expect(collections.calls.update).toHaveLength(0)
+    expect(await collections.service.get('application', 'checkout')).toMatchObject({
+      labels: { team: 'payments' },
+    })
+
+    // At the top of the body, it is a key the body does not know.
+    const onTop = await post(
+      app,
+      '{"kind":"application","slug":"till","name":"Till","owners":["payments-platform"],"__proto__":{"name":"Till"}}',
+      asAlice(),
+    )
+    expect(onTop.status).toBe(400)
+    expect((await errorsOf(onTop))[0]?.[1]).toContain('"__proto__"')
     expect(collections.calls.create).toHaveLength(0)
   })
 
@@ -423,12 +489,21 @@ describe('archiving a collection', () => {
     })
   })
 
-  test('archiving a collection that was archived already is not an error', async () => {
+  test('archiving a collection that was archived already is not an error, and changes nothing the second time', async () => {
     const { app, collections } = createTestApp()
-    const collection = collections.add(aCollection())
+    collections.add(aCollection())
+    const read = async () =>
+      (await (
+        await app.request('/v1/collections/applications/checkout', { headers: asAlice() })
+      ).json()) as {
+        collection: unknown
+      }
     expect((await archive(app, 'checkout', asAlice())).status).toBe(204)
-    expect(collection.status).toBe('active')
+    const archived = await read()
+    expect(archived.collection).toMatchObject({ status: 'archived' })
     expect((await archive(app, 'checkout', asAlice())).status).toBe(204)
+    // The second request changed nothing: the collection is what the first request left.
+    expect((await read()).collection).toEqual(archived.collection)
     expect(collections.calls.archive).toHaveLength(2)
   })
 
