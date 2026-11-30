@@ -1618,7 +1618,8 @@ describe('the versions of a document', () => {
 
   test('a version is named by a whole number of 1 or more, and one that is not there is a 404', async () => {
     const { app, documents } = await withThreeVersions()
-    for (const written of ['0', '-1', '1.5', 'x']) {
+    // And by no number above the largest a version can have (MAX_REVISION).
+    for (const written of ['0', '-1', '1.5', 'x', '2147483648', '3000000000']) {
       for (const suffix of ['', '/content']) {
         const response = await app.request(`/v1/documents/${ID}/versions/${written}${suffix}`, {
           headers: asAlice(),
@@ -1680,6 +1681,7 @@ describe('reverting a document', () => {
     const cases: [body: unknown, path: string][] = [
       [{}, 'body.revision'],
       [{ revision: 0 }, 'body.revision'],
+      [{ revision: 3_000_000_000 }, 'body.revision'],
       [{ revision: '1' }, 'body.revision'],
       [{ revision: 1, path: PATH }, 'body'],
       [{ revision: 1, change_note: '' }, 'body.change_note'],

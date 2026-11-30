@@ -429,6 +429,13 @@ export function etagOf(document: { id: string; revision: number }): string {
 /** The most a change note may be long, in characters. */
 export const MAX_CHANGE_NOTE_LENGTH = 500
 
+/**
+ * The largest number a version can have. The column that keeps it is an
+ * integer of 32 bits, so a larger number is refused before the store is asked
+ * (found in the review of R1.5: it was a 500).
+ */
+export const MAX_REVISION = 2_147_483_647
+
 /** Why a version was made (FR-V1). It is kept with the version and shown in its list. Left out when there is nothing to say. */
 export const changeNote = storable(z.string())
   .trim()
@@ -550,6 +557,7 @@ export const revertDocumentRequest = z
     revision: z
       .int({ message: 'must be a whole number' })
       .min(1, 'must be a whole number of 1 or more')
+      .max(MAX_REVISION, `no version can have a number above ${MAX_REVISION}`)
       .describe('The version to write again. It must be one the document has.'),
     change_note: changeNote.optional(),
   })
@@ -683,3 +691,4 @@ export const revisionParameter = z.coerce
   .number()
   .int('must be a whole number')
   .min(1, 'must be a whole number of 1 or more')
+  .max(MAX_REVISION, `must be at most ${MAX_REVISION}, the largest number a version can have`)

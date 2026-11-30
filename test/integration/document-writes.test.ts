@@ -633,6 +633,45 @@ describe('the writes on a document against PostgreSQL and the object store', () 
     expect(await behind(id)).toEqual(oneVersion)
   })
 
+  test('a write that changes nothing answers with the warnings of its header, as any write does', async () => {
+    const header = 'related: [/applications/checkout/prd/missing.md]'
+    const creation = await app.request('/v1/documents', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...asAlice() },
+      body: JSON.stringify({
+        path: pathOf('unchanged-warnings'),
+        content: markdown('One.', { header }),
+      }),
+    })
+    const creationBody = (await creation.json()) as { document: DocumentBody; warnings: unknown }
+    const { id } = creationBody.document
+    const warning = {
+      path: 'related.0',
+      message: 'names a document that does not exist: /applications/checkout/prd/missing.md',
+      line: 7,
+      column: 11,
+    }
+    expect(creation.status).toBe(201)
+    expect(creationBody.warnings).toEqual([warning])
+    // The source of a pipeline, without the lines the service stamps; the stored file; a revert to the current version.
+    const source = await put(id, { content: markdown('One.', { header }) })
+    const stored = await put(id, {
+      content: decode(await storedBytes(creationBody.document.sha256)),
+    })
+    const current = await revert(id, { revision: 1 })
+    for (const [label, response] of [
+      ['the source', source],
+      ['the stored file', stored],
+      ['a revert to the current version', current],
+    ] as const) {
+      expect(response.status, label).toBe(200)
+      const body = (await response.json()) as { document: { revision: number }; warnings: unknown }
+      expect(body.document.revision, label).toBe(1)
+      expect(body.warnings, label).toEqual([warning])
+    }
+    expect(await behind(id)).toEqual({ versions: 1, jobs: 1, events: 1 })
+  })
+
   // ---- Replacing the file ----
 
   test('a replacement makes a version with its author, its time, its note, its checksum and its size', async () => {
@@ -828,6 +867,37 @@ describe('the writes on a document against PostgreSQL and the object store', () 
     const content = await get(`/v1/documents/${id}/content`)
     expect(content.headers.get('Content-Disposition')).toBe('attachment; filename="deck.pdf"')
     expect(await bytesOf(content)).toEqual(otherDeck)
+  })
+
+  test('a replacement whose file cannot be read is refused as the creation of that file is, with the place of the fault', async () => {
+    const created = await create('unreadable', markdown('One.'))
+    const { id } = created
+    const before = await behind(id)
+    const files = [
+      // A list that is never closed.
+      markdown('One.').replace('title: "Reconcile payments"', 'title: [unclosed'),
+      // No header at all.
+      '# No header\n\nBody.\n',
+      // A key written twice.
+      markdown('One.').replace(
+        'owners: [payments-platform]',
+        'owners: [payments-platform]\nowners: [team]',
+      ),
+    ]
+    for (const [index, content] of files.entries()) {
+      const replaced = await put(id, { content })
+      const creation = await app.request('/v1/documents', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...asAlice() },
+        body: JSON.stringify({ path: pathOf(`unreadable-${index}`), content }),
+      })
+      expect(creation.status, `file ${index}`).toBe(422)
+      expect(replaced.status, `file ${index}`).toBe(422)
+      const problem = await problemOf(replaced)
+      expect(problem.errors, `file ${index}`).toEqual((await problemOf(creation)).errors)
+      expect(problem.errors?.[0]?.line, `file ${index}`).toBeTypeOf('number')
+    }
+    expect(await behind(id)).toEqual(before)
   })
 
   test('a replacement over the limit of a document is a 413, and nothing is written', async () => {
@@ -1110,6 +1180,91 @@ describe('the writes on a document against PostgreSQL and the object store', () 
     const derivedAgain = await documentOf(await patch(created.id, { header: { summary: null } }))
     expect(derivedAgain.revision).toBe(3)
     expect(derivedAgain.header.summary).toBe('The first paragraph.')
+  })
+
+  test('a field a patch takes out leaves the file, and its default is not written', async () => {
+    const created = await create(
+      'taken-out',
+      markdown('The first paragraph.\n\nThe second one.', {
+        header: 'status: in-review\nlanguage: fr\nsummary: "Hand."\nclassification: internal',
+      }),
+    )
+    const { id } = created
+    const linesOfHeader = async (sha256: string) =>
+      authoredHeaderLines(decode(await storedBytes(sha256)))
+    const kept = [
+      'title: "Reconcile payments"',
+      'type: runbook',
+      'collection: applications/checkout',
+      'owners: [payments-platform]',
+      'runbook: {}',
+    ]
+    expect(await linesOfHeader(created.sha256)).toEqual([
+      ...kept,
+      'status: in-review',
+      'language: fr',
+      'summary: "Hand."',
+      'classification: internal',
+    ])
+    // Each takes its default, as a header left without the field reads it; the default is the service's, and is never written.
+    let last = created
+    for (const [field, value] of [
+      ['status', 'draft'],
+      ['language', 'en'],
+      ['summary', 'The first paragraph.'],
+      // The default of the collection of these tests.
+      ['classification', 'confidential'],
+    ] as const) {
+      const response = await patch(id, { header: { [field]: null } })
+      expect(response.status, field).toBe(200)
+      last = await documentOf(response)
+      expect(last.header[field], field).toBe(value)
+      expect(
+        (await linesOfHeader(last.sha256)).filter((line) => line.startsWith(field)),
+        field,
+      ).toEqual([])
+    }
+    expect(await linesOfHeader(last.sha256)).toEqual(kept)
+    // The summary is the one of the body again: it follows the body when the first paragraph changes.
+    const stored = decode(await storedBytes(last.sha256))
+    const moved = await documentOf(
+      await put(id, {
+        content: stored.replace('The first paragraph.', 'Another first paragraph.'),
+      }),
+    )
+    expect(moved.header.summary).toBe('Another first paragraph.')
+    expect(moved.revision).toBe(6)
+    expect((await auditRows(id)).map((event) => event.detail.status)).toEqual([
+      undefined,
+      { from: 'in-review', to: 'draft' },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+    ])
+
+    // The authors of a header that names none are kept, with the writer added; the file is not given a line for them.
+    const authored = await create('authors-taken-out', markdown('Body.'))
+    const byBob = await patch(authored.id, { header: { authors: null } }, { by: asBob() })
+    expect(byBob.status).toBe(200)
+    const both = await documentOf(byBob)
+    expect(both.header.authors).toEqual(['alice', 'bob'])
+    expect(both.revision).toBe(2)
+    expect((await linesOfHeader(both.sha256)).some((line) => line.startsWith('authors'))).toBe(
+      false,
+    )
+
+    // A field the file writes with the value its default gives is not taken out: nothing would change, so no version is made and the line stays (architecture.md, section 9.2).
+    const already = await create(
+      'taken-out-already-default',
+      markdown('Body.', { header: 'language: en' }),
+    )
+    const unchanged = await behind(already.id)
+    const stayed = await patch(already.id, { header: { language: null } })
+    expect(stayed.status).toBe(200)
+    expect((await documentOf(stayed)).revision).toBe(1)
+    expect(await behind(already.id)).toEqual(unchanged)
+    expect(await linesOfHeader(already.sha256)).toContain('language: en')
   })
 
   // ---- Versions ----
@@ -1424,12 +1579,138 @@ describe('the writes on a document against PostgreSQL and the object store', () 
     expect((await versionRows(id)).map((version) => version.revision)).toEqual([1, 2, 3])
   })
 
+  test('a header written as one collection in braces is replaced with a version when a field in it changes', async () => {
+    /** The fields the service owns, as a stored file carries them. A file with a header in braces cannot be given a line, so a replacement sends them as the document holds them. */
+    const stampsIn = (file: string) => {
+      const field = (name: string) => new RegExp(`\\b${name}: ([^,}\\n]+)`).exec(file)?.[1]?.trim()
+      const [id, created, updated, revision] = ['id', 'created', 'updated', 'revision'].map(field)
+      if (
+        id === undefined ||
+        created === undefined ||
+        updated === undefined ||
+        revision === undefined
+      )
+        throw new Error('The file carries no stamp of the service')
+      return `id: ${id}, created: ${created}, updated: ${updated}, revision: ${revision}`
+    }
+    const created = await create('braces-replaced', markdown('The body.'))
+    const { id } = created
+    const file = (title: string, stamps: string) =>
+      `---\n{ title: "${title}", type: runbook, collection: applications/checkout, owners: [payments-platform], runbook: {}, ${stamps} }\n---\n\n# Reconcile payments\n\nThe body.\n`
+    const second = await documentOf(
+      await put(id, {
+        content: file('Reconcile payments', stampsIn(decode(await storedBytes(created.sha256)))),
+      }),
+    )
+    expect(second.revision).toBe(2)
+    const stored = decode(await storedBytes(second.sha256))
+    // The same file again changes nothing.
+    const again = await put(id, { content: stored })
+    expect((await documentOf(again)).revision).toBe(2)
+    // Another title: it stands on the line of the fields the service owns, and it is a change.
+    const changed = await put(id, {
+      content: stored.replace('title: "Reconcile payments"', 'title: "Another title"'),
+    })
+    expect(changed.status).toBe(200)
+    const third = await documentOf(changed)
+    expect(third.revision).toBe(3)
+    expect(third.header.title).toBe('Another title')
+    expect(decode(await storedBytes(third.sha256))).toContain('title: "Another title"')
+    expect((await auditRows(id)).map((event) => event.action)).toEqual([
+      'document.created',
+      'document.updated',
+      'document.updated',
+    ])
+
+    // The same when the fields the service owns share their line with a tag.
+    const two = await create(
+      'braces-two-lines',
+      markdown('The body.', { header: 'tags: [deploy]' }),
+    )
+    const twoLines = (tags: string, stamps: string) =>
+      `---\n{ title: "Reconcile payments", type: runbook, collection: applications/checkout, owners: [payments-platform], runbook: {},\n  ${tags}, ${stamps} }\n---\n\n# Reconcile payments\n\nThe body.\n`
+    const inBraces = await documentOf(
+      await put(two.id, {
+        content: twoLines('tags: [deploy]', stampsIn(decode(await storedBytes(two.sha256)))),
+      }),
+    )
+    expect(inBraces.revision).toBe(2)
+    expect(inBraces.header.tags).toEqual(['deploy'])
+    const tagged = await documentOf(
+      await put(two.id, {
+        content: twoLines(
+          'tags: [deploy, payments]',
+          stampsIn(decode(await storedBytes(inBraces.sha256))),
+        ),
+      }),
+    )
+    expect(tagged.revision).toBe(3)
+    expect(tagged.header.tags).toEqual(['deploy', 'payments'])
+  })
+
+  test('a version whose header is in braces cannot be written again, and the refusal says so; the current version changes nothing', async () => {
+    const created = await create('braces-reverted', markdown('One.'))
+    const { id } = created
+    const row = await documentRow(id)
+    const braces = `---\n{ title: "Reconcile payments", type: runbook, collection: applications/checkout, owners: [payments-platform], runbook: {}, id: ${id}, created: ${row.header.created}, updated: ${row.header.updated}, revision: 1 }\n---\n\n# Reconcile payments\n\nOne.\n`
+    const second = await documentOf(await put(id, { content: braces }))
+    expect(second.revision).toBe(2)
+    // The version the document is at: nothing changes, as for any document.
+    const current = await revert(id, { revision: 2 })
+    expect(current.status).toBe(200)
+    expect((await documentOf(current)).revision).toBe(2)
+    // On to a third version written as lines, then back to the second.
+    const third = await documentOf(await put(id, { content: markdown('Two.') }))
+    expect(third.revision).toBe(3)
+    const refused = await revert(id, { revision: 2 })
+    expect(refused.status).toBe(422)
+    const problem = await problemOf(refused)
+    expect(problem.title).toBe('Header validation failed')
+    // The header came from a stored file and not from the client, so the issue names the header and has no place.
+    expect(problem.errors?.[0]?.path).toBe('header')
+    expect(problem.errors?.[0]?.line).toBeUndefined()
+    expect(problem.errors?.[0]?.message).toBe(
+      `is written as one collection in braces, { … }, so the fields the service stamps cannot be taken out of it and set anew. To make the document as it was at version 2, read that version, and send its file with PUT /v1/documents/${id}/content, with the fields the service owns as the document holds them now`,
+    )
+    expect((await versionRows(id)).map((version) => version.revision)).toEqual([1, 2, 3])
+    expect((await auditRows(id)).map((event) => event.action)).toEqual([
+      'document.created',
+      'document.updated',
+      'document.updated',
+    ])
+    expect((await jobRows(id)).map((job) => job.payload.revision)).toEqual([1, 2, 3])
+  })
+
   test('a revert names a version that is not there', async () => {
     const created = await create('revert-missing', markdown('One.'))
     const missing = await revert(created.id, { revision: 9 })
     expect(missing.status).toBe(404)
     expect((await problemOf(missing)).detail).toBe('No version exists at this path or identifier.')
     expect((await versionRows(created.id)).length).toBe(1)
+  })
+
+  test('a number no version can have is a 400, on a read of a version, on a revert and in a cursor', async () => {
+    const created = await create('number-too-large', markdown('One.'))
+    const { id } = created
+    const before = await behind(id)
+    for (const written of ['2147483648', '3000000000', '9007199254740991']) {
+      for (const suffix of ['', '/content']) {
+        const response = await get(`/v1/documents/${id}/versions/${written}${suffix}`)
+        expect(response.status, `${written}${suffix}`).toBe(400)
+        expect((await problemOf(response)).errors?.[0]?.path, `${written}${suffix}`).toBe('param.n')
+      }
+      const reverted = await revert(id, { revision: Number(written) })
+      expect(reverted.status, written).toBe(400)
+      expect((await problemOf(reverted)).errors?.[0]?.path, written).toBe('body.revision')
+      const cursor = encodeURIComponent(cursorOf({ revision: Number(written) }))
+      const listed = await get(`/v1/documents/${id}/versions?cursor=${cursor}`)
+      expect(listed.status, written).toBe(400)
+      expect((await problemOf(listed)).errors?.[0]?.path, written).toBe('query.cursor')
+    }
+    // The largest a version can have is a number like any other: the document only has no version there.
+    expect((await get(`/v1/documents/${id}/versions/2147483647`)).status).toBe(404)
+    expect((await get(`/v1/documents/${id}/versions/2147483647/content`)).status).toBe(404)
+    expect(await behind(id)).toEqual(before)
   })
 
   // ---- Writes of one document are one after the other ----

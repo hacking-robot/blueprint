@@ -23,14 +23,19 @@ export interface SubmittedFile {
   readonly status: unknown
   /** Where the `status` field is in the file; `undefined` when the header has none. */
   readonly statusAt: Position | undefined
-  /** Whether the header carries any of the six fields the service stamps into it. */
-  readonly carriesStamped: boolean
   /**
    * The file without the lines of the fields the service stamps. Two files
    * have the same bytes here when they differ in nothing their author wrote
    * (FR-V4).
+   *
+   * `undefined` when the header is one collection in braces, `{ … }`: its
+   * fields then stand on the same lines as the fields the service stamps, and
+   * there are no lines of theirs to leave out. Two such files differ in
+   * nothing their author wrote only when their bytes are the same (found in
+   * the review of R1.5: a change on the line of those fields was answered as
+   * changing nothing).
    */
-  readonly authored: Uint8Array
+  readonly authored: Uint8Array | undefined
   /** What follows the header, as it is. */
   readonly body: Uint8Array
 }
@@ -80,8 +85,10 @@ export function readFile(bytes: Uint8Array): SubmittedFile | undefined {
   return {
     status: value,
     statusAt: status === undefined ? undefined : source.position(status.key.range[0]),
-    carriesStamped: stampedFields.some((field) => source.pairs.has(field)),
-    authored: withoutStampedLines(bytes, file),
+    authored:
+      'problem' in source.appending && source.appending.problem === 'flow'
+        ? undefined
+        : withoutStampedLines(bytes, file),
     body: bytes.subarray(block.bodyStart),
   }
 }

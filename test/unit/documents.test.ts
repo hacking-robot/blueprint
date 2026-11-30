@@ -14,6 +14,7 @@ import {
   headerPatch,
   ifMatchSatisfied,
   listVersionsQuery,
+  MAX_REVISION,
   mergePatch,
   referenceIn,
   replaceContentRequest,
@@ -644,6 +645,16 @@ describe('what a write of a document that exists may be sent', () => {
     for (const revision of [0, -1, 1.5, '1', null]) {
       expect(revertDocumentRequest.safeParse({ revision }).success, String(revision)).toBe(false)
     }
+    // The largest number a version can have is taken, and nothing above it: the store keeps it in 32 bits.
+    expect(revertDocumentRequest.safeParse({ revision: MAX_REVISION }).success).toBe(true)
+    for (const revision of [MAX_REVISION + 1, 3_000_000_000, Number.MAX_SAFE_INTEGER]) {
+      const parsed = revertDocumentRequest.safeParse({ revision })
+      expect(parsed.success, String(revision)).toBe(false)
+      if (!parsed.success)
+        expect(parsed.error.issues[0]?.message).toBe(
+          `no version can have a number above ${MAX_REVISION}`,
+        )
+    }
   })
 })
 
@@ -671,6 +682,11 @@ describe('the versions asked for', () => {
     expect(revisionParameter.parse('4')).toBe(4)
     for (const written of ['0', '-1', '1.5', 'four', '']) {
       expect(revisionParameter.safeParse(written).success, JSON.stringify(written)).toBe(false)
+    }
+    // As high as a version can be, and no further (MAX_REVISION).
+    expect(revisionParameter.parse(String(MAX_REVISION))).toBe(MAX_REVISION)
+    for (const written of [String(MAX_REVISION + 1), '3000000000', '9007199254740991']) {
+      expect(revisionParameter.safeParse(written).success, written).toBe(false)
     }
   })
 

@@ -12,6 +12,7 @@ import {
   etagOf,
   fileOf,
   ifMatchSatisfied,
+  MAX_REVISION,
   mergePatch,
   type NewDocument,
   type Replacement,
@@ -339,6 +340,10 @@ export function createDocumentService(deps: DocumentDependencies): DocumentServi
     write: Writing,
     old: DocumentVersionRecord,
   ): Promise<{ content: Uint8Array; header?: unknown }> => {
+    // The version the document is at has nothing to be written again. The stored file is sent as it is, the lines the service stamps included, which the module checks as always: a header in braces could not have them taken out, and the write changes nothing all the same.
+    if (old.revision === write.current.currentRevision && write.file.kind === 'markdown') {
+      return { content: write.storedBytes }
+    }
     const file = await bytesOf(old.documentId, old.sha256)
     if (write.file.kind === 'markdown') {
       const read = readFile(file)
@@ -346,6 +351,15 @@ export function createDocumentService(deps: DocumentDependencies): DocumentServi
         throw new Error(
           `The stored file of version ${old.revision} of the document ${old.documentId} cannot be read`,
         )
+      }
+      if (read.authored === undefined) {
+        // The fields the service stamps cannot be left out of a header in braces, and cannot be set anew in it either: the module cannot add a line there.
+        throw problems.headerValidation([
+          {
+            path: HEADER_PATH,
+            message: `is written as one collection in braces, { … }, so the fields the service stamps cannot be taken out of it and set anew. To make the document as it was at version ${old.revision}, read that version, and send its file with PUT /v1/documents/${write.current.id}/content, with the fields the service owns as the document holds them now`,
+          },
+        ])
       }
       return { content: read.authored }
     }
@@ -604,7 +618,9 @@ export function createDocumentService(deps: DocumentDependencies): DocumentServi
    * exists. Nothing an author wrote differs from the current version when the
    * files are the same, or when they differ only in the lines of the fields
    * the service stamps, which the sent file leaves out (FR-V4). A sent file
-   * that carries those lines is checked for them as always.
+   * that carries those lines is checked for them as always. The module runs
+   * on every file, so that a write that changes nothing is refused where any
+   * write would be, and answers with the warnings of its header.
    */
   const prepareFile = async (
     write: Writing,
@@ -625,14 +641,25 @@ export function createDocumentService(deps: DocumentDependencies): DocumentServi
     if (sent.content.byteLength > documentBytes) throw tooLarge(sent.content.byteLength)
     await refusingFileType(file, sent.content)
     const context = contextOfWrite(write, stored)
-    if (inFile !== undefined) {
+    if (file.kind === 'markdown') {
+      // The service could not read the header as the file writes it. The module reads the same file under its rules, and says where the file is wrong (FR-H2); found in the review of R1.5, where the file was answered as a header sent empty.
+      if (inFile === undefined) {
+        const refused = await processMarkdownHeader(sent.content, context)
+        if (refused.ok) {
+          throw new Error(
+            `The header module accepted a file of the document ${current.id} whose header the service could not read`,
+          )
+        }
+        throw problems.headerValidation(refused.issues)
+      }
       const storedFile = readFile(write.storedBytes)
+      // The same bytes, or the same file without the lines of the fields the service stamps. A header in braces has no such lines of its own: there only the bytes say, since the line of those fields holds other fields too.
       const same =
         storedFile !== undefined &&
         (sha256Hex(sent.content) === current.currentSha256 ||
-          bytesEqual(inFile.authored, storedFile.authored))
-      // The file carries none of the service fields: nothing else could differ.
-      if (same && !inFile.carriesStamped) return { unchanged: true, warnings: [] }
+          (inFile.authored !== undefined &&
+            storedFile.authored !== undefined &&
+            bytesEqual(inFile.authored, storedFile.authored)))
       const result = await processMarkdownHeader(sent.content, context)
       if (!result.ok) throw problems.headerValidation(result.issues)
       // The module has checked the service fields the file carries. Nothing else differs.
@@ -913,6 +940,11 @@ export function createDocumentService(deps: DocumentDependencies): DocumentServi
             const after = sent.header as unknown as Record<string, unknown>
             for (const key of Object.keys(patch)) {
               if ((serviceFields as readonly string[]).includes(key)) continue
+              // A field the patch takes out leaves the file and takes its default (RFC 7396). The default is the service's, and is never written (D-05): the summary written so would have stopped following the body (found in the review of R1.5).
+              if (patch[key] === null) {
+                fields.set(key, undefined)
+                continue
+              }
               // A field the patch names with the value the document has is not written, and keeps its form.
               if (sameJson(after[key], before[key])) continue
               fields.set(key, after[key])
@@ -966,7 +998,13 @@ export function createDocumentService(deps: DocumentDependencies): DocumentServi
       let below: number | undefined
       if (page.cursor !== undefined) {
         const named = valueInCursor(page.cursor)?.revision
-        if (typeof named !== 'number' || !Number.isInteger(named) || named < 1) {
+        // A cursor is the client's to send back, so it is read as anything a client could write: a revision no version can have would be refused by PostgreSQL, as a 500 (found in the review of R1.5).
+        if (
+          typeof named !== 'number' ||
+          !Number.isInteger(named) ||
+          named < 1 ||
+          named > MAX_REVISION
+        ) {
           throw problems.requestValidation([
             {
               path: 'query.cursor',

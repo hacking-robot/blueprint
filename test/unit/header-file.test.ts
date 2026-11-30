@@ -97,11 +97,10 @@ async function storedAfter(changes: Record<string, unknown | undefined>) {
 }
 
 describe('reading a file before any rule is applied', () => {
-  test('says where the status is, and whether the file carries the fields the service stamps', () => {
+  test('says where the status is', () => {
     const file = readFile(encode(FILE))
     expect(file?.status).toBe('draft')
     expect(file?.statusAt).toEqual({ line: 6, column: 1 })
-    expect(file?.carriesStamped).toBe(true)
   })
 
   test('gives the file without the lines of the fields the service stamps, wherever they stand', () => {
@@ -115,10 +114,29 @@ describe('reading a file before any rule is applied', () => {
   test('gives the file as it is when it carries none of them', () => {
     const bytes = encode(MINIMAL_DOCUMENT)
     const file = readFile(bytes)
-    expect(file?.carriesStamped).toBe(false)
     expect(file?.status).toBeUndefined()
     expect(file?.statusAt).toBeUndefined()
     expect(file?.authored).toBe(bytes)
+  })
+
+  test('gives no file without their lines for a header in braces, where they stand on the lines of other fields', () => {
+    const body = '\n---\n\n# Deploy checkout\n\nRun the pipeline, then read the report.\n'
+    const service = `id: ${NEW_ID}, created: 2026-11-29, updated: ${NOW_STAMPED}, revision: 1`
+    // On one line; and on two, where the line of the service fields holds tags as well.
+    const braces = [
+      `---\n{ title: "Deploy checkout", type: runbook, collection: applications/checkout, owners: [payments-platform], runbook: {}, ${service} }${body}`,
+      `---\n{ title: "Deploy checkout", type: runbook, collection: applications/checkout, owners: [payments-platform], runbook: {},\n  tags: [checkout], ${service} }${body}`,
+    ]
+    for (const file of braces) {
+      const read = readFile(encode(file))
+      expect(read?.status).toBeUndefined()
+      expect(read?.authored).toBeUndefined()
+    }
+    // A header with an explicit key writes the field on lines of its own: they are left out, as for any other.
+    const explicit = `---\n? id\n: ${NEW_ID}\ntitle: "Deploy checkout"\n---\n\nBody.\n`
+    expect(decode(readFile(encode(explicit))?.authored ?? new Uint8Array())).toBe(
+      '---\ntitle: "Deploy checkout"\n---\n\nBody.\n',
+    )
   })
 
   test('keeps a byte order mark and Windows line endings', () => {

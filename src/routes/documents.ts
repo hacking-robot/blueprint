@@ -725,7 +725,7 @@ export function documentRoutes(deps: { documents: DocumentService }): Hono<AppEn
     '/v1/documents/:id/revert',
     describeRoute({
       summary: 'Revert a document to a version',
-      description: `Writes an older version again as a new one (FR-V3): the new version has the file and the header of the version named, with the fields the service owns set anew, so history is never lost. The author of the new version is the caller, and the change note can say which version it goes back to. Reverting to the current version changes nothing. As for every write, only a person may make the document approved: a service client cannot revert to a version that says approved while the document is not. \`If-Match\` is honoured. ${needsWrite}`,
+      description: `Writes an older version again as a new one (FR-V3): the new version has the file and the header of the version named, with the fields the service owns set anew, so history is never lost. The author of the new version is the caller, and the change note can say which version it goes back to. Reverting to the current version changes nothing. A version whose header is one collection in braces, \`{ … }\`, cannot be written again, since the fields the service owns cannot be set anew in it: the answer is a 422 that says how to send the file of that version instead. As for every write, only a person may make the document approved: a service client cannot revert to a version that says approved while the document is not. \`If-Match\` is honoured. ${needsWrite}`,
       tags: ['Versions'],
       security: anyCredentials,
       parameters: [ifMatch(EXAMPLES.revert.ifMatch)],
