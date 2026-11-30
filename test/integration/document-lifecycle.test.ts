@@ -289,6 +289,33 @@ describe('moving, deleting and restoring a document against PostgreSQL and the o
     return { service, atTheStore, release }
   }
 
+  /**
+   * A document that is not deleted, at a path, held in a transaction of
+   * another connection that is not committed: a write that looked for the path
+   * found nothing, and the unique index meets the row when the write comes.
+   * `commit` lets that write be answered with the conflict, and `rollback`
+   * lets it land.
+   */
+  const holdLiveDocumentAt = async (path: string) => {
+    const other = await database.pool.connect()
+    await other.query('begin')
+    await other.query(
+      `insert into documents (id, collection_id, path, title, type, status, owners, tags, labels, classification, language, header, media_type, current_revision, current_sha256, current_size_bytes, created_at, updated_at)
+       values (gen_random_uuid(), $1, $2, 'Held', 'runbook', 'draft', '{held}', '{}', '{}', 'internal', 'en', '{"title": "Held", "type": "runbook", "status": "draft"}'::jsonb, 'text/markdown', 1, $3, 0, now(), now())`,
+      [checkoutId, path, '0'.repeat(64)],
+    )
+    return {
+      async commit() {
+        await other.query('commit')
+        other.release()
+      },
+      async rollback() {
+        await other.query('rollback')
+        other.release()
+      },
+    }
+  }
+
   beforeAll(async () => {
     ;[container, store] = await Promise.all([
       new PostgreSqlContainer('pgvector/pgvector:0.8.7-pg18-trixie').start(),
@@ -485,6 +512,11 @@ describe('moving, deleting and restoring a document against PostgreSQL and the o
     // The path is free: a new document takes it, and it leads to that document from now on.
     const other = await create(before, markdown('Another one.'))
     expect((await documentOf(await get(`/v1/documents/${created.id}`))).aliases).toEqual([])
+    // In the header of the answer too: the document that lost the path wrote nothing, so the copy its own writes keep in `header` still named the path as a former one, beside an `aliases` that no longer had it (found in the review of R1.6).
+    expect(await documentOf(await get(`/v1/documents/${created.id}`))).toMatchObject({
+      aliases: [],
+      header: { aliases: [] },
+    })
     expect(await aliasRows(created.id)).toEqual([])
     expect(await resolve(before)).toMatchObject({
       status: 200,
@@ -1149,6 +1181,99 @@ describe('moving, deleting and restoring a document against PostgreSQL and the o
     expect(none.status).toBe(404)
   })
 
+  test('a restoring at a path the document had makes that path its path alone, in its header too, where the header went on listing it as a former path', async () => {
+    const first = inFolder(PRD, 'r16-again')
+    const second = inFolder(PRD, 'r16-again-second')
+    const created = await create(first, markdown('One.'))
+    await patch(created.id, { path: second })
+    expect((await remove(created.id)).status).toBe(204)
+    await create(second, markdown('Mine now.'))
+
+    // It comes back at the path it had: the path stops being a former path of it, and the answer says so in both places it names its former paths.
+    const back = await restore(created.id, { path: first })
+    expect(back.status, await back.clone().text()).toBe(200)
+    const restored = await documentOf(back)
+    expect(restored.path).toBe(first)
+    expect(restored.aliases).toEqual([])
+    expect(restored.header.aliases).toEqual([])
+    // Until the review of R1.6 the header of the answer still listed the path: the restoring wrote no header, and the one the document kept named the path as a former one.
+    const read = await documentOf(await get(`/v1/documents/${created.id}`))
+    expect(read.aliases).toEqual([])
+    expect(read.header.aliases).toEqual([])
+    expect((await documentRow(created.id)).header.aliases).toEqual([])
+    expect(await aliasRows(created.id)).toEqual([])
+    expect(await resolve(first)).toMatchObject({ status: 200, how: 'path' })
+    expect(await resolve(second)).toMatchObject({
+      status: 200,
+      how: 'path',
+      document: { path: second },
+    })
+    // A document that comes back where it was keeps a former path it still has, in its header as in its aliases.
+    const start = inFolder(PRD, 'r16-again-other')
+    const third = inFolder(PRD, 'r16-again-third')
+    const other = await create(start, markdown('Other.'))
+    await patch(other.id, { path: third })
+    await remove(other.id)
+    const kept = await documentOf(await restore(other.id))
+    expect(kept.aliases).toEqual([start])
+    expect(kept.header.aliases).toEqual([start])
+  })
+
+  test('a restoring that loses the race for a path to another write is a 409, where the answer was a 500', async () => {
+    const path = inFolder(PRD, 'r16-racing-back')
+    const created = await create(path, markdown('One.'))
+    expect((await remove(created.id)).status).toBe(204)
+    // Another writer takes the path and holds its row uncommitted. The restoring finds no document there, and meets the unique index when it writes.
+    const held = await holdLiveDocumentAt(path)
+    let answered: Response | undefined
+    const restoring = (async () => {
+      const response = await restore(created.id)
+      answered = response
+      return response
+    })()
+    try {
+      await Bun.sleep(400)
+      // It is not answered: it waits for the row the other writer holds.
+      expect(answered).toBeUndefined()
+      await held.commit()
+    } catch (error) {
+      // Let the restoring end, so that a failed check does not leave it waiting for a row nobody frees.
+      await held.rollback()
+      throw error
+    }
+    const response = await restoring
+    // The index refused the path, and the answer is the conflict a client can act on, as it is for a creation and for a move that lose the race. Until the review of R1.6 nothing caught the refusal here, and the answer was a 500.
+    expect(response.status).toBe(409)
+    const problem = await problemOf(response)
+    expect(problem.type).toBe('https://blueprint.example/problems/conflict')
+    expect(problem.detail).toContain(path)
+    expect(problem.detail).toContain('another path in applications/checkout')
+    // Nothing was written: the document is still deleted, and has no event for a restoring.
+    expect((await get(`/v1/documents/${created.id}`)).status).toBe(404)
+    expect((await auditRows(created.id)).map((event) => event.action)).toEqual([
+      'document.created',
+      'document.deleted',
+    ])
+    expect(await jobRows(created.id)).toEqual([1])
+
+    // The way the message names: another path, and the document is back.
+    const elsewhere = inFolder(RUNBOOKS, 'r16-racing-back')
+    const back = await restore(created.id, { path: elsewhere })
+    expect(back.status, await back.clone().text()).toBe(200)
+    expect((await documentOf(back)).path).toBe(elsewhere)
+    // The other way round: a writer that holds the path and then goes away lets the restoring land.
+    const again = inFolder(PRD, 'r16-racing-back-again')
+    const second = await create(again, markdown('One.'))
+    expect((await remove(second.id)).status).toBe(204)
+    const gone = await holdLiveDocumentAt(again)
+    const racing = restore(second.id)
+    await Bun.sleep(400)
+    await gone.rollback()
+    const landed = await racing
+    expect(landed.status, await landed.clone().text()).toBe(200)
+    expect((await documentRow(second.id)).path).toBe(again)
+  })
+
   test('a deleted document comes back into its collection even when the collection was archived meanwhile: a restoring is not a creation', async () => {
     await collections.create(
       { kind: 'application', slug: 'late', name: 'Late', owners: ['payments-platform'] },
@@ -1174,7 +1299,8 @@ describe('moving, deleting and restoring a document against PostgreSQL and the o
     expect((await remove(created.id)).status).toBe(204)
     const elsewhere = [
       ['applications/payments/prd/r16-elsewhere.md', 'was deleted from applications/checkout'],
-      [`${PRD}/r16-elsewhere.txt`, 'A move keeps the file as it is'],
+      // The message names the write that keeps the file: it said "a move" until the review of R1.6.
+      [`${PRD}/r16-elsewhere.txt`, 'A restoring keeps the file as it is'],
       ['checkout/r16-elsewhere.md', 'names no file inside a collection'],
     ] as const
     for (const [path, message] of elsewhere) {

@@ -187,7 +187,17 @@ class ApprovalRefused extends Error {
   }
 }
 
+/**
+ * The document as the API shows it. Its former paths are read from the table
+ * (`documentAliases`) in both places the answer holds them: in `aliases`, and
+ * in the effective header, whose `aliases` the document's own writes refresh.
+ * A path that another document took meanwhile, or one the document takes
+ * again as it is restored, leaves the table without a write of the document
+ * that had it, so the copy in `header` could name a path that was no longer
+ * its former path, or that was its path (found in the review of R1.6).
+ */
 function toView(record: DocumentRecord, aliases: readonly string[]): DocumentView {
+  const formerPaths = [...aliases]
   return {
     id: record.id,
     path: record.path,
@@ -198,10 +208,10 @@ function toView(record: DocumentRecord, aliases: readonly string[]): DocumentVie
     revision: record.currentRevision,
     index_status: record.indexStatus,
     indexed_revision: record.indexedRevision,
-    aliases: [...aliases],
+    aliases: formerPaths,
     created_at: record.createdAt.toISOString(),
     updated_at: record.updatedAt.toISOString(),
-    header: record.header,
+    header: { ...record.header, aliases: formerPaths },
   }
 }
 
@@ -1110,7 +1120,7 @@ export function createDocumentService(deps: DocumentDependencies): DocumentServi
             let collectionLocked = false
             if (moving) {
               // The route has refused a path that breaks the rules of the domain; it is read again only to know its file.
-              const faults = faultsOfOtherFile(path, file)
+              const faults = faultsOfOtherFile(path, file, 'move')
               if (faults.length > 0) throw problems.requestValidation(faults)
               if (crossing) {
                 const address = collectionAddressIn(collectionOf(path))
@@ -1401,77 +1411,94 @@ export function createDocumentService(deps: DocumentDependencies): DocumentServi
     },
 
     async restore(id, restoration, by, requestId, ifMatch) {
+      /** Where the document comes back, once the path is checked: what the answer of a lost race names. */
+      let target: { path: string; collection: string } | undefined
       return db.transaction(async (tx) => {
-        const current = await findDocument(tx, { id }, { lock: 'for update' })
-        if (current === undefined) throw problems.notFound('document')
-        // A document that is not deleted is what the caller asks for: it is answered as it is, and nothing is written.
-        if (current.deletedAt === null) {
-          expectRevision(current, ifMatch)
-          return { document: await viewOf(tx, current) }
-        }
-        // A deleted document can be restored during the retention, and not after: that is what its deletion promised (FR-D6). The purge (R2.10) removes what is left then.
-        const now = new Date()
-        const until = current.deletedAt.getTime() + retentionDeletedDays * DAY_MS
-        if (now.getTime() >= until) throw pastRetention(current.deletedAt, retentionDeletedDays)
-        expectRevision(current, ifMatch)
-
-        const file = fileOf(current.path)
-        if (file === undefined) {
-          throw new Error(
-            `The document ${id} is stored at a path that names no file type: ${current.path}`,
-          )
-        }
-        // Where the document comes back: where it was, or at another path when a document that is not deleted has taken that one. Another path is in the collection the document was deleted from: elsewhere is a move, which is asked for once the document is back.
-        const elsewhere = restoration.path !== undefined && restoration.path !== current.path
-        const path = restoration.path ?? current.path
-        if (elsewhere) {
-          const faults = faultsOfOtherFile(path, file)
-          if (faults.length > 0) throw problems.requestValidation(faults)
-          if (collectionOf(path) !== collectionOf(current.path)) {
-            throw problems.requestValidation([
-              {
-                path: 'body.path',
-                message: `is in ${collectionOf(path)}, and the document was deleted from ${collectionOf(current.path)}. Bring it back with no path, or with one in that collection, and then move it`,
-              },
-            ])
+        try {
+          const current = await findDocument(tx, { id }, { lock: 'for update' })
+          if (current === undefined) throw problems.notFound('document')
+          // A document that is not deleted is what the caller asks for: it is answered as it is, and nothing is written. A path sent for it is not read.
+          if (current.deletedAt === null) {
+            expectRevision(current, ifMatch)
+            return { document: await viewOf(tx, current) }
           }
+          // A deleted document can be restored during the retention, and not after: that is what its deletion promised (FR-D6). The purge (R2.10) removes what is left then.
+          const now = new Date()
+          const until = current.deletedAt.getTime() + retentionDeletedDays * DAY_MS
+          if (now.getTime() >= until) throw pastRetention(current.deletedAt, retentionDeletedDays)
+          expectRevision(current, ifMatch)
+
+          const file = fileOf(current.path)
+          if (file === undefined) {
+            throw new Error(
+              `The document ${id} is stored at a path that names no file type: ${current.path}`,
+            )
+          }
+          // Where the document comes back: where it was, or at another path when a document that is not deleted has taken that one. Another path is in the collection the document was deleted from: elsewhere is a move, which is asked for once the document is back.
+          const elsewhere = restoration.path !== undefined && restoration.path !== current.path
+          const path = restoration.path ?? current.path
+          if (elsewhere) {
+            const faults = faultsOfOtherFile(path, file, 'restoring')
+            if (faults.length > 0) throw problems.requestValidation(faults)
+            if (collectionOf(path) !== collectionOf(current.path)) {
+              throw problems.requestValidation([
+                {
+                  path: 'body.path',
+                  message: `is in ${collectionOf(path)}, and the document was deleted from ${collectionOf(current.path)}. Bring it back with no path, or with one in that collection, and then move it`,
+                },
+              ])
+            }
+          }
+          const taken = await findLiveDocument(tx, { path })
+          if (taken !== undefined) {
+            throw problems.conflict(
+              `A document that is not deleted has the path ${path} since this one was deleted: ${taken.id}. Restore this one at another path in ${collectionOf(current.path)}, or move that one first`,
+            )
+          }
+          target = { path, collection: collectionOf(path) }
+          // The path is the document's again, and no longer a former path of any other document. Where it comes back at another path, the one it was deleted from does not become a former path of it: that path is somebody's now, or is free.
+          const took = await givePath(tx, id, path, undefined, now)
+          // Its former paths as they are now: a path of its own that it takes again is no longer one of them.
+          const back = await restoreDocument(tx, id, {
+            path,
+            header: { ...current.header, aliases: await listDocumentAliases(tx, id) },
+          })
+          if (back === undefined) {
+            throw new Error(`Bringing the deleted document ${id} back returned no row`)
+          }
+          // It waits for the indexer, as a document that was never indexed does.
+          await enqueue(tx, {
+            type: 'index',
+            payload: { document_id: id, revision: current.currentRevision },
+          })
+          await recordAuditEvent(tx, {
+            ...auditEventFrom(by, requestId, 'document.restored', {
+              document: {
+                id: current.id,
+                path,
+                collection: collectionOf(path),
+                type: current.header.type,
+                title: current.header.title,
+                status: current.header.status,
+              },
+              deleted_at: current.deletedAt.toISOString(),
+              // The document had another path when it was deleted.
+              ...(elsewhere ? { from_path: current.path } : {}),
+              ...takenFrom(took),
+            }),
+            documentId: id,
+            revision: current.currentRevision,
+          })
+          return { document: await viewOf(tx, back) }
+        } catch (error) {
+          // Another document that is not deleted took the path between the reading above and the writing of the restoring: the unique index decides, as it does for a creation and for a move (architecture.md, section 9.2). Until the review of R1.6 this was not caught here, and the answer was a 500.
+          if (isUniqueViolation(error) && target !== undefined) {
+            throw problems.conflict(
+              `Another document that is not deleted took the path ${target.path} while this one was being brought back. Restore this one at another path in ${target.collection}, or move that one first`,
+            )
+          }
+          throw error
         }
-        const taken = await findLiveDocument(tx, { path })
-        if (taken !== undefined) {
-          throw problems.conflict(
-            `A document that is not deleted has the path ${path} since this one was deleted: ${taken.id}. Restore this one at another path in ${collectionOf(current.path)}, or move that one first`,
-          )
-        }
-        // The path is the document's again, and no longer a former path of any other document. Where it comes back at another path, the one it was deleted from does not become a former path of it: that path is somebody's now, or is free.
-        const took = await givePath(tx, id, path, undefined, now)
-        const back = await restoreDocument(tx, id, { path })
-        if (back === undefined) {
-          throw new Error(`Bringing the deleted document ${id} back returned no row`)
-        }
-        // It waits for the indexer, as a document that was never indexed does.
-        await enqueue(tx, {
-          type: 'index',
-          payload: { document_id: id, revision: current.currentRevision },
-        })
-        await recordAuditEvent(tx, {
-          ...auditEventFrom(by, requestId, 'document.restored', {
-            document: {
-              id: current.id,
-              path,
-              collection: collectionOf(path),
-              type: current.header.type,
-              title: current.header.title,
-              status: current.header.status,
-            },
-            deleted_at: current.deletedAt.toISOString(),
-            // The document had another path when it was deleted.
-            ...(elsewhere ? { from_path: current.path } : {}),
-            ...takenFrom(took),
-          }),
-          documentId: id,
-          revision: current.currentRevision,
-        })
-        return { document: await viewOf(tx, back) }
       })
     },
   }

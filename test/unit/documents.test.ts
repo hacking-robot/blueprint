@@ -649,32 +649,35 @@ describe('what a write of a document that exists may be sent', () => {
     expect(restoreDocumentRequest.safeParse({ header: {} }).success).toBe(false)
   })
 
-  test('a path names the file a document has, or it does not: a move keeps the file as it is', () => {
+  test('a path names the file a document has, or it does not: a move or a restoring keeps the file as it is', () => {
     const markdown = fileOf('applications/checkout/prd/checkout.md')
     const report = fileOf('applications/checkout/runbooks/report.csv')
     if (markdown === undefined || report === undefined) throw new Error('Not a file of a document')
-    expect(faultsOfOtherFile('applications/checkout/prd/other.markdown', markdown)).toEqual([])
-    expect(faultsOfOtherFile('applications/checkout/prd/other.md', markdown)).toEqual([])
-    expect(faultsOfOtherFile('applications/checkout/runbooks/report.csv', report)).toEqual([])
-    // Another type is refused, and the message says what to end the path with.
-    const other = faultsOfOtherFile('applications/checkout/prd/other.txt', markdown)
-    expect(other).toEqual([
-      {
-        path: 'body.path',
-        message:
-          'names a .txt file, and the document is a .md file. A move keeps the file as it is: end the path in .md or .markdown',
-      },
-    ])
-    expect(faultsOfOtherFile('applications/checkout/runbooks/report.md', report)).toEqual([
-      {
-        path: 'body.path',
-        message:
-          'names a .md file, and the document is a .csv file. A move keeps the file as it is: end the path in .csv',
-      },
-    ])
-    expect(faultsOfOtherFile('applications/checkout/prd/other.html', markdown)[0]?.path).toBe(
-      'body.path',
-    )
+    for (const what of ['move', 'restoring'] as const) {
+      expect(faultsOfOtherFile('applications/checkout/prd/other.markdown', markdown, what)).toEqual(
+        [],
+      )
+      expect(faultsOfOtherFile('applications/checkout/prd/other.md', markdown, what)).toEqual([])
+      expect(faultsOfOtherFile('applications/checkout/runbooks/report.csv', report, what)).toEqual(
+        [],
+      )
+      // Another type is refused, and the message says what to end the path with, and which of the two keeps the file: the restoring said "a move" until the review of R1.6.
+      expect(faultsOfOtherFile('applications/checkout/prd/other.txt', markdown, what)).toEqual([
+        {
+          path: 'body.path',
+          message: `names a .txt file, and the document is a .md file. ${what === 'move' ? 'A move' : 'A restoring'} keeps the file as it is: end the path in .md or .markdown`,
+        },
+      ])
+      expect(faultsOfOtherFile('applications/checkout/runbooks/report.md', report, what)).toEqual([
+        {
+          path: 'body.path',
+          message: `names a .md file, and the document is a .csv file. ${what === 'move' ? 'A move' : 'A restoring'} keeps the file as it is: end the path in .csv`,
+        },
+      ])
+      expect(
+        faultsOfOtherFile('applications/checkout/prd/other.html', markdown, what)[0]?.path,
+      ).toBe('body.path')
+    }
   })
 
   test('the fields of the header in the patch refuse a key called __proto__ wherever it stands, and nesting beyond what a header may hold', () => {

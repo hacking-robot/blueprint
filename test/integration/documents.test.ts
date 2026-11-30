@@ -1044,16 +1044,21 @@ describe('documents against PostgreSQL and the object store', () => {
       resolved_by: 'path',
     })
     expect(await documents.resolve('#goals')).toBeUndefined()
-    // R1.6 writes a document's former paths when it moves; until then the row is written as that slice will write it.
+    // A former path is a row of the table, written by a move (R1.6); here it is written by hand, as a move writes it. The answer names it among the former paths and in the header alike, both read from the table. Until the review of R1.6 the header of the answer kept the copy in the row, which said there was none, and this test expected that.
     await database.pool.query(
       'insert into document_aliases (alias, document_id, created_at) values ($1, $2, now())',
       [pathOf('former'), id],
     )
     expect(await documents.resolve(pathOf('former'))).toEqual({
-      document: { ...created.document, aliases: [pathOf('former')] },
+      document: {
+        ...created.document,
+        aliases: [pathOf('former')],
+        header: { ...created.document.header, aliases: [pathOf('former')] },
+      },
       resolved_by: 'alias',
     })
     expect((await documents.get(id))?.aliases).toEqual([pathOf('former')])
+    expect((await documents.get(id))?.header.aliases).toEqual([pathOf('former')])
     expect(await documents.resolve(pathOf('ghost'))).toBeUndefined()
     expect(await documents.resolve('/')).toBeUndefined()
     // A reference that is a path names the document that has it before the one that had it.

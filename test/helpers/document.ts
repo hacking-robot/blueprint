@@ -399,7 +399,7 @@ export function fakeDocumentService(initial: readonly FakeDocument[] = []) {
       if (file === undefined) throw new Error(`The route let a path through: ${document.view.path}`)
       const path = changes.path
       if (path !== undefined && path !== document.view.path) {
-        const faults = faultsOfOtherFile(path, file)
+        const faults = faultsOfOtherFile(path, file, 'move')
         if (faults.length > 0) throw problems.requestValidation(faults)
         const taken = byPath(path)
         if (taken !== undefined) {

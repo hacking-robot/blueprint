@@ -262,14 +262,16 @@ export async function deleteDocument(db: Executor, id: string, at: Date): Promis
 
 /**
  * Brings a deleted document back, where it was or at another path in the
- * collection it was deleted from, and answers it as it is then. It waits for
- * the indexer again, as a document that was never indexed does: whatever the
- * index held is not asked for. `undefined` when no deleted document has the id.
+ * collection it was deleted from, and answers it as it is then. The header it
+ * is given is the one it had, with its former paths as they are now. It waits
+ * for the indexer again, as a document that was never indexed does: whatever
+ * the index held is not asked for. `undefined` when no deleted document has
+ * the id.
  */
 export async function restoreDocument(
   db: Executor,
   id: string,
-  changes: { path: string },
+  changes: { path: string; header: EffectiveHeader },
 ): Promise<DocumentRecord | undefined> {
   const rows = await db
     .update(documents)

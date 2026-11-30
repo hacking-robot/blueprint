@@ -7,8 +7,8 @@ collection: applications/blueprint
 owners: [blueprint]
 authors: [david]
 created: 2026-11-29
-updated: 2026-11-29
-revision: 17
+updated: 2026-11-30
+revision: 18
 tags: [plan, releases, roadmap, blueprint]
 classification: internal
 summary: >-
@@ -32,7 +32,7 @@ Requirements are in [prd.md](prd.md), the design in [architecture.md](architectu
 | Release | State on 2026-11-29 |
 |---|---|
 | R0, the skeleton | Built, committed and pushed on 2026-11-29 (`77c8abd`). The CI workflow was green on its first run on GitHub |
-| R1, Store | Started on 2026-11-29. R1.1, principals, is built and pushed (`a09fad9`), and the CI workflow was green on it. R1.2, the header module, and R1.D1, the home of the documentation, are pushed as `8c14400`, and the CI workflow was green on it. R1.2 and R1.D1 were reviewed on 2026-11-29: the defects of R1.2 are fixed and pushed as `036657f`, and those of R1.D1 as `b572440`, each with a test for each and the CI workflow green. R1.3, collections, is pushed as `1265a16`, and the CI workflow was green on it. It was reviewed on 2026-11-29 as well, and the fixes of its review are pushed as `82863c4`, with the CI workflow green on it. R1.4, documents, is pushed as `d8d301d`, with the CI workflow green on it. It was reviewed on 2026-11-29 against that commit: four defects and three smaller ones are fixed and pushed as `363ccbb`, with the CI workflow green on it; the fixes touch the header module of R1.2 and the middleware of the routes of R1.1, each said so in tasks.md. R1.5, versions, is pushed as `69d13c0`, with the CI workflow green on it. It was reviewed on 2026-11-29 against that commit: three defects and four smaller ones are fixed, with a test for each, and the fixes are pushed as `6268b5a`, with the CI workflow green on it. R1.6, moving, renaming, deleting and restoring a document, is built on 2026-11-29 and is in the working tree, not committed (tasks.md, Now); building it also fixed two faults of the change of the header of R1.5 that its tests and its review had not met (architecture.md, section 14). The other slices are open |
+| R1, Store | Started on 2026-11-29. R1.1, principals, is built and pushed (`a09fad9`), and the CI workflow was green on it. R1.2, the header module, and R1.D1, the home of the documentation, are pushed as `8c14400`, and the CI workflow was green on it. R1.2 and R1.D1 were reviewed on 2026-11-29: the defects of R1.2 are fixed and pushed as `036657f`, and those of R1.D1 as `b572440`, each with a test for each and the CI workflow green. R1.3, collections, is pushed as `1265a16`, and the CI workflow was green on it. It was reviewed on 2026-11-29 as well, and the fixes of its review are pushed as `82863c4`, with the CI workflow green on it. R1.4, documents, is pushed as `d8d301d`, with the CI workflow green on it. It was reviewed on 2026-11-29 against that commit: four defects and three smaller ones are fixed and pushed as `363ccbb`, with the CI workflow green on it; the fixes touch the header module of R1.2 and the middleware of the routes of R1.1, each said so in tasks.md. R1.5, versions, is pushed as `69d13c0`, with the CI workflow green on it. It was reviewed on 2026-11-29 against that commit: three defects and four smaller ones are fixed, with a test for each, and the fixes are pushed as `6268b5a`, with the CI workflow green on it. R1.6, moving, renaming, deleting and restoring a document, is built on 2026-11-29 and pushed as `de096c4`, with the CI workflow green on it; building it also fixed two faults of the change of the header of R1.5 that its tests and its review had not met (architecture.md, section 14). It was reviewed on 2026-11-30 against that commit: two defects and two smaller ones are fixed, with a test for each, and three things are written down; the fixes are in the working tree, not committed (tasks.md, Now). The other slices are open |
 | R2, Retrieve | Not started |
 | R3, Connect | Not started |
 
@@ -85,7 +85,7 @@ The order has four reasons. Principals come first because every write must recor
 | R1.3 | Collections | FR-C1, C2, C4 | A document cannot name a collection that does not exist |
 | R1.4 | Documents: create, read, resolve by id, path or alias; the indexing job is committed with the version. Built on 2026-11-29 | FR-D1, D2, D7, D8 | Stored bytes come back unchanged |
 | R1.5 | Versions: replace with `If-Match`, no new version for identical content, list, read, revert, header patch, approval by people only. Built on 2026-11-29 and pushed as `69d13c0`; reviewed the same day, and its fixes are pushed as `6268b5a` | FR-D3, D4, V1 to V4, U7, X3 | History is immutable and concurrent edits are detected |
-| R1.6 | Move and rename with aliases; soft delete and restore. Built on 2026-11-29; in the working tree, not committed | FR-D5, D6, L6 | An old path still resolves; a deleted document can be restored |
+| R1.6 | Move and rename with aliases; soft delete and restore. Built on 2026-11-29 and pushed as `de096c4`; reviewed on 2026-11-30, and its fixes are in the working tree, not committed | FR-D5, D6, L6 | An old path still resolves; a deleted document can be restored |
 | R1.7 | Listing: filters, sorting, cursor pagination, counts, deleted documents for administrators, the folders of a collection, and the index that serves them | FR-L1, L3, L4, L6, L7 | A paged walk neither repeats nor skips a document; the folders are read through the index on `path` |
 | R1.8 | Markdown pipeline: outline, references, chunks with their search vector | FR-K2, K6 | Links are found wherever Markdown can hide them |
 | R1.9 | Queue and worker: retries, backoff, dead jobs, per-document index state | FR-I1, I2, I4, O1 | A killed worker loses nothing; stale sections are never returned |

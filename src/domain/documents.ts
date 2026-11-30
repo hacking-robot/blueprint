@@ -161,9 +161,15 @@ export function fileOf(path: string): DocumentFile | undefined {
  * Whether a path names the file a document has. A move or a restoring keeps
  * the file as it is, so the path must name the same type of file: `.md` and
  * `.markdown` are the same file, and `.md` and `.txt` are not. The issue is
- * named as a route names it, under `body`.
+ * named as a route names it, under `body`, and `what` says which of the two
+ * keeps the file (the message of a restoring said "a move" until the review
+ * of R1.6).
  */
-export function faultsOfOtherFile(path: string, file: DocumentFile): ProblemIssue[] {
+export function faultsOfOtherFile(
+  path: string,
+  file: DocumentFile,
+  what: 'move' | 'restoring',
+): ProblemIssue[] {
   const target = fileOf(path)
   if (target !== undefined && target.kind === file.kind && target.mediaType === file.mediaType) {
     return []
@@ -174,7 +180,7 @@ export function faultsOfOtherFile(path: string, file: DocumentFile): ProblemIssu
       message:
         target === undefined
           ? 'names a file that is not of a type a document may have'
-          : `names a .${target.extension} file, and the document is a .${file.extension} file. A move keeps the file as it is: end the path in .${file.extension}${file.kind === 'markdown' ? ' or .markdown' : ''}`,
+          : `names a .${target.extension} file, and the document is a .${file.extension} file. ${what === 'move' ? 'A move' : 'A restoring'} keeps the file as it is: end the path in .${file.extension}${file.kind === 'markdown' ? ' or .markdown' : ''}`,
     },
   ]
 }
