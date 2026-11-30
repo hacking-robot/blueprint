@@ -5,6 +5,8 @@ import { pino } from 'pino'
 import { createApp } from '../../src/app'
 import type { Principal } from '../../src/domain/auth/principal'
 import type { Scope } from '../../src/domain/auth/scopes'
+import { cursorOf } from '../../src/domain/cursor'
+import { NOT_A_CURSOR } from '../../src/domain/listing'
 import { type AuthService, createAuthService } from '../../src/services/auth/service'
 import {
   type CollectionService,
@@ -593,6 +595,40 @@ describe('the listing and the folders against PostgreSQL and the object store', 
         expect(refused.status, bad).toBe(400)
         expect((refused.body as ProblemBody).errors?.[0]?.path).toBe('query.cursor')
       }
+      // A cursor is the client's to send back, so it is read as anything a client could write. Its key is compared with a column of the store: before the review of R1.7 one with a null character was a 500 on every field of text, and so was a time the store does not keep, an offset beyond 15:59 or the year 0000, which Zod reads as times.
+      const last = JSON.parse(Buffer.from(cursor ?? '', 'base64url').toString('utf8')) as {
+        id: string
+      }
+      const crafted = [
+        ...[
+          'path:asc',
+          'title:desc',
+          'milestone:asc',
+          'type:asc',
+          'status:desc',
+          'stage:asc',
+        ].flatMap((sort) => ['a\u0000b', '\u0000'].map((key) => ({ sort, key, id: last.id }))),
+        ...['updated:desc', 'created:asc'].flatMap((sort) =>
+          [
+            '2026-11-01T10:00:00+18:00',
+            '2026-11-01T10:00:00-23:59',
+            '0000-01-01T00:00:00.000Z',
+            '2026-11-01',
+            '2026-11-01T10:00:00Z',
+          ].map((key) => ({ sort, key, id: last.id })),
+        ),
+      ]
+      for (const { sort, key, id } of crafted) {
+        const how = `${sort} with ${JSON.stringify(key)}`
+        const refused = await list(
+          `sort=${sort}&cursor=${encodeURIComponent(cursorOf({ sort, key, id }))}`,
+        )
+        expect(refused.status, how).toBe(400)
+        expect(
+          (refused.body as ProblemBody).errors?.map((issue) => [issue.path, issue.message]),
+          how,
+        ).toEqual([['query.cursor', NOT_A_CURSOR]])
+      }
       // The same cursor with another filter is well defined: the page starts after it.
       const other = await list(`collection=applications/ledger&sort=title:asc&cursor=${spelled}`)
       expect(other.status).toBe(200)
@@ -756,6 +792,29 @@ describe('the listing and the folders against PostgreSQL and the object store', 
         'applications/checkout/adr/12.md',
         'applications/checkout/prd/beta.md',
         'applications/checkout/adr/3.md',
+      ])
+      // The year 0000 is a year to Zod and to JavaScript, and the store does not keep it: before the review of R1.7 the store refused it and both routes answered 500.
+      const noYear = 'names the year 0000, which the store does not keep. Its first year is 0001'
+      for (const parameter of ['updated_after', 'updated_before']) {
+        const refused = await list(`collection=${CHECKOUT}&${parameter}=0000-01-01`)
+        expect(refused.status, parameter).toBe(400)
+        expect((refused.body as ProblemBody).errors).toEqual([
+          { path: `query.${parameter}`, message: noYear },
+        ])
+        const refusedFolders = await folders(`collection=${CHECKOUT}&${parameter}=0000-01-01`)
+        expect(refusedFolders.status, parameter).toBe(400)
+        expect((refusedFolders.body as ProblemBody).errors).toEqual([
+          { path: `query.${parameter}`, message: noYear },
+        ])
+      }
+      // The first year the store keeps is read, on both routes.
+      expect(await between('0001-01-01', '0002-01-01')).toEqual([])
+      expect((await folders(`collection=${CHECKOUT}&updated_after=0001-01-01`)).status).toBe(200)
+      // A milestone that is blank is empty, as its header refuses it.
+      const blank = await list(`collection=${CHECKOUT}&milestone=%20`)
+      expect(blank.status).toBe(400)
+      expect((blank.body as ProblemBody).errors).toEqual([
+        { path: 'query.milestone', message: 'is empty' },
       ])
     })
 

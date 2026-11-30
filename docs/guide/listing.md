@@ -487,7 +487,7 @@ Cache-Control: private, no-cache
 }
 ```
 
-The last page ends with `"next_cursor": null`. A cursor names the last document of its page, and not a number of rows: a document written while a client pages through a list does not push the others along, so a page neither repeats a document nor skips one.
+The last page ends with `"next_cursor": null`. A cursor names the last document of its page, and not a number of rows: a document written while a client pages through a list does not push the others along, so a page neither repeats a document nor skips one. This holds for every document in the order of the newest change first, which is the default, and in any other order for a document that is not written meanwhile: a document renamed while a client pages through this list by path shows where its new path puts it, which may be among the pages still to come or among those already read.
 
 ## 6. The folders of a collection
 

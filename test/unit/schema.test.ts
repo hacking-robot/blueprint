@@ -268,6 +268,16 @@ describe('the documents table', () => {
   test('places every document in a collection that exists', () => {
     expect(foreignKeysOf(documents)).toEqual([['collection_id', 'collections', 'id']])
   })
+
+  test('takes the time of no column from the clock of the database, on any table of a document', () => {
+    // Every time of a document is a Date of JavaScript that the service set, to the millisecond, and the cursor of the listing names one as `toISOString()` writes it (R1.7). A row whose time has more precision than that, which only the clock of the database writes, made a walk skip the rows that share its millisecond, and in the order of the oldest first repeat one for ever: tried in the review of R1.7 by writing such a time into a row by hand. A default of `now()` on a column would write one on every write.
+    for (const table of [documents, documentVersions, documentAliases]) {
+      const withDefault = getTableConfig(table).columns.filter(
+        (column) => column.dataType === 'date' && column.default !== undefined,
+      )
+      expect(names(withDefault), getTableName(table)).toEqual([])
+    }
+  })
 })
 
 describe('the document_versions table', () => {

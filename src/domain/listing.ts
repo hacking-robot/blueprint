@@ -24,7 +24,7 @@ import {
   prefixIn,
 } from './documents'
 import { requestExample } from './reference'
-import { storable } from './text'
+import { storable, unstorable } from './text'
 
 /**
  * The listing of documents (prd.md, FR-L1, L3, L4, L6 and L7; architecture.md,
@@ -125,11 +125,27 @@ const labelSelector = storable(z.string().max(400)).check((ctx) => {
   }
 })
 
-/** A day, `2026-11-01`, or a date and a time with its offset, `2026-11-01T10:00:00Z`. A day is read as midnight in UTC. */
-export const dayOrTime = z.union([z.iso.date(), z.iso.datetime({ offset: true })], {
-  error: () =>
-    'is neither a day, 2026-11-01, nor a date and a time with its offset, 2026-11-01T10:00:00Z',
-})
+/**
+ * A day, `2026-11-01`, or a date and a time with its offset, `2026-11-01T10:00:00Z`. A day is read as midnight in UTC.
+ *
+ * The year 0000 is refused. Zod and JavaScript read it as a year and the store
+ * does not keep it, since its first year is 0001: a time of that year reached
+ * the store from both routes and was a 500 (found in the review of R1.7).
+ */
+export const dayOrTime = z
+  .union([z.iso.date(), z.iso.datetime({ offset: true })], {
+    error: () =>
+      'is neither a day, 2026-11-01, nor a date and a time with its offset, 2026-11-01T10:00:00Z',
+  })
+  .check((ctx) => {
+    if (ctx.value.startsWith('0000')) {
+      ctx.issues.push({
+        code: 'custom',
+        input: ctx.value,
+        message: 'names the year 0000, which the store does not keep. Its first year is 0001',
+      })
+    }
+  })
 
 /** The most a text match may be long, in characters. */
 export const MAX_MATCH_LENGTH = 200
@@ -198,6 +214,18 @@ export const listingParameters = {
       z
         .string()
         .min(1, 'is empty')
+        // A milestone that is blank is empty, as the header refuses it. A check and not a trim: a schema that changes what it reads loses its example (anyOf). The issue carries `continue`, as the checks of a length do: a branch of a union hands its own issue over only when none of them aborts, and without it the second value of a filter was refused in the words of the union and not at its place.
+        .check((ctx) => {
+          // The check runs after the length whether or not it reported, and says nothing then.
+          if (ctx.issues.length === 0 && ctx.value.trim() === '') {
+            ctx.issues.push({
+              code: 'custom',
+              input: ctx.value,
+              message: 'is empty',
+              continue: true,
+            })
+          }
+        })
         .max(MAX_MILESTONE_LENGTH, `is longer than ${MAX_MILESTONE_LENGTH} characters`),
     ),
   )
@@ -341,6 +369,24 @@ export function cursorAfter(sort: ListingSort, last: SortableDocument, id: strin
   return cursorOf({ sort: spelled(sort), key: sortKeyOf(last, sort.field), id })
 }
 
+/** A time as `toISOString()` writes it: four digits of the year, the millisecond, and UTC. */
+const TIME_OF_A_CURSOR = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
+
+/**
+ * Whether the key of a cursor is a time as the service writes one: to the
+ * millisecond and in UTC, as `toISOString()` writes it. Every time of a
+ * document is a `Date` of JavaScript that the service set, so the key of a
+ * cursor the service gave is always of this form, and no other is read as a
+ * time. Zod reads more as a time than the store keeps, and a key it read
+ * reached the store: an offset beyond 15:59 and the year 0000 were a 500
+ * (found in the review of R1.7).
+ */
+function timeOfACursor(key: string): boolean {
+  if (!TIME_OF_A_CURSOR.test(key) || key.startsWith('0000')) return false
+  const time = new Date(key)
+  return !Number.isNaN(time.getTime()) && time.toISOString() === key
+}
+
 /**
  * Where a cursor says a page ended, for the order of the request; `undefined`
  * when it is no cursor of this service, or one made for another order. A
@@ -354,9 +400,12 @@ export function positionIn(cursor: string, sort: ListingSort): ListingPosition |
   if (typeof id !== 'string' || !UUID.test(id)) return undefined
   const where: ListingPosition = { key: null, id: id.toLowerCase() }
   if (key === null) return sortKeys[sort.field].nullable ? where : undefined
-  if (typeof key !== 'string' || key.length > MAX_CURSOR_LENGTH) return undefined
-  if (sortKeys[sort.field].time && !dayOrTime.safeParse(key).success) return undefined
-  return { key, id: id.toLowerCase() }
+  // Text is compared with a column, so it must be what a column can hold: a null character was a 500 too.
+  if (typeof key !== 'string' || key.length > MAX_CURSOR_LENGTH || unstorable(key) !== undefined) {
+    return undefined
+  }
+  if (sortKeys[sort.field].time && !timeOfACursor(key)) return undefined
+  return { key, id: where.id }
 }
 
 // ---- What the service is asked ----

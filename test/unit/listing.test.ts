@@ -335,6 +335,66 @@ describe('the cursor of a listing', () => {
     ).toEqual({ key: null, id: id(1) })
   })
 
+  test('is refused when its key holds a null character, which no column of the store keeps', () => {
+    // The key is compared with a column, whatever a client wrote into it: on every field of text the store refused the character and the route was a 500.
+    for (const field of listingSortFields.filter((it) => it !== 'updated' && it !== 'created')) {
+      for (const direction of ['asc', 'desc'] as const) {
+        const sort: ListingSort = { field, direction }
+        for (const key of ['a\u0000b', '\u0000', 'applications/checkout/\u0000', 'v\u00001']) {
+          expect(
+            positionIn(cursorOf({ sort: spelled(sort), key, id: id(1) }), sort),
+            `${spelled(sort)} with ${JSON.stringify(key)}`,
+          ).toBeUndefined()
+        }
+        // The same key without the character is a cursor.
+        expect(
+          positionIn(cursorOf({ sort: spelled(sort), key: 'a', id: id(1) }), sort),
+          spelled(sort),
+        ).toEqual({ key: 'a', id: id(1) })
+      }
+    }
+  })
+
+  test('is refused when its time is not one as the service writes it', () => {
+    for (const sort of [
+      { field: 'updated', direction: 'desc' },
+      { field: 'created', direction: 'asc' },
+    ] as const) {
+      for (const key of [
+        // Each is a time to Zod, which read the key before; the store refused each, and the route was a 500.
+        '2026-11-01T10:00:00+18:00',
+        '2026-11-01T10:00:00-23:59',
+        '0000-01-01T00:00:00.000Z',
+        '0000-12-31T23:59:59.999Z',
+        // Not as `toISOString()` writes a time: no cursor of this service names one.
+        '2026-11-01',
+        '2026-11-01T10:00:00Z',
+        '2026-11-01T10:00:00.000+02:00',
+        '2026-11-01T10:00:00.000000Z',
+        '2026-02-30T00:00:00.000Z',
+        '2026-11-01T10:00:60.000Z',
+        ' 2026-11-01T10:00:00.000Z',
+      ]) {
+        expect(
+          positionIn(cursorOf({ sort: spelled(sort), key, id: id(1) }), sort),
+          key,
+        ).toBeUndefined()
+      }
+      // What the service writes: a time of the first year and of the last, to the millisecond and in UTC.
+      for (const key of [
+        '0001-01-01T00:00:00.000Z',
+        '2026-11-01T10:00:00.000Z',
+        '2026-11-01T10:00:00.123Z',
+        '9999-12-31T23:59:59.999Z',
+      ]) {
+        expect(positionIn(cursorOf({ sort: spelled(sort), key, id: id(1) }), sort), key).toEqual({
+          key,
+          id: id(1),
+        })
+      }
+    }
+  })
+
   test('gives the value a field sorts by, and null where a document has none', () => {
     const [document] = at(1, {
       milestone: 'v2',
@@ -496,6 +556,10 @@ describe('a day or a date and a time', () => {
       '2026-11-01T10:00:00+02:00',
       '2026-11-30T23:59:59-05:30',
       '2024-02-29',
+      // The first year the store keeps, and a year it writes with fewer digits than four in speech.
+      '0001-01-01',
+      '0999-12-31',
+      '0001-01-01T00:00:00.000Z',
     ]) {
       expect(dayOrTime.safeParse(value).success, value).toBe(true)
     }
@@ -509,9 +573,23 @@ describe('a day or a date and a time', () => {
       '2026-11-01 10:00:00Z',
       'yesterday',
       '2026-11-01T10:00:00Z ',
+      // The year 0000 is a year to Zod and to JavaScript; the store refused it and the route was a 500.
+      '0000-01-01',
+      '0000-12-31',
+      '0000-01-01T00:00:00Z',
+      '0000-01-01T00:00:00.000Z',
     ]) {
       expect(dayOrTime.safeParse(value).success, value).toBe(false)
     }
+  })
+
+  test('says of the year 0000 that the store does not keep it', () => {
+    expect(dayOrTime.safeParse('0000-01-01').error?.issues).toEqual([
+      expect.objectContaining({
+        code: 'custom',
+        message: 'names the year 0000, which the store does not keep. Its first year is 0001',
+      }),
+    ])
   })
 })
 
@@ -649,6 +727,42 @@ describe('the query of the listing', () => {
     }
     expect(issuesOf({ q: 'x'.repeat(200) })).toEqual([])
     expect(issuesOf({ q: '  pay  ' })).toEqual([])
+  })
+
+  test('refuses a milestone that is blank, as the header refuses a milestone that is empty', () => {
+    for (const milestone of ['', '   ', '\t\n']) {
+      expect(issuesOf({ milestone }), JSON.stringify(milestone)).toEqual([
+        ['milestone', 'is empty'],
+      ])
+      // Among several values, the one at fault is named by its place.
+      expect(issuesOf({ milestone: ['v2', '  '] })).toEqual([['milestone.1', 'is empty']])
+    }
+    expect(issuesOf({ milestone: 'v2' })).toEqual([])
+    expect(issuesOf({ milestone: ['v2', 'V1'] })).toEqual([])
+  })
+
+  test('refuses a time in the year 0000 on both parameters of time, naming the parameter', () => {
+    const message = 'names the year 0000, which the store does not keep. Its first year is 0001'
+    expect(issuesOf({ updated_after: '0000-01-01' })).toEqual([['updated_after', message]])
+    expect(issuesOf({ updated_before: '0000-12-31T23:59:59Z' })).toEqual([
+      ['updated_before', message],
+    ])
+    // The other parameter is not said to disagree with it.
+    expect(issuesOf({ updated_after: '0000-01-01', updated_before: '0001-01-01' })).toEqual([
+      ['updated_after', message],
+    ])
+    expect(issuesOf({ updated_after: '0001-01-01', updated_before: '0002-01-01' })).toEqual([])
+    // The folders take the same filters.
+    const folderIssues = (query: Record<string, string>) => {
+      const read = listFoldersQuery.safeParse(query)
+      return read.success
+        ? []
+        : read.error.issues.map((issue) => [[...issue.path].join('.'), issue.message] as const)
+    }
+    expect(
+      folderIssues({ collection: 'applications/checkout', updated_after: '0000-01-01' }),
+    ).toEqual([['updated_after', message]])
+    expect(folderIssues({ path: 'applications/checkout', updated_after: '0001-01-01' })).toEqual([])
   })
 
   test('refuses a sort it does not know, saying what it knows', () => {

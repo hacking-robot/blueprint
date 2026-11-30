@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'bun:test'
+import { cursorOf } from '../../src/domain/cursor'
 import type { DocumentView } from '../../src/domain/documents'
+import { NOT_A_CURSOR } from '../../src/domain/listing'
 import { problemTypes } from '../../src/domain/problems'
 import { createTestApp, HUMANS } from '../helpers/app'
 import { basicCredentials } from '../helpers/auth'
@@ -312,6 +314,82 @@ describe('the listing', () => {
     expect(reused.status).toBe(400)
     expect((await errorsOf(reused))[0]?.[0]).toBe('query.cursor')
     expect(await idsOf(app, `limit=2&sort=title:asc&cursor=${first.next_cursor}`)).toEqual([2, 7])
+  })
+
+  test('refuses a cursor whose key the store could not compare: a null character, or a time the store does not keep', async () => {
+    const { app } = seeded()
+    const id = idOf(1)
+    const crafted = [
+      // On every field of text, in both directions of the comparison: the store refuses a null character.
+      ...[
+        'path:asc',
+        'title:desc',
+        'milestone:asc',
+        'type:asc',
+        'status:desc',
+        'stage:asc',
+      ].flatMap((sort) => ['a\u0000b', '\u0000'].map((key) => ({ sort, key, id }))),
+      // A time as Zod reads it and the store refused it: an offset beyond 15:59, and the year 0000.
+      // And a time that is not as the service writes one, which no cursor of this service names.
+      ...['updated:desc', 'created:asc'].flatMap((sort) =>
+        [
+          '2026-11-01T10:00:00+18:00',
+          '2026-11-01T10:00:00-23:59',
+          '0000-01-01T00:00:00.000Z',
+          '2026-11-01',
+          '2026-11-01T10:00:00Z',
+        ].map((key) => ({ sort, key, id })),
+      ),
+    ]
+    for (const { sort, key, id } of crafted) {
+      const how = `${sort} with ${JSON.stringify(key)}`
+      const response = await app.request(
+        `/v1/documents?sort=${sort}&cursor=${encodeURIComponent(cursorOf({ sort, key, id }))}`,
+        { headers: asAlice() },
+      )
+      expect(response.status, how).toBe(400)
+      expect(await errorsOf(response), how).toEqual([['query.cursor', NOT_A_CURSOR]])
+    }
+    // A cursor the service made, with a time as it writes one, is read: the page after the two newest.
+    const first = (await (
+      await app.request('/v1/documents?limit=2&sort=updated:desc', { headers: asAlice() })
+    ).json()) as Page
+    expect(await idsOf(app, `limit=2&sort=updated:desc&cursor=${first.next_cursor}`)).toEqual([
+      2, 4,
+    ])
+  })
+
+  test('refuses a time in the year 0000 and a milestone that is blank, on both routes', async () => {
+    const { app } = seeded()
+    const noYear = 'names the year 0000, which the store does not keep. Its first year is 0001'
+    for (const route of [
+      '/v1/documents',
+      '/v1/documents/folders?collection=applications/checkout',
+    ]) {
+      for (const parameter of ['updated_after', 'updated_before']) {
+        const [path, query] = route.split('?') as [string, string | undefined]
+        const response = await app.request(
+          `${path}?${query === undefined ? '' : `${query}&`}${parameter}=0000-01-01`,
+          { headers: asAlice() },
+        )
+        expect(response.status, `${route} ${parameter}`).toBe(400)
+        expect(await errorsOf(response)).toEqual([[`query.${parameter}`, noYear]])
+      }
+    }
+    // The first year is read, as before.
+    expect(
+      (await app.request('/v1/documents?updated_before=0001-01-01', { headers: asAlice() })).status,
+    ).toBe(200)
+    // A milestone that is blank is empty, as the header refuses it; the empty string was refused already. Among several, the one at fault is named by its place.
+    expect(
+      await errorsOf(await app.request('/v1/documents?milestone=%20', { headers: asAlice() })),
+    ).toEqual([['query.milestone', 'is empty']])
+    expect(
+      await errorsOf(
+        await app.request('/v1/documents?milestone=v2&milestone=%20', { headers: asAlice() }),
+      ),
+    ).toEqual([['query.milestone.1', 'is empty']])
+    expect(await idsOf(app, 'milestone=v2&sort=path')).toEqual([1])
   })
 
   test('walks from page to page following next_cursor, without repeating or skipping a document', async () => {

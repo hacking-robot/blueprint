@@ -22,15 +22,22 @@ const refusing = (schema: z.ZodString, fault: (value: string) => string | undefi
 const HALF_OF_A_PAIR =
   'is not text the service can keep as it was sent: a character is half of a pair'
 
+/**
+ * Why a text cannot go into a column or a JSON value of the store; `undefined`
+ * when it can. PostgreSQL refuses a null character, and half of a surrogate
+ * pair would come back changed. For text that reaches the store outside a
+ * schema too, as the key of a cursor does (R1.7).
+ */
+export function unstorable(value: string): string | undefined {
+  return value.includes('\u0000')
+    ? 'contains a null character, which cannot be stored'
+    : LONE_SURROGATE.test(value)
+      ? HALF_OF_A_PAIR
+      : undefined
+}
+
 /** Text a column or a JSON value of the store holds: PostgreSQL refuses a null character, and half of a surrogate pair would come back changed. */
-export const storable = (schema: z.ZodString) =>
-  refusing(schema, (value) =>
-    value.includes('\u0000')
-      ? 'contains a null character, which cannot be stored'
-      : LONE_SURROGATE.test(value)
-        ? HALF_OF_A_PAIR
-        : undefined,
-  )
+export const storable = (schema: z.ZodString) => refusing(schema, unstorable)
 
 /** Text that becomes the bytes of a file. A null character is a byte like any other; half of a surrogate pair would be written as another character in its place. */
 export const wholeCharacters = (schema: z.ZodString) =>
