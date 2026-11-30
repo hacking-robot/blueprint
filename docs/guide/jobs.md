@@ -4,7 +4,7 @@ Every write that changes a document, every move and every restoring puts a job o
 
 This page shows the three operations on jobs, and what a worker does to them. Every answer shown is the one the service gives: a test sends every request and runs every command that has its output shown, against a real service, a real database and a real object store. A value in angle brackets, such as `<token>`, changes from one run to the next.
 
-The worker is the same image as the API, started with `ROLE=worker`. Inside the API, `ROLE=all` runs it in the same process: that is the default, and what `bun run dev` starts. To empty a queue once, from a shell or from a one-off container, `bun run worker` runs a worker until no job is due, then exits and says what it did. The pages below use it to show what the worker does.
+The worker is the same image as the API, started with `ROLE=worker`. Inside the API, `ROLE=all` runs it in the same process: that is the default, and what `bun run dev` starts. To empty a queue once, from a shell or from a one-off container, `bun run worker` runs a worker until no job is due, then exits and says what it did. Stopped with Ctrl-C before then, it gives a job in hand back, as a worker that stops always does, and says so. The pages below use it to show what the worker does.
 
 ## 1. A client that may read jobs
 
@@ -139,7 +139,7 @@ bun run worker
 1 job: 1 done.
 ```
 
-The job is done, at its first attempt, and no longer says when a worker may take it:
+The job is done, at its first attempt, and says when it ended:
 
 ```http
 GET /v1/jobs/<keys.job.id>
@@ -194,7 +194,7 @@ A write that makes a new version puts a job for that version. A worker passes ov
 
 ## 4. A job that cannot be done is dead, and says why
 
-An attempt fails when the file cannot be read, because the object store cannot be reached or the file is not there. It fails too when the file trips a limit: a job that runs longer than `JOB_TIMEOUT_SECONDS` (30 by default) is stopped, and so is one that takes more than `JOB_MEMORY_LIMIT_MB` (2,048 by default). The memory is read while the job runs, in the process, and once its file is read, in the heap of the job's own thread, since memory the job reuses does not show in the first. A failed job is tried again, after 5 seconds, 30 seconds, 2 minutes and 10 minutes. The fifth failed attempt makes it `dead`, and its document `failed`.
+An attempt fails when the file cannot be read: the object store cannot be reached, the file is not there, or the read is not done within `JOB_TIMEOUT_SECONDS` (30 by default). It fails too when the file trips a limit: a parse that runs longer than `JOB_TIMEOUT_SECONDS` is stopped, and so is one that takes more than `JOB_MEMORY_LIMIT_MB` (2,048 by default). A read or a parse that is stopped fails the attempt like any other, and `last_error` says which it was. The memory is read while the job runs, in the process, and once its file is read, in the heap of the job's own thread, since memory the job reuses does not show in the first. A failed job is tried again, after 5 seconds, 30 seconds, 2 minutes and 10 minutes. The fifth failed attempt makes it `dead`, and its document `failed`.
 
 To see it, write a second document and run the worker with the object store out of reach. `--backoff 0` makes the five attempts follow at once; without it they take about twelve minutes.
 

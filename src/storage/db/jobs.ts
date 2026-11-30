@@ -258,6 +258,9 @@ export async function finishJob(
       .update(documents)
       .set({ indexStatus: 'indexed', indexedRevision: row.payload.revision })
       .where(eq(documents.id, row.payload.document_id))
+  } else if (outcome.kind === 'done') {
+    // Nothing was written, so the document is deleted or has left the revision. One that has left it shows the state of its newer job already, and is left alone; one that is deleted is no longer being indexed, and must not say so for as long as it stays deleted.
+    await putDocumentBack(db, row.payload, 'pending')
   } else if (outcome.kind === 'dead') {
     await putDocumentBack(db, row.payload, 'failed')
   } else if (outcome.kind === 'retry' || outcome.kind === 'released') {
@@ -268,10 +271,11 @@ export async function finishJob(
 
 /**
  * Puts the document of a job back among those that wait for the indexer, or
- * marks it failed. Only a document that is not deleted, is at the revision of
- * the job, and shows `indexing`: one that was written meanwhile waits for the
- * job of its new revision already, and a deleted one is left as the deletion
- * left it.
+ * marks it failed. Only a document that is at the revision of the job and
+ * shows `indexing`: one that was written meanwhile waits for the job of its
+ * new revision already. A deleted document is set too: nothing holds its job
+ * any more, and the deletion changed only `deleted_at`, so `indexing` would
+ * otherwise stay for as long as the document is deleted.
  */
 async function putDocumentBack(
   db: Executor,
@@ -286,15 +290,15 @@ async function putDocumentBack(
         eq(documents.id, payload.document_id),
         eq(documents.currentRevision, payload.revision),
         eq(documents.indexStatus, 'indexing'),
-        isNull(documents.deletedAt),
       ),
     )
 }
 
 /**
  * Puts a dead job back on the queue, as a new one: its attempts start again
- * and it is due at once, and its document waits again. Answers the job;
- * `undefined` when no dead job has the id. In the transaction of the caller.
+ * and it is due at once, and its document waits again, deleted or not, since
+ * the state of a document follows its job. Answers the job; `undefined` when
+ * no dead job has the id. In the transaction of the caller.
  */
 export async function retryDeadJob(
   db: Executor,
@@ -315,7 +319,6 @@ export async function retryDeadJob(
         eq(documents.id, row.payload.document_id),
         eq(documents.currentRevision, row.payload.revision),
         eq(documents.indexStatus, 'failed'),
-        isNull(documents.deletedAt),
       ),
     )
   return toJob(row)

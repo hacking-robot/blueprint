@@ -149,8 +149,17 @@ export class S3BlobStore {
     }
   }
 
-  /** The blob under `key`, or `undefined` when there is none. The caller must read or cancel `body`. */
-  async get(key: string, options: { versionId?: string } = {}): Promise<StoredBlob | undefined> {
+  /**
+   * The blob under `key`, or `undefined` when there is none. The caller must
+   * read or cancel `body`. With `signal`, the request is ended when the signal
+   * is aborted, by an `AbortError`: the client has no limit of its own on the
+   * time a request may take once it is connected, so a caller that must not
+   * wait for a store that never answers bounds it this way.
+   */
+  async get(
+    key: string,
+    options: { versionId?: string; signal?: AbortSignal } = {},
+  ): Promise<StoredBlob | undefined> {
     try {
       const output = await this.client.send(
         new GetObjectCommand({
@@ -160,6 +169,7 @@ export class S3BlobStore {
           ChecksumMode: 'ENABLED',
           ...(options.versionId === undefined ? {} : { VersionId: options.versionId }),
         }),
+        options.signal === undefined ? undefined : { abortSignal: options.signal },
       )
       return {
         body: Readable.toWeb(output.Body as Readable) as ReadableStream<Uint8Array>,

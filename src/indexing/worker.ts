@@ -28,8 +28,10 @@ import type { Derive, DeriveLimits, DeriveOutcome } from './derive-thread'
  * backoff; the fifth makes it dead, with its last error.
  *
  * A job is ended from outside its own code at every step that can take long:
- * the file is parsed in a thread that this loop can end (`derive-thread.ts`),
- * and the limits come from `JOB_TIMEOUT_SECONDS` and `JOB_MEMORY_LIMIT_MB`.
+ * the read of the file from the object store is bounded by the time limit, and
+ * the file is parsed in a thread that this loop can end
+ * (`derive-thread.ts`). The limits come from `JOB_TIMEOUT_SECONDS` and
+ * `JOB_MEMORY_LIMIT_MB`.
  */
 
 /**
@@ -103,6 +105,16 @@ type Work =
   /** The worker stops, or no longer holds the job. */
   | { readonly kind: 'stopped' }
 
+/**
+ * The read of the file of the job in hand. It is ended by the time limit of
+ * the job, and by `stop()` or the loss of the job; `timedOut` says which, and
+ * a read that the worker ended makes the job given back, not failed.
+ */
+interface Reading {
+  readonly controller: AbortController
+  timedOut: boolean
+}
+
 /** The job is no longer this worker's: its lease passed and another worker gave it back. */
 class JobGivenAway extends Error {
   constructor(id: string) {
@@ -139,6 +151,8 @@ export function createWorker(deps: WorkerDependencies): Worker {
   let whenStopped: Promise<void> | undefined
   let resolveStopped: (() => void) | undefined
   let wake: (() => void) | undefined
+  /** The read of the file of the job in hand, while one waits for the store: what `stop()` ends. */
+  let reading: Reading | undefined
   /** How many attempts were made. */
   let attempts = 0
   /**
@@ -173,11 +187,15 @@ export function createWorker(deps: WorkerDependencies): Worker {
       }
     })
 
-  const named = (job: JobRecord) => ({
+  /**
+   * What names a job in a log line: as it was taken, so with the state it had
+   * then, unless the line says how the job ended and gives that state.
+   */
+  const named = (job: JobRecord, status: JobRecord['status'] = job.status) => ({
     job_id: job.id,
     document_id: job.payload.document_id,
     revision: job.payload.revision,
-    status: job.status,
+    status,
     attempts: job.attempts,
   })
 
@@ -191,7 +209,11 @@ export function createWorker(deps: WorkerDependencies): Worker {
    * is at, and a link written relative to the document resolves from the
    * folder it is in now.
    */
-  const prepare = async (job: JobRecord, lost: { value: boolean }): Promise<Work> => {
+  const prepare = async (
+    job: JobRecord,
+    lost: { value: boolean },
+    read: Reading,
+  ): Promise<Work> => {
     const { document_id: documentId, revision } = job.payload
     const document = await findDocument(database.db, { id: documentId })
     if (document === undefined) return { kind: 'passed', why: 'missing' }
@@ -209,9 +231,16 @@ export function createWorker(deps: WorkerDependencies): Worker {
         error: `The path of the document names no kind of file the indexer knows: ${document.path}`,
       }
     }
+    if (lost.value || !running) return { kind: 'stopped' }
+    // The read is bounded by the time limit too. The client has no limit of its own once it is connected, and a store that takes the connection and never answers would hold the one job at a time of this worker for as long as its lease is renewed.
+    const bound = setTimeout(() => {
+      read.timedOut = true
+      read.controller.abort()
+    }, deps.limits.timeoutMs)
+    reading = read
     let bytes: Uint8Array
     try {
-      const blob = await deps.blobs.get(blobKey(version.sha256))
+      const blob = await deps.blobs.get(blobKey(version.sha256), { signal: read.controller.signal })
       if (blob === undefined) {
         return {
           kind: 'failed',
@@ -220,10 +249,21 @@ export function createWorker(deps: WorkerDependencies): Worker {
       }
       bytes = new Uint8Array(await new Response(blob.body).arrayBuffer())
     } catch (error) {
+      if (read.controller.signal.aborted) {
+        return read.timedOut
+          ? {
+              kind: 'failed',
+              error: `The file of version ${revision} was not read from the object store within ${seconds(deps.limits.timeoutMs)}`,
+            }
+          : { kind: 'stopped' }
+      }
       return {
         kind: 'failed',
         error: `The file of version ${revision} could not be read from the object store: ${errorOf(error)}`,
       }
+    } finally {
+      clearTimeout(bound)
+      reading = undefined
     }
     // What the store gives back is what was indexed: a file that is not the one the version was written from would be indexed under wrong offsets.
     if (sha256Hex(bytes) !== version.sha256) {
@@ -277,8 +317,8 @@ export function createWorker(deps: WorkerDependencies): Worker {
           if (!mine) throw new JobGivenAway(job.id)
         })
         const context = { ...named(job), error: work.error }
-        if (dead) logger.error(context, 'job dead: its last attempt failed')
-        else logger.warn({ ...context, next }, 'job failed; it is tried again')
+        if (dead) logger.error({ ...context, status: 'dead' }, 'job dead: its last attempt failed')
+        else logger.warn({ ...context, status: 'pending', next }, 'job failed; it is tried again')
         return dead ? 'dead' : 'waiting'
       }
       if (work.kind === 'stopped') {
@@ -286,39 +326,43 @@ export function createWorker(deps: WorkerDependencies): Worker {
           const mine = await finishJob(tx, held, { kind: 'released' }, now)
           if (!mine) throw new JobGivenAway(job.id)
         })
-        logger.info(named(job), 'job given back: the worker stops')
+        logger.info(named(job, 'pending'), 'job given back: the worker stops')
         return 'given-back'
       }
-      await database.db.transaction(async (tx) => {
-        let indexed = false
-        if (work.kind === 'indexed') {
-          const replaced = await replaceDerived(tx, {
-            documentId: job.payload.document_id,
-            revision: job.payload.revision,
-            derived: work.derived,
-          })
-          // `superseded`, `deleted` or `missing`: the document changed while its file was parsed, and nothing stands to be written.
-          indexed = replaced === 'written'
-        }
-        const mine = await finishJob(tx, held, { kind: 'done', indexed }, now)
+      // What became of the rows of the revision, for the log: written, or why not.
+      const written = await database.db.transaction(async (tx) => {
+        // `superseded`, `deleted` or `missing`: the document changed while its file was parsed, and nothing stands to be written.
+        const replaced =
+          work.kind === 'indexed'
+            ? await replaceDerived(tx, {
+                documentId: job.payload.document_id,
+                revision: job.payload.revision,
+                derived: work.derived,
+              })
+            : 'nothing'
+        const mine = await finishJob(
+          tx,
+          held,
+          { kind: 'done', indexed: replaced === 'written' },
+          now,
+        )
         if (!mine) throw new JobGivenAway(job.id)
+        return replaced
       })
       logger.info(
-        work.kind === 'indexed'
+        work.kind === 'indexed' && written === 'written'
           ? {
-              ...named(job),
+              ...named(job, 'done'),
               indexed: true,
               sections: work.derived.sections.length,
               links: work.derived.links.length,
               chunks: work.derived.chunks.length,
             }
           : {
-              ...named(job),
+              ...named(job, 'done'),
               indexed: false,
-              why:
-                work.kind === 'passed'
-                  ? work.why
-                  : 'the document changed while its file was parsed',
+              // A job that had nothing to write says why it had nothing; one whose file gave rows says why they were not written.
+              why: work.kind === 'passed' ? work.why : written,
             },
         'job done',
       )
@@ -335,8 +379,9 @@ export function createWorker(deps: WorkerDependencies): Worker {
     const held = { id: job.id, worker: id }
     attempts += 1
     const began = performance.now()
-    // Whether the store still has the job as held by this worker; a heartbeat that finds it does not stops the parse.
+    // Whether the store still has the job as held by this worker; a heartbeat that finds it does not stops the parse and the read.
     const lost = { value: false }
+    const read: Reading = { controller: new AbortController(), timedOut: false }
     let finished = false
     const renew = async (): Promise<void> => {
       try {
@@ -345,6 +390,7 @@ export function createWorker(deps: WorkerDependencies): Worker {
         if (finished) return
         if (!mine.includes(job.id)) {
           lost.value = true
+          read.controller.abort()
           deps.derive.abort()
         }
       } catch (error) {
@@ -356,7 +402,7 @@ export function createWorker(deps: WorkerDependencies): Worker {
     }
     const heartbeat = setInterval(() => void renew(), Math.max(Math.floor(leaseMs / 3), 1))
     try {
-      const work = await prepare(job, lost)
+      const work = await prepare(job, lost, read)
       finished = true
       const ended =
         work.kind === 'stopped' || !running
@@ -377,7 +423,7 @@ export function createWorker(deps: WorkerDependencies): Worker {
       releaseStaleJobs(tx, { staleBefore: new Date(now.getTime() - leaseMs), now }),
     )
     if (given.length > 0) {
-      logger.warn({ jobs: given.map(named) }, 'jobs given back whose worker stopped')
+      logger.warn({ jobs: given.map((job) => named(job)) }, 'jobs given back whose worker stopped')
     }
     const job = await database.db.transaction((tx) => claimJob(tx, { worker: id, now: clock() }))
     if (job === undefined) return false
@@ -437,6 +483,8 @@ export function createWorker(deps: WorkerDependencies): Worker {
     async stop(): Promise<void> {
       if (!running) return
       running = false
+      // What waits for a store is ended: the read, then the parse.
+      reading?.controller.abort()
       deps.derive.abort()
       wake?.()
       await whenStopped

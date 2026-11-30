@@ -246,6 +246,25 @@ describe('S3BlobStore.get and stat', () => {
     )
   })
 
+  test('ends a read when its signal is aborted, and sends no request for a signal aborted before the send', async () => {
+    // The client has no limit of its own on the time a request takes once it is connected, so the worker of the indexer bounds the read of a file this way (D-11). A request in flight is ended the same way: the tests of the worker show it against a store that never answers.
+    await withStub(
+      () => stored,
+      async ({ store, requests }) => {
+        await expect(store.get(KEY, { signal: AbortSignal.abort() })).rejects.toMatchObject({
+          name: 'AbortError',
+        })
+        expect(requests).toEqual([])
+
+        const controller = new AbortController()
+        const reading = store.get(KEY, { signal: controller.signal })
+        controller.abort()
+        await expect(reading).rejects.toMatchObject({ name: 'AbortError' })
+        expect(requests).toEqual([])
+      },
+    )
+  })
+
   test('answers undefined for a missing blob instead of failing', async () => {
     await withStub(
       () => ({ status: 404 }),

@@ -17,6 +17,8 @@ import { createDatabase } from '../src/storage/db'
 // The limits of a job come from the environment, as for the service
 // (`JOB_TIMEOUT_SECONDS`, `JOB_MEMORY_LIMIT_MB`). `--backoff` makes a failed
 // job wait that many milliseconds, and no more, before it is tried again.
+// Stopped with Ctrl-C or SIGTERM, it stops as the service does: a job in hand
+// is given back as it was taken, its attempt unspent.
 // The exit code is 0 whatever became of the jobs: a job that is dead is in the
 // line, and in `GET /v1/jobs?status=dead`. It is 1 when the queue could not
 // be emptied at all.
@@ -85,6 +87,19 @@ const worker = createWorker({
   },
   ...(backoff === undefined ? {} : { backoff: () => backoff as number }),
 })
+
+/**
+ * Stopped from the outside, the worker stops first and the job in hand is
+ * given back. The process would otherwise end where it stood, and the job
+ * would stay held until its lease passed, with its attempt spent: five
+ * interrupts of one job would make it dead.
+ */
+const stop = (signal: NodeJS.Signals): void => {
+  console.error(`${signal}: stopping; a job in hand is given back`)
+  void worker.stop()
+}
+process.on('SIGINT', stop)
+process.on('SIGTERM', stop)
 
 try {
   const summary = await worker.run({ untilEmpty: true })

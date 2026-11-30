@@ -122,12 +122,26 @@ const SETTLE_POLL_MS = 25
 const CALM_POLLS = 4
 const STILL_GOING_DOWN = 1024 * 1024
 
+/**
+ * How long a new thread is given to load the pipeline, at the least. The time
+ * limit of a job bounds its parse, and one set low for small files must not
+ * make every job fail on a machine where the pipeline loads more slowly than
+ * that: a cold thread takes about 200 ms on the development laptop, and took
+ * 500 to 800 ms on a runner of GitHub under coverage.
+ */
+export const THREAD_START_MS = 10_000
+
 export interface DeriveThreadOptions {
   /**
    * The file loaded as the thread. A test gives one that fails, to see what
    * the worker makes of a thread that does not start.
    */
   readonly entry?: URL
+  /**
+   * How long a new thread is given to load the pipeline, at the least. A test
+   * passes a short one, with a thread that never says it is ready.
+   */
+  readonly startMs?: number
 }
 
 export function createDeriveThread(options: DeriveThreadOptions = {}): Derive {
@@ -187,7 +201,10 @@ export function createDeriveThread(options: DeriveThreadOptions = {}): Derive {
     aborted = false
     let started = kept
     kept = undefined
-    if (started === undefined) started = await start(limits.timeoutMs)
+    // The time limit of the job is for the parse. It is kept for the start when it is the longer one, since a limit set for large files says the machine is slow.
+    if (started === undefined) {
+      started = await start(Math.max(limits.timeoutMs, options.startMs ?? THREAD_START_MS))
+    }
     // The thread is known to exist from here on, and is this parse's to end.
     const worker = started
     if (worker === undefined) {

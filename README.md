@@ -23,7 +23,7 @@ bun run dev                 # the whole stack, in the foreground; Ctrl-C stops i
 
 The service listens on <http://localhost:3000>. An edit to a source file
 restarts it. `/docs` shows the API, and `/readyz` says whether the database and
-the object store answer.
+the object store answer, and whether the queue of indexing jobs is keeping up.
 
 Every route under `/v1` needs a service token or an account, except
 `GET /v1/openapi.json`, which serves the reference. Make the first token, and
@@ -47,7 +47,8 @@ and `bun run compose:down` removes the containers and keeps their volumes.
   or on MCP. It starts with the [quick start](docs/guide/quick-start.md), from
   an empty checkout to the first calls, and has pages on
   [collections](docs/guide/collections.md), [documents](docs/guide/documents.md),
-  [versions](docs/guide/versions.md) and [listing](docs/guide/listing.md).
+  [versions](docs/guide/versions.md), [listing](docs/guide/listing.md),
+  [lifecycle](docs/guide/lifecycle.md) and [jobs](docs/guide/jobs.md).
 - [The user manual](docs/manual/index.md) is for the people who use the portal.
   It is written with the portal, screen by screen.
 - The API reference describes every operation with an example of a request and

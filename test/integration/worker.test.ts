@@ -1,7 +1,8 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test'
+import { createServer, type Socket } from 'node:net'
 import { join } from 'node:path'
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from '@testcontainers/postgresql'
-import { pino } from 'pino'
+import { type Logger, pino } from 'pino'
 import { createApp } from '../../src/app'
 import type { Principal } from '../../src/domain/auth/principal'
 import {
@@ -225,6 +226,24 @@ async function rowsOf(documentId: string) {
     links: await listLinks(database.db, documentId),
     chunks: await listChunks(database.db, documentId),
   }
+}
+
+/** A logger that keeps what it is told, to read what a worker said of its jobs. */
+function recordingLogger(): { logger: Logger; said: () => Record<string, unknown>[] } {
+  const said: Record<string, unknown>[] = []
+  const note =
+    (level: number) =>
+    (fields: Record<string, unknown>, msg: string): void => {
+      said.push({ level, msg, ...fields })
+    }
+  const logger = {
+    child: () => logger,
+    debug: note(20),
+    info: note(30),
+    warn: note(40),
+    error: note(50),
+  } as unknown as Logger
+  return { logger, said: () => said }
 }
 
 /** A worker of the test: it looks often, and it is stopped after the test. */
@@ -754,6 +773,37 @@ describe('the queue', () => {
       await retryDeadJob(database.db, { id: '00000000-0000-7000-8000-000000000000', now: at }),
     ).toBeUndefined()
   })
+
+  test('sets the state of a deleted document as of any other, since nothing holds its job', async () => {
+    const doc = await createMarkdown(
+      'applications/checkout/prd/queue-deleted.md',
+      'Queue deleted',
+      '# Deleted\n\nText.',
+    )
+    const taken = await database.db.transaction((tx) =>
+      claimJob(tx, { worker: 'w_eight', now: new Date() }),
+    )
+    const held = { id: taken?.id ?? '', worker: 'w_eight' }
+    expect(await stateOf(doc.id)).toEqual({ index_status: 'indexing', indexed_revision: null })
+    await documents.delete(doc.id, alice, nextRequest())
+    // The job ends without writing, as the worker ends the job of a deleted document: none holds it any more.
+    expect(await finishJob(database.db, held, { kind: 'done', indexed: false }, new Date())).toBe(
+      true,
+    )
+    expect(await stateOf(doc.id)).toEqual({ index_status: 'pending', indexed_revision: null })
+
+    // A dead job put back: the document waits again, deleted or not.
+    await database.pool.query(`update jobs set status = 'dead', attempts = 5 where id = $1`, [
+      held.id,
+    ])
+    await database.pool.query(`update documents set index_status = 'failed' where id = $1`, [
+      doc.id,
+    ])
+    await database.db.transaction(async (tx) => {
+      await retryDeadJob(tx, { id: held.id, now: new Date() })
+    })
+    expect((await stateOf(doc.id)).index_status).toBe('pending')
+  })
 })
 
 describe('the worker', () => {
@@ -772,8 +822,9 @@ describe('the worker', () => {
     expect(await rowsOf(referrer.id)).toEqual({ sections: [], links: [], chunks: [] })
 
     const thread = createDeriveThread()
+    const log = recordingLogger()
     try {
-      await drain(workerWith(thread))
+      await drain(workerWith(thread, { logger: log.logger }))
     } finally {
       thread.end()
     }
@@ -787,6 +838,14 @@ describe('the worker', () => {
       lastError: null,
     })
     expect(job?.finishedAt).toBeDate()
+    // The log says of each job what became of it: both documents of the test were indexed.
+    expect(
+      log
+        .said()
+        .filter((line) => line.msg === 'job done')
+        .map((line) => line.indexed),
+    ).toEqual([true, true])
+    expect(log.said().some((line) => line.msg === 'job done' && line.job_id === job?.id)).toBe(true)
     expect(await stateOf(referrer.id)).toEqual({ index_status: 'indexed', indexed_revision: 1 })
     const rows = await rowsOf(referrer.id)
     expect(rows.sections.map((section) => section.headingText)).toEqual(['Referrer'])
@@ -871,10 +930,72 @@ describe('the worker', () => {
       await documents.delete(doc.id, alice, nextRequest())
       return realRows(request)
     })
-    await drain(workerWith(parser))
+    const log = recordingLogger()
+    await drain(workerWith(parser, { logger: log.logger }))
     expect(parser.requests).toHaveLength(1)
+    const [job] = await jobsOf(doc.id)
     expect(await jobsOf(doc.id)).toEqual([expect.objectContaining({ status: 'done' })])
     expect(await rowsOf(doc.id)).toEqual({ sections: [], links: [], chunks: [] })
+    // The file gave rows, and the log says that none was written, and why. Before the review it said `indexed: true` of this job.
+    expect(log.said().filter((line) => line.msg === 'job done')).toEqual([
+      expect.objectContaining({ job_id: job?.id, status: 'done', indexed: false, why: 'deleted' }),
+    ])
+  })
+
+  test('leaves a document deleted while its job was held saying that it waits, and not that a worker holds it', async () => {
+    const doc = await createMarkdown(
+      'applications/checkout/prd/worker-deleted-held.md',
+      'Worker deleted held',
+      '# Held\n\nText.',
+    )
+    const parser = scriptedDerive(async (request) => {
+      await documents.delete(doc.id, alice, nextRequest())
+      return realRows(request)
+    })
+    const log = recordingLogger()
+    await drain(workerWith(parser, { logger: log.logger }))
+    const [job] = await jobsOf(doc.id)
+    expect(await jobsOf(doc.id)).toEqual([expect.objectContaining({ status: 'done', attempts: 1 })])
+    expect(await rowsOf(doc.id)).toEqual({ sections: [], links: [], chunks: [] })
+    expect(log.said().filter((line) => line.msg === 'job done')).toEqual([
+      expect.objectContaining({ job_id: job?.id, status: 'done', indexed: false, why: 'deleted' }),
+    ])
+    // The deletion changed only the time of the deletion, so the state was `indexing` until the job said otherwise.
+    expect(await stateOf(doc.id)).toEqual({ index_status: 'pending', indexed_revision: null })
+    // The screen of the deleted documents reads the same over HTTP.
+    const listed = await app.request(
+      '/v1/documents?path=applications/checkout/prd&include_deleted=true&only_deleted=true',
+      { headers: asAlice() },
+    )
+    const shown = (await listed.json()) as { documents: { id: string; index_status: string }[] }
+    expect(shown.documents.filter((document) => document.id === doc.id)).toEqual([
+      expect.objectContaining({ id: doc.id, index_status: 'pending' }),
+    ])
+  })
+
+  test('and one whose worker vanished, deleted before another worker gave its job back', async () => {
+    const doc = await createMarkdown(
+      'applications/checkout/prd/worker-deleted-vanished.md',
+      'Worker deleted vanished',
+      '# Vanished\n\nText.',
+    )
+    const [job] = await jobsOf(doc.id)
+    await database.pool.query(
+      `update jobs set status = 'running', attempts = 1, locked_by = 'w_vanished', locked_at = now() - interval '1 minute' where id = $1`,
+      [job?.id],
+    )
+    await database.pool.query(`update documents set index_status = 'indexing' where id = $1`, [
+      doc.id,
+    ])
+    await documents.delete(doc.id, alice, nextRequest())
+    // The job is given back and taken, and passed as the job of a deleted document is.
+    await drain(workerWith(scriptedDerive(realRows), { leaseMs: 300 }))
+    expect(await findJob(database.db, job?.id ?? '')).toMatchObject({
+      status: 'done',
+      attempts: 2,
+      lastError: null,
+    })
+    expect((await stateOf(doc.id)).index_status).toBe('pending')
   })
 
   test('indexes a document again after a move inside its collection, where a relative link resolves from the new folder', async () => {
@@ -1376,6 +1497,61 @@ function unreachableStore(): S3BlobStore {
   })
 }
 
+/**
+ * An object store that takes the connection and then says nothing: what a
+ * store looks like behind a proxy that keeps the connection open, or on the
+ * far side of a network cut that left the socket half open. `answer` may
+ * write the head of an answer first, and then fall silent.
+ */
+async function silentStore(answer: (socket: Socket) => void = () => {}): Promise<{
+  store: S3BlobStore
+  close(): Promise<void>
+}> {
+  const sockets = new Set<Socket>()
+  const server = createServer((socket) => {
+    sockets.add(socket)
+    socket.on('close', () => sockets.delete(socket))
+    // A socket that is ended from here reports it as an error, which is nobody's to read.
+    socket.on('error', () => {})
+    answer(socket)
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  if (address === null || typeof address === 'string') throw new Error('no port')
+  return {
+    store: new S3BlobStore({
+      client: createS3Client({
+        endpoint: `http://127.0.0.1:${address.port}`,
+        region: LOCAL_S3_REGION,
+        accessKeyId: LOCAL_S3_CREDENTIALS.accessKeyId,
+        secretAccessKey: LOCAL_S3_CREDENTIALS.secretAccessKey,
+        forcePathStyle: true,
+        checksumMode: 'WHEN_SUPPORTED',
+      }),
+      bucket: BUCKET,
+      region: LOCAL_S3_REGION,
+      logger,
+    }),
+    close: async () => {
+      for (const socket of sockets) socket.destroy()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    },
+  }
+}
+
+/** `promise` as it settles, unless it does not within `ms`. */
+async function within<T>(ms: number, promise: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(`not settled within ${ms} ms`)), ms)
+  })
+  try {
+    return await Promise.race([promise, late])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 /** Runs a worker until the job is dead, and stops it. */
 async function untilDead(worker: Worker, id: string): Promise<void> {
   const running = worker.run()
@@ -1480,6 +1656,122 @@ describe('what fails a job, and what the worker does when it cannot reach a stor
     expect((await stateOf(doc.id)).index_status).toBe('failed')
   }, 60_000)
 
+  test('an object store that takes the connection and never answers: the read is ended at the time limit, and the job fails as any other', async () => {
+    const doc = await createMarkdown(
+      'applications/checkout/prd/worker-store-silent.md',
+      'Worker store silent',
+      '# Silent\n\nText.',
+    )
+    const [job] = await jobsOf(doc.id)
+    const id = job?.id ?? ''
+    const silent = await silentStore()
+    const parser = scriptedDerive(realRows)
+    const log = recordingLogger()
+    try {
+      // The lease of the worker is said all the while, so no other worker would give the job back: without the bound the read would wait for as long as the store stays silent.
+      await untilDead(
+        workerWith(parser, {
+          backoff: atOnce,
+          blobs: silent.store,
+          limits: { timeoutMs: 500, memoryLimitBytes: 2048 * MiB },
+          logger: log.logger,
+        }),
+        id,
+      )
+    } finally {
+      await silent.close()
+    }
+    // Each line says the job in the state it was left in, and not as it was taken: four attempts to be tried again, then the last.
+    expect(
+      log
+        .said()
+        .filter((line) => /job (failed|dead)/.test(line.msg as string))
+        .map((line) => [line.msg, line.status]),
+    ).toEqual([
+      ['job failed; it is tried again', 'pending'],
+      ['job failed; it is tried again', 'pending'],
+      ['job failed; it is tried again', 'pending'],
+      ['job failed; it is tried again', 'pending'],
+      ['job dead: its last attempt failed', 'dead'],
+    ])
+    expect(await findJob(database.db, id)).toMatchObject({
+      status: 'dead',
+      attempts: 5,
+      lastError: 'The file of version 1 was not read from the object store within 0.5 s',
+    })
+    expect(parser.requests).toEqual([])
+    expect((await stateOf(doc.id)).index_status).toBe('failed')
+  }, 60_000)
+
+  test('an object store that answers the head of the file and then falls silent: the same', async () => {
+    const doc = await createMarkdown(
+      'applications/checkout/prd/worker-store-truncated.md',
+      'Worker store truncated',
+      '# Truncated\n\nText.',
+    )
+    const [job] = await jobsOf(doc.id)
+    const id = job?.id ?? ''
+    // The head of an answer that promises a file of a megabyte, and then the first bytes of it.
+    const silent = await silentStore((socket) =>
+      socket.write(
+        'HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\nETag: "silent"\r\nContent-Type: text/markdown\r\n\r\n# The beginning\n',
+      ),
+    )
+    const parser = scriptedDerive(realRows)
+    try {
+      await untilDead(
+        workerWith(parser, {
+          backoff: atOnce,
+          blobs: silent.store,
+          limits: { timeoutMs: 500, memoryLimitBytes: 2048 * MiB },
+        }),
+        id,
+      )
+    } finally {
+      await silent.close()
+    }
+    expect(await findJob(database.db, id)).toMatchObject({
+      status: 'dead',
+      attempts: 5,
+      lastError: 'The file of version 1 was not read from the object store within 0.5 s',
+    })
+    expect(parser.requests).toEqual([])
+    expect(await rowsOf(doc.id)).toEqual({ sections: [], links: [], chunks: [] })
+  }, 60_000)
+
+  test('a worker that stops while the read waits for the store gives its job back at once', async () => {
+    const doc = await createMarkdown(
+      'applications/checkout/prd/worker-store-stop.md',
+      'Worker store stop',
+      '# Stop\n\nText.',
+    )
+    const [job] = await jobsOf(doc.id)
+    const id = job?.id ?? ''
+    const silent = await silentStore()
+    const worker = workerWith(scriptedDerive(realRows), { blobs: silent.store })
+    const running = worker.run()
+    try {
+      await until(
+        async () => (await findJob(database.db, id))?.status === 'running',
+        'the job to be taken',
+      )
+      // Far within the time limit of the job, which the limits of the test set at a minute: the read is ended, and not waited for.
+      await within(5_000, worker.stop())
+    } finally {
+      // Let the read fail for a worker that did not stop, so that the test ends.
+      await silent.close()
+      await running
+      started.delete(worker)
+    }
+    expect(await findJob(database.db, id)).toMatchObject({
+      status: 'pending',
+      attempts: 0,
+      lockedBy: null,
+      lastError: null,
+    })
+    expect(await stateOf(doc.id)).toEqual({ index_status: 'pending', indexed_revision: null })
+  }, 30_000)
+
   test('a file that is not UTF-8 is indexed by its title and its summary alone', async () => {
     const doc = (
       await documents.create(
@@ -1536,11 +1828,22 @@ describe('what fails a job, and what the worker does when it cannot reach a stor
       }
       return realRows(request)
     })
-    await drain(workerWith(parser))
+    const log = recordingLogger()
+    await drain(workerWith(parser, { logger: log.logger }))
     expect(calls).toBe(2)
-    expect((await jobsOf(doc.id)).map((job) => [job.status, job.attempts])).toEqual([
+    const jobs = await jobsOf(doc.id)
+    expect(jobs.map((job) => [job.status, job.attempts])).toEqual([
       ['done', 1],
       ['done', 1],
+    ])
+    expect(log.said().filter((line) => line.msg === 'job done')).toEqual([
+      expect.objectContaining({
+        job_id: jobs[0]?.id,
+        status: 'done',
+        indexed: false,
+        why: 'superseded',
+      }),
+      expect.objectContaining({ job_id: jobs[1]?.id, status: 'done', indexed: true }),
     ])
     expect(await stateOf(doc.id)).toEqual({ index_status: 'indexed', indexed_revision: 2 })
     // Nothing of the first version stands.
@@ -1798,4 +2101,56 @@ describe('the jobs as administrators see them, and readiness', () => {
       expect.objectContaining({ name: 'queue', ok: true }),
     ])
   })
+})
+
+describe('the script that empties the queue once', () => {
+  test('stopped from the outside while it holds a job, it gives the job back with its attempt unspent', async () => {
+    // A file the parser does not finish in the time limit of the script: the job is in hand for as long as the script runs.
+    const doc = await fileWith(
+      await createMarkdown(
+        'applications/checkout/prd/worker-script.md',
+        'Worker script',
+        '# Script\n\nText.',
+      ),
+      `${'['.repeat(200_000)}${']'.repeat(200_000)}`,
+    )
+    const [job] = await jobsOf(doc.id)
+    const id = job?.id ?? ''
+    // The script, as a shell or a one-off container runs it.
+    const child = Bun.spawn([process.execPath, 'scripts/worker.ts'], {
+      cwd: REPOSITORY,
+      env: {
+        NODE_ENV: 'test',
+        DATABASE_URL: container.getConnectionUri(),
+        S3_ENDPOINT: store.endpoint,
+        S3_REGION: LOCAL_S3_REGION,
+        S3_BUCKET: BUCKET,
+        S3_ACCESS_KEY_ID: LOCAL_S3_CREDENTIALS.accessKeyId,
+        S3_SECRET_ACCESS_KEY: LOCAL_S3_CREDENTIALS.secretAccessKey,
+      },
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+    try {
+      await until(
+        async () => (await findJob(database.db, id))?.status === 'running',
+        'the script to take the job',
+        30_000,
+      )
+      // What the stop of a container sends, and what Ctrl-C does.
+      child.kill('SIGTERM')
+      expect(await child.exited).toBe(0)
+    } finally {
+      if (child.exitCode === null) child.kill('SIGKILL')
+    }
+    const out = await new Response(child.stdout).text()
+    expect(out.trim()).toBe('1 job: 1 given back.')
+    // Without a handler of the signal the process would have ended where it stood: the job held until its lease passed, and its attempt spent.
+    expect(await findJob(database.db, id)).toMatchObject({
+      status: 'pending',
+      attempts: 0,
+      lockedBy: null,
+    })
+    expect(await stateOf(doc.id)).toEqual({ index_status: 'pending', indexed_revision: null })
+  }, 60_000)
 })
