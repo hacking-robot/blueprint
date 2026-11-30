@@ -2,10 +2,12 @@ import { createApp } from './app'
 import { type Config, ConfigError, loadConfig } from './config'
 import { createPasswordVerifier } from './domain/auth/accounts'
 import { parseStoredPassword } from './domain/auth/passwords'
+import { serverBodyLimit } from './domain/documents'
 import { problemResponse, problems } from './domain/problems'
 import { createLogger } from './obs/logger'
 import { createAuthService } from './services/auth/service'
 import { createCollectionService } from './services/collection/service'
+import { createDocumentService } from './services/document/service'
 import { S3BlobStore } from './storage/blob/s3'
 import { createS3Client } from './storage/blob/s3-client'
 import { createDatabase } from './storage/db'
@@ -53,6 +55,12 @@ async function main(): Promise<void> {
     region: config.s3.region,
     logger,
   })
+  const documents = createDocumentService({
+    database,
+    blobs,
+    documentBytes: config.limits.documentBytes,
+    logger,
+  })
   const readiness = createReadiness({
     database,
     objectStore: blobs,
@@ -65,13 +73,17 @@ async function main(): Promise<void> {
     readiness,
     auth,
     collections,
+    documents,
     verifyPassword,
+    documentBytes: config.limits.documentBytes,
     publicBaseUrl: config.publicBaseUrl,
   })
 
   const server = Bun.serve({
     port: config.port,
     idleTimeout: IDLE_TIMEOUT_SECONDS,
+    // A backstop above the limit the application sets itself (D-02). Above it Bun answers 413 on its own, without problem details.
+    maxRequestBodySize: serverBodyLimit(config.limits.documentBytes),
     fetch: app.fetch,
     // Errors here never reached the application, for example a request that is not valid HTTP.
     error: (error) => {

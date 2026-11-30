@@ -430,7 +430,7 @@ The header of a document names collections twice: in its own `collection` field,
 - A new document cannot be placed in an archived collection. The header is refused at its `collection` field, and the path of the document is where that is put right.
 - A document that exists already is not refused when its collection is archived later.
 
-The routes that write a document arrive with the next slice of release R1, and their page will show the request and the answer. The checks above are in place and tested against the database. Until those routes exist, there is one thing to know: a document needs a collection, so the collections come first.
+The routes that write a document are on the page [Documents](documents.md), which shows each request and the answer the service gives, the last one included. A document needs a collection, so the collections come first.
 
 ## Where to go from here
 

@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm'
 import { index, integer, jsonb, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core'
 import { clients } from './clients'
+import { documents } from './documents'
 
 /** What a detail of an audit event may hold. */
 export type AuditDetail = Record<string, unknown>
@@ -8,7 +9,8 @@ export type AuditDetail = Record<string, unknown>
 /**
  * Who did what, when. Rows are only ever inserted (FR-U3, FR-U4). A human
  * actor has a name and no client; a service actor has both. `document_id`
- * gets its foreign key from the migration that creates documents.
+ * names a document that exists, as `client_id` names a client: a foreign
+ * key enforces each.
  */
 export const auditEvents = pgTable(
   'audit_events',
@@ -18,7 +20,7 @@ export const auditEvents = pgTable(
     clientId: uuid('client_id').references(() => clients.id),
     actor: text('actor').notNull(),
     action: text('action').notNull(),
-    documentId: uuid('document_id'),
+    documentId: uuid('document_id').references(() => documents.id),
     revision: integer('revision'),
     requestId: text('request_id').notNull(),
     detail: jsonb('detail').$type<AuditDetail>().notNull().default(sql`'{}'::jsonb`),

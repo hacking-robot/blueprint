@@ -4,6 +4,7 @@ import { createApp } from '../../src/app'
 import type { Readiness, ReadinessReport } from '../../src/storage/readiness'
 import { fakeAuthService } from './auth'
 import { fakeCollectionService } from './collection'
+import { fakeDocumentService } from './document'
 
 /** The human accounts of the tests. */
 export const HUMANS = {
@@ -30,9 +31,13 @@ export const PUBLIC_BASE_URL = 'http://localhost:3000'
  * The application as the tests build it: a silent logger, a ready backend, and
  * stand-ins for the services that need a database.
  */
+/** The limit of a document in the tests: the default of the service. A test that needs another passes it. */
+export const DOCUMENT_BYTES = 2 * 1024 * 1024
+
 export function createTestApp(overrides: Partial<AppDeps> = {}) {
   const auth = fakeAuthService()
   const collections = fakeCollectionService()
+  const documents = fakeDocumentService()
   const passwords: Record<string, string> = HUMANS
   const verifyPassword = (name: string, password: string) => passwords[name] === password
   const app = createApp({
@@ -41,9 +46,11 @@ export function createTestApp(overrides: Partial<AppDeps> = {}) {
     readiness: readinessWith(READY),
     auth: auth.service,
     collections: collections.service,
+    documents: documents.service,
     verifyPassword,
+    documentBytes: DOCUMENT_BYTES,
     publicBaseUrl: PUBLIC_BASE_URL,
     ...overrides,
   })
-  return { app, auth, collections, verifyPassword }
+  return { app, auth, collections, documents, verifyPassword }
 }

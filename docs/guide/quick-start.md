@@ -236,4 +236,4 @@ Content-Type: application/problem+json
 
 ## Where to go from here
 
-The reference of the API describes every operation with an example: it is at `/docs` of the running service, <http://localhost:3000/docs>. The [guide](index.md) has the other pages as they are written. A document needs a collection to live in: [Collections](collections.md) shows how to create one.
+The reference of the API describes every operation with an example: it is at `/docs` of the running service, <http://localhost:3000/docs>. The [guide](index.md) has the other pages as they are written. A document needs a collection to live in: [Collections](collections.md) shows how to create one, and [Documents](documents.md) how to write the first one.

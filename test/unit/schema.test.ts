@@ -1,10 +1,45 @@
 import { describe, expect, test } from 'bun:test'
+import { getTableName } from 'drizzle-orm'
 import { getTableConfig } from 'drizzle-orm/pg-core'
-import { auditEvents, clients, collections } from '../../src/storage/db/schema'
+import {
+  auditEvents,
+  clients,
+  collections,
+  documentAliases,
+  documents,
+  documentVersions,
+  jobs,
+} from '../../src/storage/db/schema'
 
 /** The indexes a table defines, by name. What PostgreSQL makes of them is checked by the migration test. */
-function indexesOf(table: typeof clients | typeof auditEvents | typeof collections) {
+function indexesOf(table: Parameters<typeof getTableConfig>[0]) {
   return getTableConfig(table).indexes.map((index) => index.config)
+}
+
+/** The columns of a table, in their order. */
+const columnsOf = (table: Parameters<typeof getTableConfig>[0]) =>
+  getTableConfig(table).columns.map((column) => column.name)
+
+const names = (columns: readonly { name: string }[]) => columns.map((column) => column.name)
+
+/** The foreign keys of a table: its column, and the table and column they name. */
+const foreignKeysOf = (table: Parameters<typeof getTableConfig>[0]) =>
+  getTableConfig(table).foreignKeys.map((key) => {
+    const reference = key.reference()
+    return [
+      names(reference.columns).join(', '),
+      getTableName(reference.foreignTable),
+      names(reference.foreignColumns).join(', '),
+    ]
+  })
+
+/** The columns of the primary key of a table, declared on the table or on one column. */
+const primaryKeyOf = (table: Parameters<typeof getTableConfig>[0]) => {
+  const config = getTableConfig(table)
+  const declared = config.primaryKeys.flatMap((key) => names(key.columns))
+  return declared.length > 0
+    ? declared
+    : config.columns.filter((column) => column.primary).map((column) => column.name)
 }
 
 describe('the clients table', () => {
@@ -111,6 +146,154 @@ describe('the collections table', () => {
       'internal',
       'confidential',
       'restricted',
+    ])
+  })
+})
+
+describe('the documents table', () => {
+  const indexes = indexesOf(documents)
+
+  test('has the columns of architecture.md, section 5.1, except the index profile, which comes with R2.1', () => {
+    expect(columnsOf(documents)).toEqual([
+      'id',
+      'collection_id',
+      'path',
+      'title',
+      'type',
+      'status',
+      'stage',
+      'summary',
+      'owners',
+      'tags',
+      'labels',
+      'classification',
+      'language',
+      'approved_by',
+      'approved_at',
+      'header',
+      'media_type',
+      'current_revision',
+      'current_sha256',
+      'current_size_bytes',
+      'index_status',
+      'indexed_revision',
+      'deleted_at',
+      'created_at',
+      'updated_at',
+    ])
+  })
+
+  test('makes the path unique among the documents that are not deleted, and indexes the collection', () => {
+    const path = indexes.find((index) => index?.name === 'documents_live_path_key')
+    expect(path?.unique).toBe(true)
+    expect(path?.columns.map((column) => (column as { name: string }).name)).toEqual(['path'])
+    // The index has a condition: a deleted document is left out, so its path can be taken by a new document.
+    expect(path?.where).toBeDefined()
+    const collection = indexes.find((index) => index?.name === 'documents_collection_idx')
+    expect(collection?.unique).toBe(false)
+    expect(collection?.columns.map((column) => (column as { name: string }).name)).toEqual([
+      'collection_id',
+    ])
+    expect(indexes).toHaveLength(2)
+  })
+
+  test(`takes the vocabularies of its header from the header module, and its index states from the domain`, () => {
+    const column = (name: string) =>
+      getTableConfig(documents).columns.find((it) => it.name === name)
+    expect(column('type')?.enumValues).toEqual([
+      'prd',
+      'architecture',
+      'adr',
+      'rfc',
+      'runbook',
+      'guide',
+    ])
+    expect(column('status')?.enumValues).toHaveLength(7)
+    expect(column('stage')?.enumValues).toEqual([
+      'not-started',
+      'in-progress',
+      'implemented',
+      'deferred',
+      'abandoned',
+    ])
+    expect(column('classification')?.enumValues).toEqual([
+      'public',
+      'internal',
+      'confidential',
+      'restricted',
+    ])
+    expect(column('index_status')?.enumValues).toEqual(['pending', 'indexing', 'indexed', 'failed'])
+    // A new document waits for the indexer.
+    expect(column('index_status')?.default).toBe('pending')
+  })
+
+  test('places every document in a collection that exists', () => {
+    expect(foreignKeysOf(documents)).toEqual([['collection_id', 'collections', 'id']])
+  })
+})
+
+describe('the document_versions table', () => {
+  test('has one row per revision, numbered from the primary key, and names the client that wrote it', () => {
+    expect(columnsOf(documentVersions)).toEqual([
+      'document_id',
+      'revision',
+      'sha256',
+      'size_bytes',
+      'header',
+      'change_note',
+      'author',
+      'author_client_id',
+      'created_at',
+    ])
+    expect(primaryKeyOf(documentVersions)).toEqual(['document_id', 'revision'])
+    expect(indexesOf(documentVersions)).toEqual([])
+    expect(foreignKeysOf(documentVersions)).toEqual([
+      ['document_id', 'documents', 'id'],
+      ['author_client_id', 'clients', 'id'],
+    ])
+  })
+})
+
+describe('the document_aliases table', () => {
+  test('gives each former path to one document', () => {
+    expect(columnsOf(documentAliases)).toEqual(['alias', 'document_id', 'created_at'])
+    expect(primaryKeyOf(documentAliases)).toEqual(['alias'])
+    expect(foreignKeysOf(documentAliases)).toEqual([['document_id', 'documents', 'id']])
+  })
+})
+
+describe('the jobs table', () => {
+  test('is the queue of architecture.md, section 5.1, indexed by state and time for a worker that claims a job', () => {
+    expect(columnsOf(jobs)).toEqual([
+      'id',
+      'type',
+      'payload',
+      'status',
+      'attempts',
+      'run_at',
+      'locked_at',
+      'locked_by',
+      'last_error',
+    ])
+    const pending = indexesOf(jobs)
+    expect(pending).toHaveLength(1)
+    expect(pending[0]?.name).toBe('jobs_pending_idx')
+    expect(pending[0]?.unique).toBe(false)
+    expect(pending[0]?.columns.map((column) => (column as { name: string }).name)).toEqual([
+      'status',
+      'run_at',
+    ])
+    const status = getTableConfig(jobs).columns.find((column) => column.name === 'status')
+    expect(status?.enumValues).toEqual(['pending', 'running', 'done', 'dead'])
+    expect(status?.default).toBe('pending')
+  })
+})
+
+describe('the audit_events table and documents', () => {
+  test('names a document that exists, as it names a client that exists', () => {
+    expect(foreignKeysOf(auditEvents)).toEqual([
+      ['client_id', 'clients', 'id'],
+      ['document_id', 'documents', 'id'],
     ])
   })
 })

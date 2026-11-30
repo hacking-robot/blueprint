@@ -8,7 +8,7 @@ owners: [blueprint]
 authors: [david]
 created: 2026-11-29
 updated: 2026-11-29
-revision: 11
+revision: 12
 approved_by: david
 approved_at: 2026-11-29
 tags: [prd, blueprint, rest, mcp, search, markdown, portal, documentation]
@@ -280,8 +280,8 @@ links:
   - { url: "https://github.com/acme/checkout", title: Repository, type: repo }
   - { url: "https://jira.acme.com/browse/PAY-142", title: PAY-142, type: issue }
 related:
-  - applications/checkout/architecture.md
-  - applications/checkout/adr/2026-11-12-use-outbox-for-events.md
+  - /applications/checkout/architecture.md
+  - /applications/checkout/adr/2026-11-12-use-outbox-for-events.md
 id: 0193f3a0-6c1e-7c52-9b2e-3f6a9d0b1111   # stamped by the service
 created: 2026-11-29                          # stamped by the service
 updated: 2026-11-29T10:15:30Z                # stamped by the service
@@ -325,7 +325,7 @@ architecture:
   infrastructure: [infrastructure/kafka, infrastructure/aws-eu-west-1]
   initiatives: [initiatives/psd2]
   decisions:
-    - applications/checkout/adr/2026-11-12-use-outbox-for-events.md
+    - /applications/checkout/adr/2026-11-12-use-outbox-for-events.md
   quality_attributes: [availability, auditability]
 ---
 

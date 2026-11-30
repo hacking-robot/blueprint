@@ -7,6 +7,7 @@ import { timeout } from 'hono/timeout'
 import { describeRoute, openAPIRouteHandler } from 'hono-openapi'
 import { z } from 'zod'
 import type { Config } from './config'
+import { requestBodyLimit } from './domain/documents'
 import type { AppEnv } from './domain/http'
 import { problemResponse, problems, toProblem } from './domain/problems'
 import { SERVICE_VERSION } from './domain/service'
@@ -15,11 +16,14 @@ import type { Logger } from './obs/logger'
 import { authenticate, type PasswordVerifier } from './routes/auth'
 import { clientRoutes } from './routes/clients'
 import { collectionRoutes } from './routes/collections'
+import { documentRoutes } from './routes/documents'
 import { metaRoutes } from './routes/meta'
 import { internalProblem, jsonContent, securitySchemes } from './routes/openapi'
+import { bodyWithin } from './routes/validation'
 import { whoamiRoute } from './routes/whoami'
 import type { AuthService } from './services/auth/service'
 import type { CollectionService } from './services/collection/service'
+import type { DocumentService } from './services/document/service'
 import type { Readiness } from './storage/readiness'
 
 /** A request that has not been answered after this long gets a 503. */
@@ -37,7 +41,10 @@ export interface AppDeps {
   readiness: Readiness
   auth: AuthService
   collections: CollectionService
+  documents: DocumentService
   verifyPassword: PasswordVerifier
+  /** The most the file of a document may be, in bytes. The limit of a request body follows from it. */
+  documentBytes: number
   /** The address the service is reached at. The reference names it as its server. */
   publicBaseUrl: string
   /** Defaults to `REQUEST_TIMEOUT_MS`. Tests pass a shorter one. */
@@ -121,9 +128,12 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
   // Everything under /v1 that is registered from here on needs credentials. The
   // document above stays public because it was registered first.
   app.use('/v1/*', authenticate({ auth: deps.auth, verifyPassword: deps.verifyPassword }))
+  // After the credentials, so that a body nobody may send is never read, and before any route that reads one (D-02).
+  app.use('/v1/*', bodyWithin(requestBodyLimit(deps.documentBytes)))
   app.route('/', whoamiRoute())
   app.route('/', clientRoutes({ auth: deps.auth }))
   app.route('/', collectionRoutes({ collections: deps.collections }))
+  app.route('/', documentRoutes({ documents: deps.documents }))
 
   app.onError((error, c) => {
     const problem = toProblem(error)

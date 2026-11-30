@@ -1,9 +1,11 @@
 import { describe, expect, test } from 'bun:test'
 import { z } from 'zod'
+import type { DocumentView } from '../../src/domain/documents'
 import { EXAMPLES, jsonContent, requestExample } from '../../src/routes/openapi'
 import { createTestApp, HUMANS } from '../helpers/app'
 import { basicCredentials } from '../helpers/auth'
 import { aCollection } from '../helpers/collection'
+import { aDocument } from '../helpers/document'
 import { addressOf, exampleOf, faultsOfReference, fits, type Operation } from '../helpers/reference'
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
@@ -196,12 +198,24 @@ describe('the reference', () => {
   })
 
   test('answers with the shape of each example when the example is what is sent', async () => {
-    const { app, auth, collections } = createTestApp()
+    const { app, auth, collections, documents } = createTestApp()
     // A client for the list; the example of the create creates "my-pipeline", so this one has another name.
     auth.add('docs-bot', ['docs:read'])
     const revoked = auth.add('ci', ['docs:read'])
     // A collection for the list, of the kind the example asks for. The example of the create takes the slug "checkout".
     collections.add(aCollection({ slug: 'ledger', address: 'applications/ledger', name: 'Ledger' }))
+    // A document for the two reads, under the identifier the test holds. The example of the create takes the path of the examples.
+    documents.add(
+      aDocument(
+        // A copy of the document of the examples, under another path so that the create of the examples can take its own.
+        {
+          ...EXAMPLES.document,
+          id: revoked.view.id,
+          path: 'applications/checkout/prd/another.md',
+        } as unknown as Partial<DocumentView>,
+        new TextEncoder().encode(EXAMPLES.documentContent),
+      ),
+    )
     const whole = await document()
     const paths = (whole as { paths: unknown }).paths as Record<string, Record<string, Operation>>
     let checked = 0
@@ -234,11 +248,57 @@ describe('the reference', () => {
           continue
         }
         expect(text, name).not.toBe('')
+        // An answer that is text, such as the content of a document, must be its example exactly: the stored bytes come back unchanged.
+        if (typeof example === 'string') {
+          expect(text, name).toBe(example)
+          checked += 1
+          continue
+        }
         expect(fits(example, JSON.parse(text) as Json), name).toEqual([])
         checked += 1
       }
     }
-    expect(checked).toBe(10)
+    expect(checked).toBe(14)
+  })
+
+  test('answers the multipart example with the shape of the answer when it is sent as multipart', async () => {
+    const { app } = createTestApp()
+    const whole = await document()
+    const paths = (whole as { paths: unknown }).paths as Record<
+      string,
+      Record<string, { requestBody: { content: Record<string, { example?: unknown }> } }>
+    >
+    const shown = paths['/v1/documents']?.post?.requestBody?.content['multipart/form-data']?.example
+    expect(shown).toEqual(EXAMPLES.createDocument.multipart)
+    const parts = shown as { path: string; header: string; file: string }
+    const form = new FormData()
+    form.set('path', parts.path)
+    form.set('header', parts.header)
+    form.set('file', new File([parts.file], 'reconciliation-report.csv', { type: 'text/csv' }))
+    const response = await app.request('/v1/documents', {
+      method: 'POST',
+      headers: { Authorization: basicCredentials('alice', HUMANS.alice) },
+      body: form,
+    })
+    expect(response.status).toBe(201)
+    const { document: created, warnings } = (await response.json()) as {
+      document: Json & Record<string, Json>
+      warnings: Json[]
+    }
+    // The same shape of answer as the JSON form gives, for everything but the header, which is the one the part named.
+    const { header: _exampleHeader, ...documentExample } = EXAMPLES.document
+    expect(fits(documentExample as unknown as Json, created)).toEqual([])
+    expect(warnings).toEqual([])
+    expect(created.header).toMatchObject({
+      title: 'Reconciliation report of 2026-11-28',
+      type: 'runbook',
+      collection: 'applications/checkout',
+      owners: ['payments-platform'],
+      revision: 1,
+      runbook: { applications: ['applications/checkout'] },
+    })
+    expect(created.media_type).toBe('text/csv')
+    expect(created.size_bytes).toBe(new TextEncoder().encode(parts.file).byteLength)
   })
 
   test('gives the example of whoami itself to a request made as the client it describes', async () => {

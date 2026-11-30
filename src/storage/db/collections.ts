@@ -84,23 +84,35 @@ export async function listCollections(
   return rows.map(toRecord)
 }
 
+export type CollectionLock = 'for update' | 'for share'
+
 /**
- * The collection of a kind with a slug, archived or not. With `forUpdate`, the
- * row stays locked until the transaction ends, so that what a transaction read
- * is what it then changes, whoever else wrote in between.
+ * The collection of a kind with a slug, archived or not.
+ *
+ * Locked when `lock` is given, until the transaction ends. `for update` is
+ * for a change: what a transaction read is what it then changes, whoever else
+ * wrote in between. `for share` is for a document that is being placed in the
+ * collection: an archive under way is waited for, so that the document is not
+ * created in the moment the collection is archived, and one that follows
+ * waits for this write, so that it finds the document in the collection it
+ * closes (architecture.md, section 9.2).
  */
 export async function findCollection(
   db: Executor,
   kind: CollectionKind,
   slug: string,
-  options: { forUpdate?: boolean } = {},
+  options: { lock?: CollectionLock } = {},
 ): Promise<CollectionRecord | undefined> {
   const found = db
     .select()
     .from(collections)
     .where(and(eq(collections.kind, kind), eq(collections.slug, slug)))
     .limit(1)
-  const rows = await (options.forUpdate === true ? found.for('update') : found)
+  const rows = await (options.lock === undefined
+    ? found
+    : options.lock === 'for update'
+      ? found.for('update')
+      : found.for('share'))
   return rows[0] === undefined ? undefined : toRecord(rows[0])
 }
 

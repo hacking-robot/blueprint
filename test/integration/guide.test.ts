@@ -7,9 +7,13 @@ import { createPasswordVerifier } from '../../src/domain/auth/accounts'
 import { parseStoredPassword } from '../../src/domain/auth/passwords'
 import { createAuthService } from '../../src/services/auth/service'
 import { createCollectionService } from '../../src/services/collection/service'
+import { createDocumentService } from '../../src/services/document/service'
+import { S3BlobStore } from '../../src/storage/blob/s3'
+import { createS3Client } from '../../src/storage/blob/s3-client'
 import { createDatabase, type Database } from '../../src/storage/db'
 import { runMigrations } from '../../src/storage/db/migrate'
-import { PUBLIC_BASE_URL, READY } from '../helpers/app'
+import { DOCUMENT_BYTES, PUBLIC_BASE_URL, READY } from '../helpers/app'
+import { LOCAL_S3_CREDENTIALS, LOCAL_S3_REGION, startRustFS } from '../helpers/containers'
 import { checkGuidePage, type GuideHandlers } from '../helpers/guide'
 
 const REPOSITORY = new URL('../../', import.meta.url).pathname
@@ -23,8 +27,26 @@ interface PageDatabase {
 
 describe('the developer guide', () => {
   test('every page gets the answers it shows, from the service and from its scripts', async () => {
-    const container = await new PostgreSqlContainer('pgvector/pgvector:0.8.7-pg18-trixie').start()
+    // A page about documents stores files, so the pages have an object store too.
+    const [container, store] = await Promise.all([
+      new PostgreSqlContainer('pgvector/pgvector:0.8.7-pg18-trixie').start(),
+      startRustFS(),
+    ])
     const logger = pino({ level: 'silent' })
+    const blobs = new S3BlobStore({
+      client: createS3Client({
+        endpoint: store.endpoint,
+        region: LOCAL_S3_REGION,
+        accessKeyId: LOCAL_S3_CREDENTIALS.accessKeyId,
+        secretAccessKey: LOCAL_S3_CREDENTIALS.secretAccessKey,
+        forcePathStyle: true,
+        checksumMode: 'WHEN_SUPPORTED',
+      }),
+      bucket: 'blueprint-guide',
+      region: LOCAL_S3_REGION,
+      logger,
+    })
+    await blobs.ensureBucket()
     // The connection that makes a database for each page.
     const admin = new pg.Client({ connectionString: container.getConnectionUri() })
     await admin.connect()
@@ -73,6 +95,13 @@ describe('the developer guide', () => {
             readiness: { check: async () => READY },
             auth: createAuthService({ database: current.database, logger }),
             collections: createCollectionService({ database: current.database }),
+            documents: createDocumentService({
+              database: current.database,
+              blobs,
+              documentBytes: DOCUMENT_BYTES,
+              logger,
+            }),
+            documentBytes: DOCUMENT_BYTES,
             verifyPassword: account
               ? createPasswordVerifier([{ name: 'alice', password: parseStoredPassword(account) }])
               : () => false,
@@ -96,6 +125,7 @@ describe('the developer guide', () => {
       const pages = [...new Bun.Glob('docs/guide/*.md').scanSync('.')].sort()
       expect(pages).toContain('docs/guide/quick-start.md')
       expect(pages).toContain('docs/guide/collections.md')
+      expect(pages).toContain('docs/guide/documents.md')
       for (const [index, page] of pages.entries()) {
         values.clear()
         // A database of its own for each page: what one page creates is never in the answer of another.
@@ -116,6 +146,7 @@ describe('the developer guide', () => {
       for (const database of opened) await database.close()
       await admin.end()
       await container.stop()
+      await store.stop()
     }
   }, 120_000)
 })

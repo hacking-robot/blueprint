@@ -22,7 +22,7 @@ describe('database migrations', () => {
         { extname: 'vector', extversion: '0.8.7' },
       ])
 
-      // The second migration creates the tables of the principals, and the third that of the collections.
+      // The second migration creates the tables of the principals, the third that of the collections, and the fourth those of the documents and of the queue.
       const tables = await pool.query(
         "select table_name from information_schema.tables where table_schema = 'public' order by table_name",
       )
@@ -30,6 +30,10 @@ describe('database migrations', () => {
         'audit_events',
         'clients',
         'collections',
+        'document_aliases',
+        'document_versions',
+        'documents',
+        'jobs',
       ])
 
       // A token hash is unique. A name is unique only among clients that are not revoked.
@@ -80,14 +84,63 @@ describe('database migrations', () => {
         { column_name: 'updated_at', data_type: 'timestamp with time zone', is_nullable: 'NO' },
       ])
 
-      // An audit event can only name a client that exists.
-      const constraints = await pool.query(
-        "select contype, conname from pg_constraint where conrelid = 'audit_events'::regclass order by conname",
+      // An audit event can only name a client or a document that exists.
+      const auditConstraints = await pool.query(
+        "select contype, conname from pg_constraint where conrelid = 'audit_events'::regclass and contype = 'f' order by conname",
       )
-      expect(constraints.rows).toContainEqual({
-        contype: 'f',
-        conname: 'audit_events_client_id_clients_id_fk',
-      })
+      expect(auditConstraints.rows).toEqual([
+        { contype: 'f', conname: 'audit_events_client_id_clients_id_fk' },
+        { contype: 'f', conname: 'audit_events_document_id_documents_id_fk' },
+      ])
+
+      // A path is unique among the documents that are not deleted: the index has a condition. The collection is indexed for listing.
+      const documentIndexes = await pool.query(
+        "select indexname, indexdef from pg_indexes where tablename = 'documents' order by indexname",
+      )
+      expect(
+        documentIndexes.rows.map((row) => [
+          row.indexname,
+          /create unique index/i.test(row.indexdef),
+          / where /i.test(row.indexdef),
+        ]),
+      ).toEqual([
+        ['documents_collection_idx', false, false],
+        ['documents_live_path_key', true, true],
+        ['documents_pkey', true, false],
+      ])
+      // Every document is in a collection, every version is of a document, every alias is of a document, and a version names a client that exists.
+      const documentConstraints = await pool.query(
+        `select conrelid::regclass::text as table, conname from pg_constraint
+         where contype = 'f' and conrelid::regclass::text in ('documents', 'document_versions', 'document_aliases')
+         order by conrelid::regclass::text, conname`,
+      )
+      // Sorted here and not by the database, whose collation puts `documents` before `document_versions`.
+      expect(documentConstraints.rows.map((row) => `${row.table}.${row.conname}`).sort()).toEqual(
+        [
+          'document_aliases.document_aliases_document_id_documents_id_fk',
+          'document_versions.document_versions_author_client_id_clients_id_fk',
+          'document_versions.document_versions_document_id_documents_id_fk',
+          'documents.documents_collection_id_collections_id_fk',
+        ].sort(),
+      )
+      const versionKey = await pool.query(
+        "select conname from pg_constraint where conrelid = 'document_versions'::regclass and contype = 'p'",
+      )
+      expect(versionKey.rows).toEqual([{ conname: 'document_versions_document_id_revision_pk' }])
+      // A worker asks for the pending jobs whose time has come.
+      const jobIndexes = await pool.query(
+        "select indexname, indexdef from pg_indexes where tablename = 'jobs' order by indexname",
+      )
+      expect(
+        jobIndexes.rows.map((row) => [
+          row.indexname,
+          /create unique index/i.test(row.indexdef),
+          /\(status, run_at\)/i.test(row.indexdef),
+        ]),
+      ).toEqual([
+        ['jobs_pending_idx', false, true],
+        ['jobs_pkey', true, false],
+      ])
 
       // The extensions are usable, not only installed.
       await pool.query('create table probe (id int primary key, embedding vector(3), name text)')
@@ -100,9 +153,9 @@ describe('database migrations', () => {
 
       const applied = () =>
         pool.query('select hash from drizzle.__drizzle_migrations order by id').then((r) => r.rows)
-      expect(await applied()).toHaveLength(3)
+      expect(await applied()).toHaveLength(4)
       await runMigrations(pool)
-      expect(await applied()).toHaveLength(3)
+      expect(await applied()).toHaveLength(4)
     } finally {
       await pool.end()
       await container.stop()

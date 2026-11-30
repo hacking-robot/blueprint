@@ -8,8 +8,9 @@ The pages are written with the code they describe, in the repository, and they c
 |---|---|
 | [Quick start](quick-start.md) | From an empty checkout to the first calls: the first token, an account for a person, a client made over the API, who you are, and revoking a client |
 | [Collections](collections.md) | The context a document lives in: creating, listing, reading, changing and archiving one, and what a header may name |
+| [Documents](documents.md) | A file with a header at a path: creating a Markdown document and one of another type, reading its metadata and its content, resolving a reference to it, and what is refused |
 
-Still to come in release R1: credentials and scopes in depth; the header of a document; documents, versions and concurrency; listing and search; assets; errors and what to do about them; how to generate a typed client from the OpenAPI document.
+Still to come in release R1: credentials and scopes in depth; the header field by field; versions, replacing the content and concurrency; moving, deleting and restoring; listing and search; assets; errors and what to do about them; how to generate a typed client from the OpenAPI document.
 
 The other documents of Blueprint are the [product requirements](../prd.md), the [architecture](../architecture.md), and the [user manual](../manual/index.md) for the people who use the portal.
 
@@ -22,7 +23,7 @@ Every operation is described at `/docs` of a running service, with an example of
 The tests of the repository run the guide with the code, so an example that stops getting the answer it shows fails the build:
 
 - A block is fenced with backticks or tildes, at the start of a line or at most three spaces in, as in a list item. A test names a block it cannot read, such as one inside a blockquote, instead of passing over it.
-- A request is shown as the message the service receives, in a block marked `http`, and the block after it is the answer. A test sends every request to the real service, with a real database, and compares the status, the headers shown and the body.
+- A request is shown as the message the service receives, in a block marked `http`, and the block after it is the answer. A test sends every request to the real service, with a real database and a real object store, and compares the status, the headers shown and the body. A body that is text, such as the content of a document, is compared line by line, without the newline that ends its last line, which a block cannot show.
 - A command is shown in a block marked `sh`. When a block marked `output` follows it, a test runs the command and compares what it prints. A command shown alone is not run by a test: `bun run dev` does not end.
 - A value in angle brackets, such as `<token>`, changes from one run to the next. It stands for any value in an answer or an output, and for that value in a request. In a JSON answer it is the whole value of its field. A number it stands for is not remembered, so a value that has to be the same in two places is best shown as a string.
 

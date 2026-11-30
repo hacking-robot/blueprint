@@ -242,7 +242,8 @@ describe('the three examples of prd.md, section 7.7', () => {
       ],
       [
         'a decision is a number',
-        '- applications/checkout/adr/2026-11-12-use-outbox-for-events.md',
+        // An absolute path, as prd.md, section 7.3, writes one.
+        '- /applications/checkout/adr/2026-11-12-use-outbox-for-events.md',
         '- 5 # the decision',
         '5 # the decision',
       ],

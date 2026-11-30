@@ -1,8 +1,25 @@
 import type { Hook } from '@hono/standard-validator'
-import type { MiddlewareHandler, ValidationTargets } from 'hono'
+import type { Context, MiddlewareHandler, ValidationTargets } from 'hono'
+import { bodyLimit } from 'hono/body-limit'
 import type { AppEnv } from '../domain/http'
-import type { ProblemIssue } from '../domain/problems'
-import { problemResponse, problems } from '../domain/problems'
+import { type ProblemIssue, problemResponse, problems } from '../domain/problems'
+
+/**
+ * The issues of a request that does not match the API schema, as the API
+ * reports them: one per field, each named from where the value was
+ * (`query.limit`, `prd.initiative`). Hono names the body's target `json`;
+ * callers see `body`.
+ */
+export function requestIssues(
+  issues: readonly { path?: readonly unknown[]; message: string }[],
+  target: keyof ValidationTargets,
+): ProblemIssue[] {
+  const root = target === 'json' ? 'body' : target
+  return issues.map((issue) => ({
+    path: [root, ...(issue.path ?? []).map(String)].join('.'),
+    message: issue.message,
+  }))
+}
 
 /**
  * Hook for hono-openapi's `validator`. Without it a failed validation returns
@@ -14,13 +31,7 @@ export function onInvalid<T, P extends string, Target extends keyof ValidationTa
 ): Hook<T, AppEnv, P, Target> {
   return (result, c) => {
     if (result.success) return
-    // Hono names the body's target `json`. Callers see `body`.
-    const root = target === 'json' ? 'body' : target
-    const issues: ProblemIssue[] = result.error.map((issue) => ({
-      path: [root, ...(issue.path ?? []).map(String)].join('.'),
-      message: issue.message,
-    }))
-    return problemResponse(problems.requestValidation(issues), {
+    return problemResponse(problems.requestValidation(requestIssues(result.error, target)), {
       requestId: c.get('requestId'),
       instance: c.req.path,
     })
@@ -28,13 +39,55 @@ export function onInvalid<T, P extends string, Target extends keyof ValidationTa
 }
 
 const JSON_TYPE = /^application\/(?:[\w.+-]+\+)?json\b/
+const MULTIPART_TYPE = /^multipart\/form-data\b/
 const WITHOUT_BODY = new Set(['GET', 'HEAD', 'OPTIONS'])
 
 /** For a route that reads a body: anything but JSON is refused before the body is parsed. */
 export function jsonOnly(): MiddlewareHandler<AppEnv> {
   return async (c, next) => {
     if (WITHOUT_BODY.has(c.req.method)) return await next()
-    if (!JSON_TYPE.test(c.req.header('Content-Type') ?? '')) throw problems.unsupportedMediaType()
+    if (!JSON_TYPE.test(c.req.header('Content-Type') ?? '')) {
+      throw problems.unsupportedMediaType()
+    }
     await next()
   }
+}
+
+/** How a document may be sent. */
+export const DOCUMENT_MEDIA_TYPES =
+  'Send the document as JSON, with a Content-Type of application/json, or as multipart/form-data.'
+
+/** For a route that reads a body that is JSON or multipart: anything else is refused before the body is parsed. */
+export function jsonOrMultipart(): MiddlewareHandler<AppEnv> {
+  return async (c, next) => {
+    const type = c.req.header('Content-Type') ?? ''
+    if (!JSON_TYPE.test(type) && !MULTIPART_TYPE.test(type)) {
+      throw problems.unsupportedMediaType(DOCUMENT_MEDIA_TYPES)
+    }
+    await next()
+  }
+}
+
+export const isMultipart = (c: Context<AppEnv>): boolean =>
+  MULTIPART_TYPE.test(c.req.header('Content-Type') ?? '')
+
+/**
+ * For the routes that read a body: a body over `maxSize` is refused with
+ * problem details before it is buffered (D-02). One that declares its length
+ * is refused from the declaration alone; one that does not is read up to the
+ * limit and no further.
+ *
+ * `Bun.serve` has a limit of its own above this one. A body over that is
+ * answered by Bun with a 413 and no body, so this one comes first wherever
+ * the application reads a body.
+ */
+export function bodyWithin(maxSize: number): MiddlewareHandler<AppEnv> {
+  return bodyLimit({
+    maxSize,
+    onError: () => {
+      throw problems.payloadTooLarge(
+        `The request body is larger than the ${maxSize} bytes the service reads`,
+      )
+    },
+  })
 }

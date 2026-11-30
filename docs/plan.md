@@ -8,7 +8,7 @@ owners: [blueprint]
 authors: [david]
 created: 2026-11-29
 updated: 2026-11-29
-revision: 12
+revision: 13
 tags: [plan, releases, roadmap, blueprint]
 classification: internal
 summary: >-
@@ -32,7 +32,7 @@ Requirements are in [prd.md](prd.md), the design in [architecture.md](architectu
 | Release | State on 2026-11-29 |
 |---|---|
 | R0, the skeleton | Built, committed and pushed on 2026-11-29 (`77c8abd`). The CI workflow was green on its first run on GitHub |
-| R1, Store | Started on 2026-11-29. R1.1, principals, is built and pushed (`a09fad9`), and the CI workflow was green on it. R1.2, the header module, and R1.D1, the home of the documentation, are pushed as `8c14400`, and the CI workflow was green on it. R1.2 and R1.D1 were reviewed on 2026-11-29: the defects of R1.2 are fixed and pushed as `036657f`, and those of R1.D1 as `b572440`, each with a test for each and the CI workflow green. R1.3, collections, is pushed as `1265a16`, and the CI workflow was green on it. It was reviewed on 2026-11-29 as well: its defects are fixed, with a test for each, and not committed yet (tasks.md, Now). The other slices are open |
+| R1, Store | Started on 2026-11-29. R1.1, principals, is built and pushed (`a09fad9`), and the CI workflow was green on it. R1.2, the header module, and R1.D1, the home of the documentation, are pushed as `8c14400`, and the CI workflow was green on it. R1.2 and R1.D1 were reviewed on 2026-11-29: the defects of R1.2 are fixed and pushed as `036657f`, and those of R1.D1 as `b572440`, each with a test for each and the CI workflow green. R1.3, collections, is pushed as `1265a16`, and the CI workflow was green on it. It was reviewed on 2026-11-29 as well, and the fixes of its review are pushed as `82863c4`, with the CI workflow green on it. R1.4, documents, is built on 2026-11-29 and not committed yet (tasks.md, Now). The other slices are open |
 | R2, Retrieve | Not started |
 | R3, Connect | Not started |
 
@@ -83,7 +83,7 @@ The order has four reasons. Principals come first because every write must recor
 | R1.1 | Principals: service tokens (hashed, scoped, revocable), human accounts, scope middleware, audit events, `GET /v1/whoami`, creating and revoking clients | FR-U1 to U3, U5, U8, U10 | Every write knows its author, and only a person can approve |
 | R1.2 | Header module: frontmatter parsing with positions, a schema per type, defaults, line-based stamping | FR-H1 to H6, H8, H9 | An invalid header is never stored, and the body's bytes survive any header change |
 | R1.3 | Collections | FR-C1, C2, C4 | A document cannot name a collection that does not exist |
-| R1.4 | Documents: create, read, resolve by id, path or alias; the indexing job is committed with the version | FR-D1, D2, D7, D8 | Stored bytes come back unchanged |
+| R1.4 | Documents: create, read, resolve by id, path or alias; the indexing job is committed with the version. Built on 2026-11-29 | FR-D1, D2, D7, D8 | Stored bytes come back unchanged |
 | R1.5 | Versions: replace with `If-Match`, no new version for identical content, list, read, revert, header patch, approval by people only | FR-D3, D4, V1 to V4, U7, X3 | History is immutable and concurrent edits are detected |
 | R1.6 | Move and rename with aliases; soft delete and restore | FR-D5, D6, L6 | An old path still resolves; a deleted document can be restored |
 | R1.7 | Listing: filters, sorting, cursor pagination, counts, deleted documents for administrators, the folders of a collection, and the index that serves them | FR-L1, L3, L4, L6, L7 | A paged walk neither repeats nor skips a document; the folders are read through the index on `path` |
@@ -208,4 +208,5 @@ The repository was made private on 2026-11-29, which settled whether it may hold
 | 13 | Do those who deploy and run the service need a fourth document, an operations guide grown from the configuration and the runbooks of architecture.md (sections 11.1 and 11.3)? Proposal: yes, written with the shared deployment | The shared deployment |
 | 14 | Can an archived collection be taken back? R1.3 has no operation for it: a slug is never reused, and nothing in the table stands in the way. Proposal: add `POST /v1/collections/{kind}/{slug}/restore`, as a deleted document has one, when someone archives by mistake | Nothing. It can be added at any time |
 | 15 | Does the scope `admin` include `collections:admin`, and `docs:read`? Today every scope is literal, as R1.1 built it: a client that manages collections needs `docs:read,collections:admin`, and one with `admin` alone cannot read a collection. Proposal: keep the scopes literal, so that each grant says exactly what it allows | Nothing |
-| 16 | May a document of an archived collection still be changed? R1.3 lets it: the header module refuses a new document in an archived collection and nothing else, which is all that FR-C2 asks. Proposal: keep it; R1.4 and R1.5 can refuse a change if the product owner wants an archive to be frozen | Nothing |
+| 16 | May a document of an archived collection still be changed? R1.3 lets it: the header module refuses a new document in an archived collection and nothing else, which is all that FR-C2 asks. Proposal: keep it; R1.5 and R1.6 can refuse a change if the product owner wants an archive to be frozen | Nothing |
+| 17 | Which file types may a document have? FR-D7 says that they follow an allowlist and names none. R1.4 fixed one where prd.md is silent: Markdown (`md`, `markdown`), the text types (`txt`, `csv`, `json`, `yaml`, `yml`), and `pdf`, `docx`, `pptx` and `xlsx`. A file whose bytes are not of the type its path names is refused. Proposal: keep this list; it is one table in the code, and it is widened or narrowed there (architecture.md, section 9.2) | Nothing |

@@ -40,8 +40,8 @@ and `bun run compose:down` removes the containers and keeps their volumes.
 
 - [The developer guide](docs/guide/index.md) is for those who build on the API
   or on MCP. It starts with the [quick start](docs/guide/quick-start.md), from
-  an empty checkout to the first calls, and has a page on
-  [collections](docs/guide/collections.md).
+  an empty checkout to the first calls, and has pages on
+  [collections](docs/guide/collections.md) and [documents](docs/guide/documents.md).
 - [The user manual](docs/manual/index.md) is for the people who use the portal.
   It is written with the portal, screen by screen.
 - The API reference describes every operation with an example of a request and
@@ -71,8 +71,8 @@ src/
   app.ts           middleware and routes
   routes/          HTTP adapters
   domain/          types, errors; auth/ with scopes, password hashes and tokens
-  services/        auth/ (service clients and tokens), collection/ (collections);
-                   documents, search and more follow
+  services/        auth/ (service clients and tokens), collection/ (collections),
+                   document/ (documents); search and more follow
   storage/         database, blob store, readiness
   obs/             logging
 scripts/           bootstrap (bucket), migrate, hash-password, create-client

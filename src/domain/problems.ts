@@ -10,6 +10,7 @@ export const problemTypes = {
   notFound: 'not-found',
   conflict: 'conflict',
   unsupportedMediaType: 'unsupported-media-type',
+  payloadTooLarge: 'payload-too-large',
   timeout: 'request-timeout',
   internal: 'internal',
 } as const
@@ -136,12 +137,24 @@ export const problems = {
       detail,
     }),
 
-  unsupportedMediaType: () =>
+  /** A body in a media type the route does not read. The detail says what to send. */
+  unsupportedMediaType: (
+    detail = 'Send the body as JSON, with a Content-Type of application/json.',
+  ) =>
     new Problem({
       status: 415,
       type: problemTypes.unsupportedMediaType,
       title: 'Unsupported media type',
-      detail: 'Send the body as JSON, with a Content-Type of application/json.',
+      detail,
+    }),
+
+  /** A request body, or a document, over a limit of the service. The detail names the limit. */
+  payloadTooLarge: (detail: string) =>
+    new Problem({
+      status: 413,
+      type: problemTypes.payloadTooLarge,
+      title: 'Payload too large',
+      detail,
     }),
 
   timeout: () =>
@@ -169,6 +182,7 @@ const httpExceptionTypes: Partial<Record<number, ProblemType>> = {
   404: problemTypes.notFound,
   409: problemTypes.conflict,
   415: problemTypes.unsupportedMediaType,
+  413: problemTypes.payloadTooLarge,
 }
 
 /**

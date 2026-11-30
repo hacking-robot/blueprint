@@ -214,7 +214,7 @@ export function createCollectionService(deps: CollectionDependencies): Collectio
     async update(kind, slug, changes, by, requestId) {
       return db.transaction(async (tx) => {
         // Locked until the transaction ends: what is compared here is what the collection holds right before the write.
-        const existing = await findCollection(tx, kind, slug, { forUpdate: true })
+        const existing = await findCollection(tx, kind, slug, { lock: 'for update' })
         if (existing === undefined) return undefined
         const written = changesOf(existing, changes)
         if (Object.keys(written).length === 0) return toView(existing)

@@ -251,6 +251,44 @@ describe('the examples of the guide', () => {
     ])
   })
 
+  test('read an answer that is text without the newline that ends its last line, which a block cannot show', async () => {
+    // The content of a document comes back as the file that is stored, and a file ends with a newline as often as not.
+    const page = [
+      block('http', 'GET /v1/documents/<id>/content'),
+      block('http', '200 OK\n\n---\nid: <doc>\n---\n\n# A title\n\nWritten on Monday.'),
+    ].join('\n')
+    const shown = '---\nid: 0193y\n---\n\n# A title\n\nWritten on Monday.'
+    const ended = fake({ headers: {}, body: `${shown}\n` })
+    expect(await checkGuidePage('p.md', page, ended.handlers, new Map([['id', '0193x']]))).toEqual(
+      [],
+    )
+    const unterminated = fake({ headers: {}, body: shown })
+    expect(
+      await checkGuidePage('p.md', page, unterminated.handlers, new Map([['id', '0193x']])),
+    ).toEqual([])
+    // Only the one: a last line that is empty is shown as an empty line before the fence, and is missed when it is not there.
+    const blank = [
+      block('http', 'GET /v1/documents/<id>/content'),
+      block('http', '200 OK\n\n# A title\n'),
+    ].join('\n')
+    const single = fake({ headers: {}, body: '# A title\n' })
+    expect(
+      await checkGuidePage('p.md', blank, single.handlers, new Map([['id', '0193x']])),
+    ).toEqual(['p.md:5: the answer has another number of lines'])
+    const double = fake({ headers: {}, body: '# A title\n\n' })
+    expect(
+      await checkGuidePage('p.md', blank, double.handlers, new Map([['id', '0193x']])),
+    ).toEqual([])
+    // A line that differs is still found, wherever it stands.
+    const changed = fake({
+      headers: {},
+      body: '---\nid: 0193y\n---\n\n# Another title\n\nWritten on Monday.\n',
+    })
+    expect(
+      await checkGuidePage('p.md', page, changed.handlers, new Map([['id', '0193x']])),
+    ).toEqual(['p.md:5: the answer differs on line 5: "# Another title", not "# A title"'])
+  })
+
   test('fail on a command that asks for a value no output gave', async () => {
     const { handlers, commands } = fake()
     const page = `${block('sh', 'bun run show-client --id <id>')}${block('output', 'my-pipeline')}`

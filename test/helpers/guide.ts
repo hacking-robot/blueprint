@@ -11,7 +11,10 @@
  *   conventions, such as `bash`.
  * - A block with the info string `http` that starts with a request line
  *   (`GET /v1/whoami`) is a request. The next block is its answer: an `http`
- *   block that starts with its status (`200 OK`).
+ *   block that starts with its status (`200 OK`). The status must be the one
+ *   shown, and each header shown must be in the answer. The body is compared
+ *   as JSON when it is JSON, and line by line otherwise, without the newline
+ *   that ends the last line of a text, which a block cannot show.
  * - A block with the info string `sh` is a command. When the next block has
  *   the info string `output`, the command is run and its standard output must
  *   be what that block shows. A command shown alone is not run: it may be one
@@ -184,8 +187,9 @@ async function checkRequest(
     }
     return
   }
+  // A block cannot show the newline that ends the last line of a text, so the answer is read without it: a file ends with one as often as not.
   const expectedLines = shown.body.split('\n')
-  const actualLines = got.body.split('\n')
+  const actualLines = got.body.replace(/\n$/, '').split('\n')
   if (expectedLines.length !== actualLines.length) {
     say(answer.line, 'the answer has another number of lines')
     return
