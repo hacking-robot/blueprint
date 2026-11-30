@@ -1,7 +1,7 @@
 import type { Logger } from 'pino'
 import type { VersioningState } from './blob/s3'
 
-export type CheckName = 'database' | 'object store'
+export type CheckName = 'database' | 'object store' | 'queue'
 
 /** What one dependency check found. It is sent to any caller, so it names nothing internal. */
 export interface CheckReport {
@@ -11,6 +11,8 @@ export interface CheckReport {
   /** Why the check is not ok, as a short code such as `ECONNREFUSED` or `NotFound`. */
   detail: string | undefined
   versioning: VersioningState | undefined
+  /** For the queue (R1.9): how long the oldest job due for a worker has waited, in whole seconds. Left out when no job is due. */
+  waiting_seconds?: number
 }
 
 export interface ReadinessReport {
@@ -27,6 +29,13 @@ export interface ReadinessDependencies {
   database: { ping(): Promise<void> }
   /** Resolves with the bucket's settings, rejects when the bucket cannot be reached. */
   objectStore: { describeBucket(): Promise<{ versioning: VersioningState }> }
+  /**
+   * The queue (FR-O1; R1.9): resolves with how many seconds the oldest job
+   * due for a worker has waited, or with `undefined` when no job is due. Left
+   * out by a process that does not ask. The queue is not ready when a job has
+   * waited longer than `maxLagSeconds`.
+   */
+  queue?: { waitingSeconds(): Promise<number | undefined>; maxLagSeconds: number }
   /** From `S3_REQUIRE_VERSIONING`. */
   requireVersioning: boolean
   /** Receives the full error of a failed check. The response carries only its code. */
@@ -38,6 +47,7 @@ interface ProbeResult {
   ready: boolean
   detail?: string
   versioning?: VersioningState
+  waitingSeconds?: number
 }
 
 interface ProbeOutcome {
@@ -74,6 +84,7 @@ async function run(name: CheckName, probe: () => Promise<ProbeResult>): Promise<
         duration_ms: elapsed(),
         detail: found.detail,
         versioning: found.versioning,
+        ...(found.waitingSeconds === undefined ? {} : { waiting_seconds: found.waitingSeconds }),
       },
     }
   } catch (error) {
@@ -93,6 +104,11 @@ async function run(name: CheckName, probe: () => Promise<ProbeResult>): Promise<
 /**
  * Answers `/readyz`: can this process serve requests right now? Each
  * dependency is checked on every call; nothing is cached.
+ *
+ * The queue is a dependency since R1.9: a document is not findable until a
+ * worker has indexed it, so a queue that no worker empties is a service that
+ * cannot serve what was written to it. A job that waits out its backoff, or
+ * that a worker holds, is not waiting for a worker, and does not count.
  */
 export function createReadiness(deps: ReadinessDependencies): Readiness {
   const lastReported = new Map<CheckName, string>()
@@ -110,7 +126,8 @@ export function createReadiness(deps: ReadinessDependencies): Readiness {
 
   return {
     async check(): Promise<ReadinessReport> {
-      const [database, objectStore] = await Promise.all([
+      const queue = deps.queue
+      const [database, objectStore, jobs] = await Promise.all([
         run('database', async () => {
           await deps.database.ping()
           return { ready: true }
@@ -126,12 +143,31 @@ export function createReadiness(deps: ReadinessDependencies): Readiness {
               : `Bucket versioning is required by configuration, but the bucket reports "${versioning}".`,
           }
         }),
+        queue === undefined
+          ? Promise.resolve(undefined)
+          : run('queue', async () => {
+              const waiting = await queue.waitingSeconds()
+              if (waiting === undefined) return { ready: true }
+              const ready = waiting <= queue.maxLagSeconds
+              return {
+                ready,
+                waitingSeconds: waiting,
+                detail: ready
+                  ? undefined
+                  : `The oldest job waiting for a worker has waited ${waiting} s, more than the ${queue.maxLagSeconds} s allowed.`,
+              }
+            }),
       ])
-      for (const outcome of [database, objectStore]) {
+      for (const outcome of [database, objectStore, jobs]) {
+        if (outcome === undefined) continue
         if (!outcome.report.ok) reportFailure(outcome)
         else lastReported.delete(outcome.report.name)
       }
-      const checks = [database.report, objectStore.report]
+      const checks = [
+        database.report,
+        objectStore.report,
+        ...(jobs === undefined ? [] : [jobs.report]),
+      ]
       return {
         status: checks.every((check) => check.ok) ? 'ok' : 'unavailable',
         checks,

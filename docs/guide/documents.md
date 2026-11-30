@@ -152,7 +152,7 @@ What the answer says:
 - `id` is a UUIDv7 that the service gives the document. It never changes, and no other document gets it.
 - The `header` is the effective header: what the file sent, with its defaults applied and the four service fields set. `status` is `draft` because the header named none, `authors` holds the client because the header named none, and `classification` is `internal` because neither the header nor the collection named one.
 - The `warnings` name the documents the header refers to that do not exist. They do not stop the write. A collection that does not exist does stop it, as the last section shows.
-- `index_status` is `pending`: the document waits for the indexer. Until a worker runs, every document stays `pending`.
+- `index_status` is `pending`: the document waits for the indexer, and becomes `indexed` once a worker has indexed it, as [Jobs and the index](jobs.md) shows.
 - The `ETag` names the revision: `"<id>-r<revision>"`.
 
 A document reference in a header is an id, an absolute path with a leading slash, or a path relative to the document's own folder. `/applications/checkout/adr/2026-11-12-use-outbox-for-events.md` is absolute; `../adr/2026-11-12-use-outbox-for-events.md` from `runbooks/deploy.md` would name the same document.

@@ -50,6 +50,9 @@ const ROWS_A_STATEMENT = 1000
  *   the revision before are gone.
  * - `superseded`: the document has left that revision, so nothing was
  *   written; the rows it has are those the newer revision will get.
+ * - `deleted`: the document is deleted, so nothing was written. Its file and
+ *   its rows stay as the deletion left them, and a restoring queues a job of
+ *   its own (R1.6).
  * - `missing`: no document has the id.
  *
  * The target of every link is looked up here, once, among the documents
@@ -60,7 +63,7 @@ const ROWS_A_STATEMENT = 1000
 export async function replaceDerived(
   db: Executor,
   input: DerivedRevision,
-): Promise<'written' | 'superseded' | 'missing'> {
+): Promise<'written' | 'superseded' | 'deleted' | 'missing'> {
   const { documentId, revision, derived } = input
   // The lock is held until the transaction ends, as the lock of a write is.
   const rows = await db
@@ -70,6 +73,7 @@ export async function replaceDerived(
       title: documents.title,
       summary: documents.summary,
       currentRevision: documents.currentRevision,
+      deletedAt: documents.deletedAt,
     })
     .from(documents)
     .where(eq(documents.id, documentId))
@@ -77,6 +81,8 @@ export async function replaceDerived(
     .for('update')
   const document = rows[0]
   if (document === undefined) return 'missing'
+  // A deletion sets only `deleted_at`, so this is also what a deletion that landed while the file was being read looks like.
+  if (document.deletedAt !== null) return 'deleted'
   if (document.currentRevision !== revision) return 'superseded'
 
   const links = await resolveLinks(db, document.path, derived.links)

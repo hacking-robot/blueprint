@@ -188,4 +188,81 @@ describe('readiness against real stores', () => {
       await unreachable.close()
     }
   })
+
+  // ---- The queue, a dependency since R1.9 ----
+
+  function withQueue(waitingSeconds: () => Promise<number | undefined>, maxLagSeconds = 60) {
+    return createReadiness({
+      database,
+      objectStore,
+      queue: { waitingSeconds, maxLagSeconds },
+      requireVersioning: false,
+      logger,
+    })
+  }
+
+  test('with the queue: is ok when no job is due, and says nothing of a wait', async () => {
+    const report = await withQueue(async () => undefined).check()
+    expect(report.status).toBe('ok')
+    // The bucket is versioned by the tests before this one.
+    expect(report.checks).toEqual([
+      ready('database'),
+      { ...ready('object store'), versioning: 'Enabled' },
+      ready('queue'),
+    ])
+    expect(report.checks[2]).not.toHaveProperty('waiting_seconds')
+  })
+
+  test('with the queue: is ok while the oldest job due has waited no longer than allowed, and says how long', async () => {
+    const report = await withQueue(async () => 60).check()
+    expect(report.status).toBe('ok')
+    expect(report.checks[2]).toEqual({ ...ready('queue'), waiting_seconds: 60 })
+  })
+
+  test('with the queue: is not ok once the oldest job due has waited longer than allowed, and says both numbers', async () => {
+    const report = await withQueue(async () => 75).check()
+    expect(report.status).toBe('unavailable')
+    expect(report.checks[2]).toEqual({
+      ...notReady('queue'),
+      waiting_seconds: 75,
+      detail: 'The oldest job waiting for a worker has waited 75 s, more than the 60 s allowed.',
+    })
+    // The wait allowed is the one it is given.
+    expect((await withQueue(async () => 6, 5).check()).status).toBe('unavailable')
+    expect((await withQueue(async () => 5, 5).check()).status).toBe('ok')
+  })
+
+  test('with the queue: is not ok when the queue cannot be asked, and names the error', async () => {
+    lines.length = 0
+    const failing = withQueue(async () => {
+      throw Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:1'), { code: 'ECONNREFUSED' })
+    })
+    const report = await failing.check()
+    expect(report.status).toBe('unavailable')
+    expect(report.checks[2]).toEqual({ ...notReady('queue'), detail: 'ECONNREFUSED' })
+    // Logged when it first appears, and not on every probe.
+    await failing.check()
+    await failing.check()
+    expect(loggedFailures()).toEqual(['queue'])
+  })
+
+  test('with the queue: /readyz answers 503 while the queue lags, and names the queue in its body', async () => {
+    const { app } = createTestApp({ logger, readiness: withQueue(async () => 95) })
+    const unavailable = await app.request('/readyz')
+    expect(unavailable.status).toBe(503)
+    const body = (await unavailable.json()) as {
+      status: string
+      checks: { name: string; ok: boolean; detail?: string; waiting_seconds?: number }[]
+    }
+    expect(body.status).toBe('unavailable')
+    expect(body.checks.map((check) => [check.name, check.ok])).toEqual([
+      ['database', true],
+      ['object store', true],
+      ['queue', false],
+    ])
+    expect(body.checks[2]).toMatchObject({
+      waiting_seconds: 95,
+      detail: 'The oldest job waiting for a worker has waited 95 s, more than the 60 s allowed.',
+    })
+  })
 })

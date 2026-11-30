@@ -77,16 +77,17 @@ bun run test:coverage   # with coverage, below 90 % the run fails
 
 ```
 src/
-  main.ts          entry: configuration, the Hono application, Bun.serve
+  main.ts          entry: configuration, the Hono application, Bun.serve, and the worker
   config.ts        environment validated with Zod
   app.ts           middleware and routes
   routes/          HTTP adapters
   domain/          types, errors; auth/ with scopes, password hashes and tokens
   services/        auth/ (service clients and tokens), collection/ (collections),
-                   document/ (documents); search and more follow
+                   document/ (documents), job/ (jobs); search and more follow
+  indexing/        the Markdown pipeline, and the worker that indexes documents
   storage/         database, blob store, readiness
   obs/             logging
-scripts/           bootstrap (bucket), migrate, hash-password, create-client
+scripts/           bootstrap (bucket), migrate, hash-password, create-client, worker
 drizzle/           migrations
 test/              unit, contract, integration
 docs/              requirements, architecture, portal design, plan and task list;

@@ -1,0 +1,199 @@
+import { describe, expect, test } from 'bun:test'
+import { fileOf } from '../../src/domain/documents'
+import { createDeriveThread, type DeriveLimits } from '../../src/indexing/derive-thread'
+
+/**
+ * The thread that parses a revision, and the supervisor that ends it
+ * (R1.9; plan.md, decision 29). No store: a file goes in, the rows or the
+ * reason come out, and a file written to be hostile is stopped by the limit
+ * that names it.
+ */
+
+const MiB = 1024 * 1024
+const markdown = fileOf('applications/checkout/architecture.md')
+if (markdown === undefined) throw new Error('a .md path names no kind of file')
+
+const bytes = (text: string) => new TextEncoder().encode(text)
+/** Limits no honest document reaches. */
+const GENEROUS: DeriveLimits = { timeoutMs: 60_000, memoryLimitBytes: 2048 * MiB }
+/** 200,000 pairs of brackets: the parser takes more than four minutes on it (architecture.md, D-04). */
+const BRACKETS = bytes(`${'['.repeat(200_000)}${']'.repeat(200_000)}`)
+/** 100,000 headings in 600 KB: the parser grows the process by about 690 MB on it. */
+const HEADINGS = bytes('## h\n\n'.repeat(100_000))
+const GOALS = bytes(
+  '# Goals\n\nReconcile the payments of a day [daily](./daily.md) and report every difference.\n',
+)
+
+describe('the thread that parses', () => {
+  test('gives the rows of a revision, as the pipeline derives them from the file', async () => {
+    const thread = createDeriveThread()
+    const outcome = await thread.derive({ bytes: GOALS, file: markdown }, GENEROUS)
+    expect(outcome.kind).toBe('derived')
+    if (outcome.kind !== 'derived') return
+    expect(outcome.derived.sections.map((section) => section.headingText)).toEqual(['Goals'])
+    expect(outcome.derived.links.map((link) => link.rawTarget)).toEqual(['./daily.md'])
+    expect(outcome.derived.chunks.length).toBeGreaterThan(0)
+    expect(outcome.derived.unreadable).toBeUndefined()
+    thread.end()
+  })
+
+  test('reads a document a second time in the thread it kept', async () => {
+    const thread = createDeriveThread()
+    const first = await thread.derive({ bytes: GOALS, file: markdown }, GENEROUS)
+    const second = await thread.derive({ bytes: GOALS, file: markdown }, GENEROUS)
+    expect(first.kind).toBe('derived')
+    expect(second.kind).toBe('derived')
+    if (second.kind !== 'derived') return
+    expect(second.derived.sections).toHaveLength(1)
+    thread.end()
+  })
+
+  test('ends a parse that passes its time limit, and parses the next document in a new thread', async () => {
+    const thread = createDeriveThread()
+    const outcome = await thread.derive(
+      { bytes: BRACKETS, file: markdown },
+      { timeoutMs: 300, memoryLimitBytes: 2048 * MiB },
+    )
+    expect(outcome.kind).toBe('timeout')
+    if (outcome.kind === 'timeout') {
+      // Ended by the first look past the limit: the limit at the earliest, and far from the five seconds Bun gives a test.
+      expect(outcome.elapsedMs).toBeGreaterThanOrEqual(300)
+      expect(outcome.elapsedMs).toBeLessThan(2_000)
+    }
+    const after = await thread.derive({ bytes: GOALS, file: markdown }, GENEROUS)
+    expect(after.kind).toBe('derived')
+    thread.end()
+  })
+
+  test('ends a parse that makes the memory of the process grow past its limit', async () => {
+    const thread = createDeriveThread()
+    const outcome = await thread.derive(
+      { bytes: HEADINGS, file: markdown },
+      { timeoutMs: 60_000, memoryLimitBytes: 256 * MiB },
+    )
+    expect(outcome.kind).toBe('memory')
+    if (outcome.kind === 'memory') {
+      // Past the limit, by no more than what the parser allocates between two looks.
+      expect(outcome.bytes).toBeGreaterThan(256 * MiB)
+      expect(outcome.bytes).toBeLessThan(256 * MiB + 512 * MiB)
+    }
+    const after = await thread.derive({ bytes: GOALS, file: markdown }, GENEROUS)
+    expect(after.kind).toBe('derived')
+    thread.end()
+  })
+
+  test('ends a job whose heap grew past the limit although the memory of the process did not', async () => {
+    // 100,000 headings: the process grows by about 700 to 800 MB on them, under a limit of 900 MB, and the heap of the thread by about 1,200 MB, over it.
+    const thread = createDeriveThread()
+    const outcome = await thread.derive(
+      { bytes: HEADINGS, file: markdown },
+      { timeoutMs: 60_000, memoryLimitBytes: 900 * MiB },
+    )
+    expect(outcome.kind).toBe('memory')
+    if (outcome.kind === 'memory') expect(outcome.bytes).toBeGreaterThan(900 * MiB)
+    // The thread that held that heap was ended with the job.
+    const after = await thread.derive({ bytes: GOALS, file: markdown }, GENEROUS)
+    expect(after.kind).toBe('derived')
+    thread.end()
+  })
+
+  test('a job that stays within the limit is kept for the job after, and the heap of its thread is read without a collection in between', async () => {
+    const thread = createDeriveThread()
+    // A document of 80 KB: the heap of its thread holds about 100 to 105 MB once it is read.
+    const small = bytes(`# Small\n\n${'The checkout waits for the ledger. '.repeat(2_000)}\n`)
+    const within = { timeoutMs: 60_000, memoryLimitBytes: 256 * MiB }
+    const first = await thread.derive({ bytes: small, file: markdown }, within)
+    expect(first.kind).toBe('derived')
+    const second = await thread.derive({ bytes: small, file: markdown }, within)
+    expect(second.kind).toBe('derived')
+    thread.end()
+  })
+
+  test('a document that passes neither limit is derived under limits it stays within', async () => {
+    const thread = createDeriveThread()
+    // The headings grow the process by less than 2 GB, and take about a second.
+    const outcome = await thread.derive({ bytes: HEADINGS, file: markdown }, GENEROUS)
+    expect(outcome.kind).toBe('derived')
+    if (outcome.kind === 'derived') expect(outcome.derived.sections).toHaveLength(100_000)
+    thread.end()
+  })
+
+  test('answers stopped to a parse it is told to stop, and to one it is told to stop before it starts', async () => {
+    const thread = createDeriveThread()
+    const parse = thread.derive({ bytes: BRACKETS, file: markdown }, GENEROUS)
+    // Give the thread the time to take the job, then stop it.
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    thread.abort()
+    expect((await parse).kind).toBe('stopped')
+
+    const next = thread.derive({ bytes: GOALS, file: markdown }, GENEROUS)
+    thread.abort()
+    expect((await next).kind).toBe('stopped')
+
+    // Nothing of that keeps it from working afterwards.
+    const after = await thread.derive({ bytes: GOALS, file: markdown }, GENEROUS)
+    expect(after.kind).toBe('derived')
+    thread.end()
+  })
+
+  test('a parse that is stopped has given its memory back', async () => {
+    const thread = createDeriveThread()
+    await thread.derive(
+      { bytes: HEADINGS, file: markdown },
+      { timeoutMs: 60_000, memoryLimitBytes: 64 * MiB },
+    )
+    // The thread was ended; the memory it took goes with it.
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    const settled = process.memoryUsage().rss
+    await thread.derive(
+      { bytes: HEADINGS, file: markdown },
+      { timeoutMs: 60_000, memoryLimitBytes: 64 * MiB },
+    )
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    expect(process.memoryUsage().rss).toBeLessThan(settled + 64 * MiB)
+    thread.end()
+  })
+  test('answers failed for a thread that never says it is ready, in the time of the job', async () => {
+    const thread = createDeriveThread({
+      entry: new URL('../helpers/threads/never-ready.ts', import.meta.url),
+    })
+    const began = performance.now()
+    const outcome = await thread.derive(
+      { bytes: GOALS, file: markdown },
+      { timeoutMs: 300, memoryLimitBytes: 2048 * MiB },
+    )
+    expect(outcome).toEqual({
+      kind: 'failed',
+      error: 'The thread of the parser did not start, or did not load the pipeline in time',
+    })
+    // It waited for the time of the job, and no longer.
+    expect(performance.now() - began).toBeGreaterThanOrEqual(300)
+    expect(performance.now() - began).toBeLessThan(5_000)
+  })
+
+  test('answers failed for a thread that throws while it loads, and for one that throws while a job runs', async () => {
+    const loading = createDeriveThread({
+      entry: new URL('../helpers/threads/fails-to-load.ts', import.meta.url),
+    })
+    expect(await loading.derive({ bytes: GOALS, file: markdown }, GENEROUS)).toEqual({
+      kind: 'failed',
+      error: 'The thread of the parser did not start, or did not load the pipeline in time',
+    })
+    const running = createDeriveThread({
+      entry: new URL('../helpers/threads/fails-on-a-message.ts', import.meta.url),
+    })
+    const outcome = await running.derive({ bytes: GOALS, file: markdown }, GENEROUS)
+    expect(outcome).toMatchObject({ kind: 'failed' })
+    if (outcome.kind === 'failed') expect(outcome.error).toContain('a fault in the thread')
+  })
+
+  test('is not thrown at, whatever happens to its thread', async () => {
+    const thread = createDeriveThread({
+      entry: new URL('../helpers/threads/fails-to-load.ts', import.meta.url),
+    })
+    await expect(thread.derive({ bytes: GOALS, file: markdown }, GENEROUS)).resolves.toMatchObject({
+      kind: 'failed',
+    })
+    thread.end()
+  })
+})

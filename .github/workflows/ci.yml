@@ -89,3 +89,26 @@ jobs:
           test "$(status /v1/openapi.json)" = 200
           test "$(status /no-such-route)" = 404
           echo "healthz 200, readyz 503 (dependencies unreachable), openapi 200, unknown route 404"
+      # The same image is the worker that indexes documents (R1.9; architecture, D-11). With
+      # ROLE=worker it must start, open no port, and keep running while the queue cannot be
+      # reached, since a worker that runs for good looks again.
+      - name: The image starts as the worker
+        run: |
+          docker run -d --name blueprint-worker --init \
+            -e ROLE=worker \
+            -e DATABASE_URL=postgres://service:secret@127.0.0.1:1/blueprint \
+            -e S3_BUCKET=blueprint-ci \
+            -e S3_ENDPOINT=http://127.0.0.1:1 \
+            -e S3_ACCESS_KEY_ID=ci \
+            -e S3_SECRET_ACCESS_KEY=ci \
+            -e PUBLIC_BASE_URL=http://127.0.0.1:3000 \
+            -e AI_PROVIDER=bedrock \
+            blueprint:${{ github.sha }}
+          sleep 4
+          test "$(docker inspect -f '{{.State.Running}}' blueprint-worker)" = true
+          docker logs blueprint-worker 2>&1 | grep -q 'no port is opened'
+          docker logs blueprint-worker 2>&1 | grep -q 'worker started'
+          docker logs blueprint-worker 2>&1 | grep -q 'the worker could not look for a job'
+          test -z "$(docker port blueprint-worker)"
+          docker rm -f blueprint-worker
+          echo "ROLE=worker: running, no port, looking again for a queue it cannot reach"

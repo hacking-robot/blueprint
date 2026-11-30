@@ -1,6 +1,7 @@
 import { resolver } from 'hono-openapi'
 import { z } from 'zod'
 import { cursorOf } from '../domain/cursor'
+import { MAX_JOB_ATTEMPTS } from '../domain/jobs'
 import { checkedAgainst, requestExample } from '../domain/reference'
 import { withHeaderFields } from '../markdown/header'
 
@@ -292,6 +293,32 @@ function versionSummary(
   }
 }
 
+/** The job that indexed the first revision of the document of the examples. Its id is a UUIDv7, which carries the time of its creation, a millisecond after the document's. */
+const JOB_ID = '01a228c3-b809-7e41-9a6b-3a4b5c6d7e8f'
+/** A document that is in the examples through its dead job alone. Its id is a UUIDv7, which carries the time of its creation. */
+const DEAD_JOB_DOCUMENT_ID = '01a228e7-8402-7e42-8a6b-0a1b2c3d4e5f'
+
+/**
+ * A job that is dead. It was put on the queue at 20:03:11, and its five
+ * attempts were each ended by the time limit of 30 s: the fifth was taken
+ * once the backoff of ten minutes had passed, and made the job dead.
+ */
+const DEAD_JOB = {
+  id: '01a228e7-8418-7e42-9a6b-1c2d3e4f5a6b',
+  type: 'index',
+  status: 'dead',
+  attempts: 5,
+  max_attempts: 5,
+  document_id: DEAD_JOB_DOCUMENT_ID,
+  revision: 3,
+  created_at: '2026-11-29T20:03:11.000Z',
+  run_at: '2026-11-29T20:14:26.000Z',
+  locked_at: null,
+  locked_by: null,
+  finished_at: '2026-11-29T20:14:57.000Z',
+  last_error: 'Indexing the file took longer than 30 s and was stopped',
+} as const
+
 /** Values the examples of the reference share, so that they tell one story. */
 export const EXAMPLES = {
   /** A client that exists in the examples. Its id is a UUIDv7, which carries the time of its creation. */
@@ -302,8 +329,7 @@ export const EXAMPLES = {
     created_at: '2026-11-29T19:04:05.000Z',
     revoked_at: null,
     last_used_at: '2026-11-29T19:10:02.000Z',
-  },
-  /** What creates the client of the examples. */
+  } /** What creates the client of the examples. */,
   request: { name: 'my-pipeline', scopes: ['docs:read', 'docs:write'] },
   /** The shape of a service token, and clearly not one: the base64 of a sentence. */
   token: `bp_${Buffer.from('an example of a token, not a real one').toString('base64url').slice(0, 43)}`,
@@ -520,6 +546,58 @@ export const EXAMPLES = {
       path: 'applications/checkout',
       folders: [{ path: 'applications/checkout/prd', count: 1 }],
     },
+  },
+  /**
+   * The job that indexed the first revision of the document of the examples:
+   * done at its first attempt. Its id is a UUIDv7, which carries the time of
+   * its creation, a millisecond after the document's.
+   */
+  job: {
+    id: JOB_ID,
+    type: 'index',
+    status: 'done',
+    attempts: 1,
+    max_attempts: MAX_JOB_ATTEMPTS,
+    document_id: DOCUMENT_ID,
+    revision: 1,
+    created_at: CREATED_AT,
+    run_at: CREATED_AT,
+    locked_at: null,
+    locked_by: null,
+    finished_at: '2026-11-29T19:24:06.000Z',
+    last_error: null,
+  },
+  /**
+   * A job that is dead: its five attempts each ended by the time limit on the
+   * same file. `last_error` says why, and once the cause is fixed an
+   * administrator puts it back on the queue with `POST /v1/jobs/{id}/retry`.
+   * It indexes a document that is in no other example.
+   */
+  deadJob: DEAD_JOB,
+  /**
+   * The dead job after an administrator put it back on the queue: due at
+   * once, its attempts counted again, and saying why it died until it is done.
+   */
+  jobRetried: {
+    ...DEAD_JOB,
+    status: 'pending',
+    attempts: 0,
+    run_at: '2026-11-29T20:41:02.000Z',
+    finished_at: null,
+  },
+  /**
+   * The jobs that are dead for one document: the dead job of the examples. The
+   * cursor names a job newer than any there is, so that the page starts with
+   * the newest, as the cursor of the listing does.
+   */
+  jobList: {
+    request: {
+      status: 'dead',
+      document_id: DEAD_JOB_DOCUMENT_ID,
+      limit: 20,
+      cursor: cursorOf({ id: 'ffffffff-7e42-8a6b-8f2d-ffffffffffff' }),
+    },
+    answer: { jobs: [DEAD_JOB], next_cursor: null },
   },
 } as const
 

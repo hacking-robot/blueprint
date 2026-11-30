@@ -154,7 +154,7 @@ describe('database migrations', () => {
         ['document_aliases_document_idx', true],
         ['document_aliases_pkey', false],
       ])
-      // A worker asks for the pending jobs whose time has come.
+      // A worker asks for the pending jobs whose time has come, and the list of jobs asks for those of one document (R1.9).
       const jobIndexes = await pool.query(
         "select indexname, indexdef from pg_indexes where tablename = 'jobs' order by indexname",
       )
@@ -165,8 +165,20 @@ describe('database migrations', () => {
           /\(status, run_at\)/i.test(row.indexdef),
         ]),
       ).toEqual([
+        ['jobs_document_idx', false, false],
         ['jobs_pending_idx', false, true],
         ['jobs_pkey', true, false],
+      ])
+      expect(String(jobIndexes.rows[0]?.indexdef)).toMatch(
+        /\(\(payload ->> 'document_id'::text\)\)/,
+      )
+      // A job says when it was put on the queue, and when it ended (R1.9).
+      const jobTimes = await pool.query(
+        "select column_name, is_nullable from information_schema.columns where table_name = 'jobs' and column_name in ('created_at', 'finished_at') order by column_name",
+      )
+      expect(jobTimes.rows).toEqual([
+        { column_name: 'created_at', is_nullable: 'NO' },
+        { column_name: 'finished_at', is_nullable: 'YES' },
       ])
 
       // The extensions are usable, not only installed.
@@ -227,9 +239,9 @@ describe('database migrations', () => {
 
       const applied = () =>
         pool.query('select hash from drizzle.__drizzle_migrations order by id').then((r) => r.rows)
-      expect(await applied()).toHaveLength(7)
+      expect(await applied()).toHaveLength(8)
       await runMigrations(pool)
-      expect(await applied()).toHaveLength(7)
+      expect(await applied()).toHaveLength(8)
     } finally {
       await pool.end()
       await container.stop()
@@ -249,7 +261,9 @@ describe('database migrations', () => {
       // The migrations after the listing, from the derived tables on, are left out with it.
       const tags = journal.entries
         .map((entry) => entry.tag)
-        .filter((tag) => !tag.startsWith('0005_') && !tag.startsWith('0006_'))
+        .filter(
+          (tag) => !tag.startsWith('0005_') && !tag.startsWith('0006_') && !tag.startsWith('0007_'),
+        )
       expect(tags).toHaveLength(5)
       mkdirSync(join(earlier, 'meta'))
       for (const tag of tags)
@@ -315,9 +329,97 @@ describe('database migrations', () => {
       // Once more, nothing happens.
       const applied = () =>
         pool.query('select hash from drizzle.__drizzle_migrations order by id').then((r) => r.rows)
-      expect(await applied()).toHaveLength(7)
+      expect(await applied()).toHaveLength(8)
       await runMigrations(pool)
-      expect(await applied()).toHaveLength(7)
+      expect(await applied()).toHaveLength(8)
+    } finally {
+      rmSync(earlier, { recursive: true, force: true })
+      await pool.end()
+      await container.stop()
+    }
+  }, 120_000)
+
+  test('the eighth migration gives the jobs that exist the time they were queued, and the list of jobs its index', async () => {
+    const container = await new PostgreSqlContainer('pgvector/pgvector:0.8.7-pg18-trixie').start()
+    const pool = new pg.Pool({ connectionString: container.getConnectionUri(), max: 2 })
+    // The migrations as they were before the worker, in a folder of their own.
+    const earlier = mkdtempSync(join(tmpdir(), 'blueprint-migrations-'))
+    const migrations = new URL('../../drizzle/', import.meta.url)
+    try {
+      const journal = JSON.parse(
+        readFileSync(new URL('meta/_journal.json', migrations)).toString(),
+      ) as { entries: { tag: string; when: number }[] }
+      const tags = journal.entries
+        .map((entry) => entry.tag)
+        .filter((tag) => !tag.startsWith('0007_'))
+      expect(tags).toHaveLength(7)
+      mkdirSync(join(earlier, 'meta'))
+      for (const tag of tags)
+        copyFileSync(new URL(`${tag}.sql`, migrations), join(earlier, `${tag}.sql`))
+      writeFileSync(
+        join(earlier, 'meta', '_journal.json'),
+        JSON.stringify({
+          ...journal,
+          entries: journal.entries.filter((entry) => tags.includes(entry.tag)),
+        }),
+      )
+      await runMigrations(pool, earlier)
+
+      // Two jobs as the service wrote them before the worker existed: never taken, each due when it was queued.
+      const queued = '2026-11-30T12:00:00.000Z'
+      await pool.query(
+        `insert into jobs (id, type, payload, run_at) values
+           ('00000000-0000-7000-8000-0000000000a1', 'index', '{"document_id":"00000000-0000-7000-8000-0000000000b1","revision":1}', $1),
+           ('00000000-0000-7000-8000-0000000000a2', 'index', '{"document_id":"00000000-0000-7000-8000-0000000000b2","revision":3}', $1 + interval '5 minutes')`,
+        [queued],
+      )
+      const before = await pool.query(
+        "select column_name from information_schema.columns where table_name = 'jobs' and column_name in ('created_at', 'finished_at')",
+      )
+      expect(before.rows).toEqual([])
+
+      await runMigrations(pool)
+
+      // The moment each was queued is the moment it was due, since no worker had taken it; none has ended.
+      expect(
+        (await pool.query('select id, created_at, run_at, finished_at from jobs order by id')).rows,
+      ).toEqual([
+        {
+          id: '00000000-0000-7000-8000-0000000000a1',
+          created_at: new Date(queued),
+          run_at: new Date(queued),
+          finished_at: null,
+        },
+        {
+          id: '00000000-0000-7000-8000-0000000000a2',
+          created_at: new Date('2026-11-30T12:05:00.000Z'),
+          run_at: new Date('2026-11-30T12:05:00.000Z'),
+          finished_at: null,
+        },
+      ])
+      const index = await pool.query(
+        "select indexdef from pg_indexes where tablename = 'jobs' and indexname = 'jobs_document_idx'",
+      )
+      expect(String(index.rows[0]?.indexdef)).toMatch(/\(\(payload ->> 'document_id'::text\)\)/)
+      // The index answers the question of the list, the jobs of one document. On a table of two rows the planner reads it whole, so sequential scans are out of the question here.
+      const client = await pool.connect()
+      try {
+        await client.query('begin')
+        await client.query('set local enable_seqscan = off')
+        const plan = await client.query(
+          `explain (format json) select id from jobs where payload->>'document_id' = $1`,
+          ['00000000-0000-7000-8000-0000000000b1'],
+        )
+        expect(JSON.stringify(plan.rows[0])).toContain('jobs_document_idx')
+        await client.query('rollback')
+      } finally {
+        client.release()
+      }
+      const applied = () =>
+        pool.query('select hash from drizzle.__drizzle_migrations order by id').then((r) => r.rows)
+      expect(await applied()).toHaveLength(8)
+      await runMigrations(pool)
+      expect(await applied()).toHaveLength(8)
     } finally {
       rmSync(earlier, { recursive: true, force: true })
       await pool.end()

@@ -17,6 +17,7 @@ import { authenticate, type PasswordVerifier } from './routes/auth'
 import { clientRoutes } from './routes/clients'
 import { collectionRoutes } from './routes/collections'
 import { documentRoutes } from './routes/documents'
+import { jobRoutes } from './routes/jobs'
 import { metaRoutes } from './routes/meta'
 import { internalProblem, jsonContent, securitySchemes } from './routes/openapi'
 import { bodyWithin } from './routes/validation'
@@ -24,6 +25,7 @@ import { whoamiRoute } from './routes/whoami'
 import type { AuthService } from './services/auth/service'
 import type { CollectionService } from './services/collection/service'
 import type { DocumentService } from './services/document/service'
+import type { JobService } from './services/job/service'
 import type { Readiness } from './storage/readiness'
 
 /** A request that has not been answered after this long gets a 503. */
@@ -42,6 +44,7 @@ export interface AppDeps {
   auth: AuthService
   collections: CollectionService
   documents: DocumentService
+  jobs: JobService
   verifyPassword: PasswordVerifier
   /** The most the file of a document may be, in bytes. The limit of a request body follows from it. */
   documentBytes: number
@@ -134,6 +137,7 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
   app.route('/', clientRoutes({ auth: deps.auth }))
   app.route('/', collectionRoutes({ collections: deps.collections }))
   app.route('/', documentRoutes({ documents: deps.documents }))
+  app.route('/', jobRoutes({ jobs: deps.jobs }))
 
   app.onError((error, c) => {
     const problem = toProblem(error)

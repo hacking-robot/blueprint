@@ -238,8 +238,14 @@ describe('the reference', () => {
         const [status, response] = success
         const name = `${method.toUpperCase()} ${path}`
         const body = exampleOf(Object.values(operation.requestBody?.content ?? {})[0] ?? {}, whole)
-        // Every parameter takes its example, but an invented identifier would find no row to revoke.
-        const address = addressOf(operation, path, whole, { id: revoked.view.id })
+        // Every parameter takes its example, but an invented identifier would find no row to act on: the clients take a client the test holds, and the jobs the jobs the stand-in holds, the done one to be read and the dead one to be put back.
+        const known =
+          path === '/v1/jobs/{id}'
+            ? { id: EXAMPLES.job.id }
+            : path === '/v1/jobs/{id}/retry'
+              ? { id: EXAMPLES.deadJob.id }
+              : { id: revoked.view.id }
+        const address = addressOf(operation, path, whole, known)
         const answer = await app.request(address, {
           method: method.toUpperCase(),
           headers: {
@@ -269,7 +275,7 @@ describe('the reference', () => {
       }
     }
     // Every operation with an example of its answer: a 204 is its own example and adds none.
-    expect(checked).toBe(23)
+    expect(checked).toBe(26)
   })
 
   test('answers the multipart example with the shape of the answer when it is sent as multipart', async () => {

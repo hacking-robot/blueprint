@@ -22,11 +22,18 @@ export const readinessSchema = z
     status: z.enum(['ok', 'unavailable']),
     checks: z.array(
       z.object({
-        name: z.enum(['database', 'object store']),
+        name: z.enum(['database', 'object store', 'queue']),
         ok: z.boolean(),
         duration_ms: z.number(),
         detail: z.string().optional(),
         versioning: z.enum(['Enabled', 'Suspended', 'none']).optional(),
+        waiting_seconds: z
+          .number()
+          .int()
+          .optional()
+          .describe(
+            'For the queue: for how many seconds the oldest job waiting for a worker has waited. Left out when no job waits.',
+          ),
       }),
     ),
   })
@@ -76,7 +83,7 @@ export function metaRoutes(deps: { role: Config['role']; readiness: Readiness })
     describeRoute({
       summary: 'Readiness',
       description:
-        'Checks the database and the object store, including whether the bucket is versioned when versioning is required.',
+        'Checks the database, the object store, including whether the bucket is versioned when versioning is required, and the queue: not ready when the oldest job waiting for a worker has waited longer than the service allows. A job that waits out its backoff, or that a worker holds, does not count.',
       tags: ['Meta'],
       responses: {
         200: {
@@ -86,6 +93,7 @@ export function metaRoutes(deps: { role: Config['role']; readiness: Readiness })
             checks: [
               { name: 'database', ok: true, duration_ms: 2 },
               { name: 'object store', ok: true, duration_ms: 41, versioning: 'Enabled' },
+              { name: 'queue', ok: true, duration_ms: 1, waiting_seconds: 3 },
             ],
           }),
         },
@@ -102,6 +110,7 @@ export function metaRoutes(deps: { role: Config['role']; readiness: Readiness })
                 detail:
                   'Bucket versioning is required by configuration, but the bucket reports "none".',
               },
+              { name: 'queue', ok: true, duration_ms: 1 },
             ],
           }),
         },

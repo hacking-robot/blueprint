@@ -46,6 +46,8 @@ describe('parseConfig outside production', () => {
     expect(config.publicBaseUrl).toBe('http://localhost:3000')
     expect(config.limits).toEqual({ documentBytes: 2 * 1024 * 1024, assetBytes: 25 * 1024 * 1024 })
     expect(config.retentionDeletedDays).toBe(30)
+    expect(config.job).toEqual({ timeoutSeconds: 30, memoryLimitMb: 2048 })
+    expect(config.queueMaxLagSeconds).toBe(60)
     expect(config.logLevel).toBe('info')
     expect(config.logFormat).toBe('json')
   })
@@ -62,6 +64,9 @@ describe('parseConfig outside production', () => {
       BEDROCK_MAX_RPM: '60',
       MAX_ASSET_BYTES: '1024',
       RETENTION_DELETED_DAYS: '7',
+      JOB_TIMEOUT_SECONDS: '5',
+      JOB_MEMORY_LIMIT_MB: '512',
+      QUEUE_MAX_LAG_SECONDS: '5',
       LOG_LEVEL: 'debug',
       LOG_FORMAT: 'pretty',
     })
@@ -76,8 +81,14 @@ describe('parseConfig outside production', () => {
     expect(config.ai.bedrock.maxRpm).toBe(60)
     expect(config.limits.assetBytes).toBe(1024)
     expect(config.retentionDeletedDays).toBe(7)
+    expect(config.job).toEqual({ timeoutSeconds: 5, memoryLimitMb: 512 })
+    expect(config.queueMaxLagSeconds).toBe(5)
     expect(config.logLevel).toBe('debug')
     expect(config.logFormat).toBe('pretty')
+  })
+
+  test('reads the worker role, which runs the queue and opens no port (R1.9)', () => {
+    expect(configOf({ ROLE: 'worker' }).role).toBe('worker')
   })
 
   test('treats an empty value as unset', () => {
@@ -155,7 +166,10 @@ describe('invalid configuration', () => {
       S3_ENDPOINT: 'ftp://files.example',
       BEDROCK_EMBED_DIMENSIONS: '300',
       LOG_LEVEL: 'loud',
-      ROLE: 'worker',
+      ROLE: 'indexer',
+      JOB_TIMEOUT_SECONDS: '0',
+      JOB_MEMORY_LIMIT_MB: '128',
+      QUEUE_MAX_LAG_SECONDS: 'soon',
     })
     expect(names.sort()).toEqual(
       [
@@ -165,6 +179,9 @@ describe('invalid configuration', () => {
         'S3_CHECKSUM_MODE',
         'BEDROCK_EMBED_DIMENSIONS',
         'LOG_LEVEL',
+        'JOB_TIMEOUT_SECONDS',
+        'JOB_MEMORY_LIMIT_MB',
+        'QUEUE_MAX_LAG_SECONDS',
       ].sort(),
     )
   })

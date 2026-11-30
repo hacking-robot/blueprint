@@ -1,0 +1,97 @@
+import { parseArgs } from 'node:util'
+import pino from 'pino'
+import { type Config, ConfigError, loadConfig } from '../src/config'
+import { createDeriveThread } from '../src/indexing/derive-thread'
+import { createWorker, type WorkerSummary } from '../src/indexing/worker'
+import { S3BlobStore } from '../src/storage/blob/s3'
+import { createS3Client } from '../src/storage/blob/s3-client'
+import { createDatabase } from '../src/storage/db'
+
+// `bun run worker [--backoff <ms>]`
+//
+// Runs a worker until no job is due, then exits and says what it did in one
+// line. It is for a queue emptied once: from a shell, from a scheduled job, or
+// from a one-off container, where the worker that runs for good (`ROLE=worker`)
+// is not wanted. A job that waits out its backoff is not due, and is left.
+//
+// The limits of a job come from the environment, as for the service
+// (`JOB_TIMEOUT_SECONDS`, `JOB_MEMORY_LIMIT_MB`). `--backoff` makes a failed
+// job wait that many milliseconds, and no more, before it is tried again.
+// The exit code is 0 whatever became of the jobs: a job that is dead is in the
+// line, and in `GET /v1/jobs?status=dead`. It is 1 when the queue could not
+// be emptied at all.
+
+const USAGE = 'Usage: bun run worker [--backoff <ms>]'
+
+function fail(message: string): never {
+  console.error(message)
+  process.exit(1)
+}
+
+function loadConfigOrExit(): Config {
+  try {
+    return loadConfig()
+  } catch (error) {
+    if (error instanceof ConfigError) fail(error.message)
+    throw error
+  }
+}
+
+const { values } = parseArgs({
+  options: { backoff: { type: 'string' } },
+  strict: true,
+})
+
+let backoff: number | undefined
+if (values.backoff !== undefined) {
+  backoff = Number(values.backoff)
+  if (!Number.isInteger(backoff) || backoff < 0) fail(USAGE)
+}
+
+/**
+ * The one line of the script: what became of the jobs it took. A job is
+ * counted once, by how this run left it, however many attempts it took.
+ */
+function lineOf(summary: WorkerSummary): string {
+  const jobs = summary.done + summary.waiting + summary.dead + summary.givenBack
+  if (jobs === 0) return 'No job was due.'
+  const parts: string[] = []
+  if (summary.done > 0) parts.push(`${summary.done} done`)
+  if (summary.waiting > 0) parts.push(`${summary.waiting} to be tried again`)
+  if (summary.dead > 0) parts.push(`${summary.dead} dead`)
+  if (summary.givenBack > 0) parts.push(`${summary.givenBack} given back`)
+  return `${jobs} job${jobs === 1 ? '' : 's'}: ${parts.join(', ')}.`
+}
+
+const config = loadConfigOrExit()
+// The script says what became of the jobs in its last line, so the worker logs nothing.
+const logger = pino({ level: 'silent' })
+const database = createDatabase(config.databaseUrl, logger)
+const blobs = new S3BlobStore({
+  client: createS3Client(config.s3),
+  bucket: config.s3.bucket,
+  region: config.s3.region,
+  logger,
+})
+const derive = createDeriveThread()
+const worker = createWorker({
+  database,
+  blobs,
+  derive,
+  logger,
+  limits: {
+    timeoutMs: config.job.timeoutSeconds * 1000,
+    memoryLimitBytes: config.job.memoryLimitMb * 1024 * 1024,
+  },
+  ...(backoff === undefined ? {} : { backoff: () => backoff as number }),
+})
+
+try {
+  const summary = await worker.run({ untilEmpty: true })
+  console.log(lineOf(summary))
+} catch (error) {
+  fail(`The queue could not be emptied: ${error instanceof Error ? error.message : String(error)}`)
+} finally {
+  derive.end()
+  await database.close()
+}

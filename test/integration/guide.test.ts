@@ -8,6 +8,7 @@ import { parseStoredPassword } from '../../src/domain/auth/passwords'
 import { createAuthService } from '../../src/services/auth/service'
 import { createCollectionService } from '../../src/services/collection/service'
 import { createDocumentService } from '../../src/services/document/service'
+import { createJobService } from '../../src/services/job/service'
 import { S3BlobStore } from '../../src/storage/blob/s3'
 import { createS3Client } from '../../src/storage/blob/s3-client'
 import { createDatabase, type Database } from '../../src/storage/db'
@@ -66,6 +67,12 @@ describe('the developer guide', () => {
               ...process.env,
               NODE_ENV: 'test',
               DATABASE_URL: current?.url ?? '',
+              // The script of the worker reads the files of the documents from the same store as the service.
+              S3_ENDPOINT: store.endpoint,
+              S3_REGION: LOCAL_S3_REGION,
+              S3_BUCKET: 'blueprint-guide',
+              S3_ACCESS_KEY_ID: LOCAL_S3_CREDENTIALS.accessKeyId,
+              S3_SECRET_ACCESS_KEY: LOCAL_S3_CREDENTIALS.secretAccessKey,
             },
             stdin: 'pipe',
             stdout: 'pipe',
@@ -102,6 +109,7 @@ describe('the developer guide', () => {
               retentionDeletedDays: RETENTION_DELETED_DAYS,
               logger,
             }),
+            jobs: createJobService({ database: current.database }),
             documentBytes: DOCUMENT_BYTES,
             verifyPassword: account
               ? createPasswordVerifier([{ name: 'alice', password: parseStoredPassword(account) }])
@@ -130,6 +138,7 @@ describe('the developer guide', () => {
       expect(pages).toContain('docs/guide/versions.md')
       expect(pages).toContain('docs/guide/lifecycle.md')
       expect(pages).toContain('docs/guide/listing.md')
+      expect(pages).toContain('docs/guide/jobs.md')
       for (const [index, page] of pages.entries()) {
         values.clear()
         // A database of its own for each page: what one page creates is never in the answer of another.

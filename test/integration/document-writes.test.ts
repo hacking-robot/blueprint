@@ -11,6 +11,7 @@ import {
   createCollectionService,
 } from '../../src/services/collection/service'
 import { createDocumentService, type DocumentService } from '../../src/services/document/service'
+import { createJobService } from '../../src/services/job/service'
 import { blobKey } from '../../src/storage/blob/keys'
 import { S3BlobStore } from '../../src/storage/blob/s3'
 import { createS3Client } from '../../src/storage/blob/s3-client'
@@ -181,6 +182,7 @@ describe('the writes on a document against PostgreSQL and the object store', () 
       auth,
       collections,
       documents: service,
+      jobs: createJobService({ database }),
       verifyPassword: (name, password) =>
         (name === 'alice' && password === 'alice-password') ||
         (name === 'bob' && password === 'bob-password'),

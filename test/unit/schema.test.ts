@@ -336,15 +336,29 @@ describe('the jobs table', () => {
       'locked_at',
       'locked_by',
       'last_error',
+      'created_at',
+      'finished_at',
     ])
-    const pending = indexesOf(jobs)
-    expect(pending).toHaveLength(1)
-    expect(pending[0]?.name).toBe('jobs_pending_idx')
-    expect(pending[0]?.unique).toBe(false)
-    expect(pending[0]?.columns.map((column) => (column as { name: string }).name)).toEqual([
+    const indexes = indexesOf(jobs)
+    const pending = indexes.find((index) => index?.name === 'jobs_pending_idx')
+    expect(pending?.unique).toBe(false)
+    expect(pending?.columns.map((column) => (column as { name: string }).name)).toEqual([
       'status',
       'run_at',
     ])
+    // The jobs of one document, as an expression on the payload: what the list of jobs can be asked for (R1.9). The migration test reads what PostgreSQL made of it.
+    const byName: Record<string, (typeof indexes)[number] | undefined> = Object.fromEntries(
+      indexes.map((index) => [index?.name, index]),
+    )
+    expect(byName.jobs_document_idx?.columns[0]).toHaveProperty('queryChunks')
+    expect(byName.jobs_document_idx?.unique).toBe(false)
+    expect(indexes.map((index) => index?.name)).toEqual(['jobs_pending_idx', 'jobs_document_idx'])
+    expect(
+      getTableConfig(jobs).columns.find((column) => column.name === 'created_at')?.notNull,
+    ).toBe(true)
+    expect(
+      getTableConfig(jobs).columns.find((column) => column.name === 'finished_at')?.notNull,
+    ).toBe(false)
     const status = getTableConfig(jobs).columns.find((column) => column.name === 'status')
     expect(status?.enumValues).toEqual(['pending', 'running', 'done', 'dead'])
     expect(status?.default).toBe('pending')

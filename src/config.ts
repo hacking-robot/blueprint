@@ -29,8 +29,12 @@ export interface BasicUser {
 export interface Config {
   nodeEnv: 'production' | 'development' | 'test'
   isProduction: boolean
-  /** `api` serves HTTP; `all` also runs the indexer, which arrives in R1. */
-  role: 'api' | 'all'
+  /**
+   * `api` serves HTTP and nothing else; `all` also runs the worker that
+   * takes jobs from the queue, in the same process, which is how the local
+   * stack runs; `worker` runs the worker and opens no port (D-11).
+   */
+  role: 'api' | 'all' | 'worker'
   port: number
   databaseUrl: string
   s3: {
@@ -69,6 +73,13 @@ export interface Config {
     assetBytes: number
   }
   retentionDeletedDays: number
+  /** What ends a job of the worker that overruns (plan.md, decision 29): how long it may run, and by how much the memory of the process may grow while it runs. */
+  job: {
+    timeoutSeconds: number
+    memoryLimitMb: number
+  }
+  /** `/readyz` is not ready when a job due for a worker has waited longer than this (FR-O1). */
+  queueMaxLagSeconds: number
   logLevel: 'trace' | 'debug' | 'info' | 'warn' | 'error' | 'fatal' | 'silent'
   /** `pretty` is for the terminal (`bun run dev`); logs that are collected are `json`. */
   logFormat: 'json' | 'pretty'
@@ -93,7 +104,7 @@ const wholeNumber = (what: string) =>
 
 const schema = z.object({
   NODE_ENV: z.enum(['production', 'development', 'test']).default('development'),
-  ROLE: z.enum(['api', 'all']).default('all'),
+  ROLE: z.enum(['api', 'all', 'worker']).default('all'),
   PORT: wholeNumber('the HTTP port')
     .min(1, 'must be between 1 and 65535')
     .max(65535, 'must be between 1 and 65535')
@@ -140,6 +151,10 @@ const schema = z.object({
     .min(1, 'must be at least 1')
     .default(25 * MiB),
   RETENTION_DELETED_DAYS: wholeNumber('a number of days').min(1, 'must be at least 1').default(30),
+  JOB_TIMEOUT_SECONDS: wholeNumber('seconds').min(1, 'must be at least 1').default(30),
+  // A document of 50 KB makes the heap of its thread hold about 110 MB once it is read: less than this would end the job of most documents.
+  JOB_MEMORY_LIMIT_MB: wholeNumber('megabytes').min(256, 'must be at least 256').default(2048),
+  QUEUE_MAX_LAG_SECONDS: wholeNumber('seconds').min(1, 'must be at least 1').default(60),
   LOG_LEVEL: z.enum(['trace', 'debug', 'info', 'warn', 'error', 'fatal', 'silent']).default('info'),
   LOG_FORMAT: z.enum(['json', 'pretty']).default('json'),
 })
@@ -290,6 +305,11 @@ export function parseConfig(env: Record<string, string | undefined>): ConfigResu
         assetBytes: value.MAX_ASSET_BYTES,
       },
       retentionDeletedDays: value.RETENTION_DELETED_DAYS,
+      job: {
+        timeoutSeconds: value.JOB_TIMEOUT_SECONDS,
+        memoryLimitMb: value.JOB_MEMORY_LIMIT_MB,
+      },
+      queueMaxLagSeconds: value.QUEUE_MAX_LAG_SECONDS,
       logLevel: value.LOG_LEVEL,
       logFormat: value.LOG_FORMAT,
     },

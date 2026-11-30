@@ -93,7 +93,7 @@ describe('the rows the indexer derives, against PostgreSQL', () => {
    * its file is read, the rows are derived, the rows of the document are
    * replaced in one transaction, and the document is marked indexed.
    */
-  const index = async (id: string): Promise<'written' | 'superseded' | 'missing'> => {
+  const index = async (id: string): Promise<'written' | 'superseded' | 'deleted' | 'missing'> => {
     const found = await documents.get(id)
     if (found === undefined) return 'missing'
     const bytes = await fileOfDocument(id)

@@ -5,6 +5,7 @@ import type { Readiness, ReadinessReport } from '../../src/storage/readiness'
 import { fakeAuthService } from './auth'
 import { fakeCollectionService } from './collection'
 import { fakeDocumentService } from './document'
+import { fakeJobService } from './job'
 
 /** The human accounts of the tests. */
 export const HUMANS = {
@@ -15,8 +16,30 @@ export const HUMANS = {
 export const READY: ReadinessReport = {
   status: 'ok',
   checks: [
-    { name: 'database', ok: true, duration_ms: 1, detail: undefined, versioning: undefined },
-    { name: 'object store', ok: true, duration_ms: 2, detail: undefined, versioning: 'Enabled' },
+    {
+      name: 'database',
+      ok: true,
+      duration_ms: 1,
+      detail: undefined,
+      versioning: undefined,
+      waiting_seconds: undefined,
+    },
+    {
+      name: 'object store',
+      ok: true,
+      duration_ms: 2,
+      detail: undefined,
+      versioning: 'Enabled',
+      waiting_seconds: undefined,
+    },
+    {
+      name: 'queue',
+      ok: true,
+      duration_ms: 1,
+      detail: undefined,
+      versioning: undefined,
+      waiting_seconds: 3,
+    },
   ],
 }
 
@@ -40,6 +63,7 @@ export function createTestApp(overrides: Partial<AppDeps> = {}) {
   const auth = fakeAuthService()
   const collections = fakeCollectionService()
   const documents = fakeDocumentService()
+  const jobs = fakeJobService()
   const passwords: Record<string, string> = HUMANS
   const verifyPassword = (name: string, password: string) => passwords[name] === password
   const app = createApp({
@@ -49,10 +73,11 @@ export function createTestApp(overrides: Partial<AppDeps> = {}) {
     auth: auth.service,
     collections: collections.service,
     documents: documents.service,
+    jobs: jobs.service,
     verifyPassword,
     documentBytes: DOCUMENT_BYTES,
     publicBaseUrl: PUBLIC_BASE_URL,
     ...overrides,
   })
-  return { app, auth, collections, documents, verifyPassword }
+  return { app, auth, collections, documents, jobs, verifyPassword }
 }
