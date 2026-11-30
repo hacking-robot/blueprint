@@ -126,6 +126,7 @@ describe('the developer guide', () => {
       expect(pages).toContain('docs/guide/quick-start.md')
       expect(pages).toContain('docs/guide/collections.md')
       expect(pages).toContain('docs/guide/documents.md')
+      expect(pages).toContain('docs/guide/versions.md')
       for (const [index, page] of pages.entries()) {
         values.clear()
         // A database of its own for each page: what one page creates is never in the answer of another.

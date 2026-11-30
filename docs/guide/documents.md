@@ -487,4 +487,4 @@ Content-Type: application/problem+json
 
 ## Where to go from here
 
-Replacing the content, changing the header, the history of versions and deleting come with the next slices of release R1, and their pages will be added here. The [collections](collections.md) page says what an archive means. The reference of the API describes every operation with an example: it is at `/docs` of the running service, <http://localhost:3000/docs>. The [guide](index.md) has the other pages as they are written.
+Replacing the content, changing the header and the history of versions are in [Versions](versions.md). Moving, deleting and restoring come with the next slices of release R1, and their pages will be added here. The [collections](collections.md) page says what an archive means. The reference of the API describes every operation with an example: it is at `/docs` of the running service, <http://localhost:3000/docs>. The [guide](index.md) has the other pages as they are written.

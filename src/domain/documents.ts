@@ -3,6 +3,7 @@ import {
   collectionAddressIn,
   type EffectiveHeader,
   effectiveHeaderSchemas,
+  KEY_NOT_KEPT,
 } from '../markdown/header/schema'
 import type { ProblemIssue } from './problems'
 import { storable, wholeCharacters } from './text'
@@ -343,21 +344,20 @@ export interface DocumentContent {
   readonly body: ReadableStream<Uint8Array>
 }
 
-/** What a write of a document answers (FR-H8): the document, and a warning for each document its header refers to that does not exist. */
-export const createdDocumentSchema = z
+/** What a write of a document answers (FR-H8): the document as it is after the write, and a warning for each document its header refers to that does not exist. A creation answers 201 with it, and a write on a document that exists 200. */
+export const writtenDocumentSchema = z
   .object({
     document: documentSchema,
     warnings: z
       .array(headerIssueSchema)
       .describe('References to documents that do not exist. They do not stop the write.'),
   })
-  .meta({ ref: 'CreatedDocument' })
+  .meta({ ref: 'WrittenDocument' })
 
 /** An issue of a header, as a write reports it. */
 export type HeaderWarning = z.output<typeof headerIssueSchema>
 
-/** What the creation of a document answers: the document, and its warnings. */
-export type CreatedDocument = { document: DocumentView; warnings: readonly HeaderWarning[] }
+export type WrittenDocument = { document: DocumentView; warnings: readonly HeaderWarning[] }
 
 /** The header of the create request in JSON: the path, the file as text, and the header when the file holds none. An unknown key is refused. */
 export const createDocumentRequest = z
@@ -423,3 +423,263 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 export function etagOf(document: { id: string; revision: number }): string {
   return `"${document.id}-r${document.revision}"`
 }
+
+// ---- Changing a document that exists ----
+
+/** The most a change note may be long, in characters. */
+export const MAX_CHANGE_NOTE_LENGTH = 500
+
+/** Why a version was made (FR-V1). It is kept with the version and shown in its list. Left out when there is nothing to say. */
+export const changeNote = storable(z.string())
+  .trim()
+  .min(1, 'is empty. Leave it out, or write why the document was changed')
+  .max(MAX_CHANGE_NOTE_LENGTH, `is longer than ${MAX_CHANGE_NOTE_LENGTH} characters`)
+  .describe('Why the document was changed. Kept with the version this write makes.')
+
+/**
+ * Whether the `If-Match` a write carries is satisfied by the current revision
+ * (FR-X3; RFC 9110, section 13.1.1). A write without the header is
+ * unconditional. With it, the header must hold the `ETag` of the current
+ * revision, in quotes or without, or `*`, which any revision satisfies: a
+ * client that read a document sends back what it read, and a write that
+ * landed in between makes the next one a 412. Anything else does not match,
+ * by the rule of the header: a weak validator, `W/"…"`, never does.
+ */
+export function ifMatchSatisfied(header: string | undefined, etag: string): boolean {
+  if (header === undefined) return true
+  const bare = etag.replace(/^"|"$/g, '')
+  return header.split(',').some((candidate) => {
+    const held = candidate.trim()
+    return held === '*' || held === etag || held === bare
+  })
+}
+
+/** The first place where a value sent as a patch is wrong in its shape: a key called `__proto__`, or nesting deeper than a header may go. `undefined` when there is none. */
+function faultInPatch(value: unknown): { path: string[]; message: string } | undefined {
+  // Walked without recursion: a body can be nested more deeply than a header may be read.
+  const pending: { value: unknown; path: string[] }[] = [{ value, path: [] }]
+  for (let index = 0; index < pending.length; index++) {
+    const { value: node, path } = pending[index] as { value: unknown; path: string[] }
+    if (typeof node !== 'object' || node === null) continue
+    if (path.length > MAX_PATCH_DEPTH) {
+      return {
+        path,
+        message: `is nested deeper than ${MAX_PATCH_DEPTH} levels, which is more than a header may hold`,
+      }
+    }
+    if (Object.hasOwn(node, '__proto__'))
+      return { path: [...path, '__proto__'], message: KEY_NOT_KEPT }
+    for (const [key, child] of Object.entries(node))
+      pending.push({ value: child, path: [...path, key] })
+  }
+  return undefined
+}
+
+/** How deep a patch may nest: as deep as a header may (architecture.md, D-05). */
+const MAX_PATCH_DEPTH = 64
+
+/**
+ * A JSON merge patch of a header (RFC 7396), for changing its fields without
+ * resending the file (FR-D4). Each key names a field: a value replaces the
+ * field, an object merges into a field that is a block, and `null` takes the
+ * field out, so that it reads as it would when left out of a header. A list
+ * replaces the list there.
+ *
+ * Zod leaves a key called `__proto__` out of a record without a word
+ * (`KEY_NOT_KEPT`), so the value is also read as it was sent, which refuses
+ * the key wherever it stands. In the reference, the field shows as `allOf` of
+ * a record and an empty schema: what the check becomes there.
+ */
+export const headerPatch = z.record(z.string(), z.unknown()).and(
+  z.unknown().check((ctx) => {
+    const fault = faultInPatch(ctx.value)
+    if (fault === undefined) return
+    ctx.issues.push({ code: 'custom', input: ctx.value, path: fault.path, message: fault.message })
+  }),
+)
+
+/**
+ * The body that replaces the file of a document, as JSON (FR-D3). The file is
+ * sent as a creation sends it, without the path, which the document has. A
+ * file that is not text travels only as multipart.
+ */
+export const replaceContentRequest = z
+  .strictObject({
+    content: wholeCharacters(z.string()).describe(
+      'The file, as text. A Markdown document is the whole file, its header included.',
+    ),
+    header: z
+      .unknown()
+      .optional()
+      .describe(
+        'The header of a document whose file is not Markdown, as JSON. A Markdown document sends none: its header is in its file.',
+      ),
+    change_note: changeNote.optional(),
+  })
+  .meta({ ref: 'ReplaceContentRequest' })
+
+/**
+ * What changes a document without sending its file again (FR-D4). The body
+ * is a JSON merge patch of the document: today its `header`, merged into the
+ * header the document has (RFC 7396). At least one field is needed, as for a
+ * collection.
+ */
+export const updateDocumentRequest = z
+  .strictObject({
+    header: headerPatch
+      .optional()
+      .describe(
+        'The fields of the header to change, as a JSON merge patch. A value replaces its field, an object merges into a block of the header, and null takes the field out, so that it takes its default. A list replaces the list there. The fields the service owns cannot change.',
+      ),
+    change_note: changeNote.optional(),
+  })
+  .check((ctx) => {
+    if (Object.keys(ctx.value).length === 0) {
+      ctx.issues.push({
+        code: 'custom',
+        input: ctx.value,
+        message: 'changes nothing. Send header, with the fields to change',
+      })
+    }
+  })
+  .meta({ ref: 'UpdateDocumentRequest' })
+
+/** What writes an older version again (FR-V3). */
+export const revertDocumentRequest = z
+  .strictObject({
+    revision: z
+      .int({ message: 'must be a whole number' })
+      .min(1, 'must be a whole number of 1 or more')
+      .describe('The version to write again. It must be one the document has.'),
+    change_note: changeNote.optional(),
+  })
+  .meta({ ref: 'RevertDocumentRequest' })
+
+/** What the service is asked to change. */
+export interface DocumentChanges {
+  /** A JSON merge patch of the header. */
+  readonly header?: Readonly<Record<string, unknown>>
+  readonly changeNote?: string
+}
+
+/** What the service is asked to write again. */
+export interface Reversion {
+  readonly revision: number
+  readonly changeNote?: string
+}
+
+/** What replaces the file of a document, as the route hands it to the service. */
+export interface Replacement {
+  /** The file, as it was sent. */
+  readonly content: Uint8Array
+  /** The header as JSON, for a document whose file holds none. */
+  readonly header?: unknown
+  readonly changeNote?: string
+}
+
+/**
+ * A JSON merge patch (RFC 7396) of a value. An object in the patch merges into
+ * an object in the value, key by key; `null` takes a key out; anything else
+ * replaces what stood, a list included. Neither value is changed.
+ */
+export function mergePatch(target: unknown, patch: unknown): unknown {
+  if (typeof patch !== 'object' || patch === null || Array.isArray(patch)) return patch
+  const merged: Record<string, unknown> =
+    typeof target === 'object' && target !== null && !Array.isArray(target) ? { ...target } : {}
+  for (const [key, value] of Object.entries(patch)) {
+    // Refused before a patch reaches this; a key written this way would replace the prototype of the object.
+    if (key === '__proto__') continue
+    if (value === null) delete merged[key]
+    else merged[key] = mergePatch(merged[key], value)
+  }
+  return merged
+}
+
+// ---- Versions ----
+
+/** How many items a page holds unless a client asks for fewer or more. */
+export const DEFAULT_PAGE_SIZE = 50
+/** The most a page may hold. */
+export const MAX_PAGE_SIZE = 200
+
+/** One version of a document, as its list shows it (FR-V1). */
+export const versionSummarySchema = z
+  .object({
+    revision: z.number().int().describe('The number of the version, from 1.'),
+    author: z.string().describe('The account or the service client that wrote the version.'),
+    author_client_id: z
+      .string()
+      .uuid()
+      .nullable()
+      .describe(
+        'The service client that wrote the version. Null when an account of a person wrote it.',
+      ),
+    created_at: z.iso.datetime().describe('When the version was written.'),
+    change_note: z
+      .string()
+      .nullable()
+      .describe('Why the document was changed, as its writer gave it. Null when none was given.'),
+    sha256: z.string().describe('The SHA-256 of the file of the version, as 64 hex characters.'),
+    size_bytes: z.number().int().describe('The size of the file of the version, in bytes.'),
+  })
+  .meta({ ref: 'VersionSummary' })
+
+/** One version of a document, with the header it had (FR-V2). */
+export const versionSchema = versionSummarySchema
+  .extend({
+    header: effectiveHeader.describe('The effective header of the document at this version.'),
+  })
+  .meta({ ref: 'Version' })
+
+/** The versions of a document, one page of them (FR-V2). */
+export const versionListSchema = z
+  .object({
+    current_revision: z
+      .number()
+      .int()
+      .describe(
+        'The revision of the document now: its newest version. Versions are numbered from 1 without a gap, so it is also how many the document has.',
+      ),
+    versions: z
+      .array(versionSummarySchema)
+      .describe('The versions of this page, the newest first.'),
+    next_cursor: z
+      .string()
+      .nullable()
+      .describe(
+        'What to send as cursor for the next page, when there are more versions. Null after the last.',
+      ),
+  })
+  .meta({ ref: 'VersionList' })
+
+export type VersionSummary = z.output<typeof versionSummarySchema>
+export type VersionView = Omit<z.output<typeof versionSchema>, 'header'> & {
+  header: EffectiveHeader
+}
+export type VersionList = z.output<typeof versionListSchema>
+
+/** The versions asked for: how many, and from which cursor on. An unknown parameter is refused. */
+export const listVersionsQuery = z.strictObject({
+  limit: z.coerce
+    .number()
+    .int('must be a whole number')
+    .min(1, 'must be 1 or more')
+    .max(MAX_PAGE_SIZE, `may be at most ${MAX_PAGE_SIZE}`)
+    .optional()
+    .describe(
+      `How many versions to return, the newest first. ${DEFAULT_PAGE_SIZE} when left out; ${MAX_PAGE_SIZE} at most.`,
+    ),
+  cursor: z
+    .string()
+    .min(1, 'is empty')
+    .optional()
+    .describe(
+      'Where a page ended, as the answer gave it in next_cursor. The next page starts after it. A first page sends none.',
+    ),
+})
+
+/** One version of a document, as a path names it: a whole number of 1 or more. */
+export const revisionParameter = z.coerce
+  .number()
+  .int('must be a whole number')
+  .min(1, 'must be a whole number of 1 or more')

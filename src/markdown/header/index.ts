@@ -29,6 +29,13 @@ import {
 import { type FieldValue, isWritableField, writeFields } from './stamp'
 import { type Appending, type HeaderPair, MAX_DEPTH, readHeaderSource } from './yaml'
 
+export {
+  type HeaderFieldChanges,
+  type HeaderWriting,
+  readFile,
+  type SubmittedFile,
+  withHeaderFields,
+} from './file'
 export { HEADER_PATH, type HeaderIssue, type Position } from './issue'
 export type {
   Classification,
@@ -56,6 +63,14 @@ export interface StoredHeader {
   /** The account that most recently approved the document, and when. Both absent while the document was never approved. */
   readonly approvedBy?: string
   readonly approvedAt?: string
+  /**
+   * The authors the document has when its header names none: those the
+   * service filled in at an earlier write. A write by an account or a client
+   * that is not among them adds it (prd.md, section 7.3). Left out for a
+   * document whose header names its authors, which every write keeps as
+   * written.
+   */
+  readonly authors?: readonly string[]
   /** Former paths of the document. */
   readonly aliases: readonly string[]
 }
@@ -176,12 +191,38 @@ export async function processMarkdownHeader(
 /**
  * Validates the header sent as JSON with a document of another type, and sets
  * its service fields (architecture.md, section 6.2). There is no file to stamp.
+ *
+ * `body` is what follows the header of the document it describes. It is read
+ * for the summary a header lacks, as the body of a Markdown file is, when the
+ * header is sent in place of that of a file, as a patch sends one (FR-D4).
  */
 export async function processObjectHeader(
   object: unknown,
   context: HeaderContext,
+  options: { readonly body?: Uint8Array } = {},
 ): Promise<ObjectHeaderResult> {
-  return prepare(object, { context, locate: () => undefined })
+  return prepare(object, {
+    context,
+    locate: () => undefined,
+    ...(options.body === undefined ? {} : { body: options.body }),
+  })
+}
+
+/** The fields a write may change, with those the service owns set aside: what two headers are compared on when a write is asked whether it changes anything. */
+function authoredPart(header: EffectiveHeader): Record<string, unknown> {
+  const fields: Record<string, unknown> = { ...header }
+  for (const field of serviceFields) delete fields[field]
+  return fields
+}
+
+/**
+ * Whether two headers say the same in everything their author wrote. The
+ * fields the service owns are left out: a write always stamps a new `updated`
+ * and the next `revision`, which says nothing about whether anything changed
+ * (FR-V4).
+ */
+export function sameAuthoredHeader(left: EffectiveHeader, right: EffectiveHeader): boolean {
+  return sameJson(authoredPart(left), authoredPart(right))
 }
 
 /** What the preparation needs to know about where the header came from. */
@@ -254,7 +295,9 @@ async function validate(value: unknown, origin: Origin): Promise<HeaderResult<un
   if (prepared.classification === undefined) {
     prepared.classification = context.collectionClassification ?? 'internal'
   }
-  if (prepared.authors === undefined) prepared.authors = [context.actor]
+  if (prepared.authors === undefined || isEmptyList(prepared.authors)) {
+    prepared.authors = authorsOf(context)
+  }
   if (prepared.summary === undefined && origin.body !== undefined) {
     const summary = summaryOf(origin.body)
     if (summary !== undefined) prepared.summary = summary
@@ -410,6 +453,21 @@ function assertReadsBack(text: string, expected: EffectiveHeader): void {
 
 function unreadableWrite(): Error {
   return new Error('The header was written in a way that does not read back as it was meant to')
+}
+
+/**
+ * The authors of a document whose header names none, or names an empty list
+ * (prd.md, section 7.3: the service appends the acting principal when absent).
+ * They are the accounts that wrote the document: the acting one, and, for a
+ * document that exists, those it has already.
+ */
+function authorsOf(context: HeaderContext): string[] {
+  const authors = context.stored === undefined ? [] : [...(context.stored.authors ?? [])]
+  return authors.includes(context.actor) ? authors : [...authors, context.actor]
+}
+
+function isEmptyList(value: unknown): boolean {
+  return Array.isArray(value) && value.length === 0
 }
 
 /** The summary a document gets when its header has none: the first paragraph of its body (prd.md, section 7.3). */
@@ -1014,7 +1072,7 @@ function moment(date: Date): string {
 }
 
 /** Whether two values are the same JSON, whatever the order of their keys. */
-function sameJson(left: unknown, right: unknown): boolean {
+export function sameJson(left: unknown, right: unknown): boolean {
   if (left === right) return true
   if (typeof left !== 'object' || typeof right !== 'object' || left === null || right === null) {
     return left === right

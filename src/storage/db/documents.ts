@@ -1,4 +1,4 @@
-import { and, asc, eq, exists, isNull, or } from 'drizzle-orm'
+import { and, asc, desc, eq, exists, isNull, lt, or } from 'drizzle-orm'
 import type { IndexStatus } from '../../domain/documents'
 import type {
   Classification,
@@ -93,11 +93,134 @@ export interface NewVersionRecord {
   /** The service client that wrote it. Null for a human account. */
   authorClientId: string | null
   createdAt: Date
+  /** Why the version was made, as its writer gave it (FR-V1). Null when none was given. */
+  changeNote?: string | null
+}
+
+/** One version of a document, as the service reads it. */
+export interface DocumentVersionRecord {
+  documentId: string
+  revision: number
+  sha256: string
+  sizeBytes: number
+  /** The effective header of the document at this version. */
+  header: EffectiveHeader
+  changeNote: string | null
+  /** The name of the account or of the client that wrote the version. */
+  author: string
+  /** The service client that wrote it. Null when an account of a person did. */
+  authorClientId: string | null
+  createdAt: Date
+}
+
+type VersionRow = typeof documentVersions.$inferSelect
+
+function toVersion(row: VersionRow): DocumentVersionRecord {
+  return {
+    documentId: row.documentId,
+    revision: row.revision,
+    sha256: row.sha256,
+    sizeBytes: row.sizeBytes,
+    header: row.header,
+    changeNote: row.changeNote,
+    author: row.author,
+    authorClientId: row.authorClientId,
+    createdAt: row.createdAt,
+  }
 }
 
 /** Adds a version. Rows are only ever added: a version is never changed (FR-V1). */
 export async function insertDocumentVersion(db: Executor, record: NewVersionRecord): Promise<void> {
-  await db.insert(documentVersions).values(record)
+  await db.insert(documentVersions).values({ ...record, changeNote: record.changeNote ?? null })
+}
+
+/** The version of a document with a number. */
+export async function findVersion(
+  db: Executor,
+  documentId: string,
+  revision: number,
+): Promise<DocumentVersionRecord | undefined> {
+  const rows = await db
+    .select()
+    .from(documentVersions)
+    .where(
+      and(eq(documentVersions.documentId, documentId), eq(documentVersions.revision, revision)),
+    )
+    .limit(1)
+  return rows[0] === undefined ? undefined : toVersion(rows[0])
+}
+
+/**
+ * The versions of a document, the newest first, at most `limit` of them, and
+ * only those with a number below `below` when it is given. A page ends where
+ * the next one starts: with the number of its last version.
+ */
+export async function listVersions(
+  db: Executor,
+  documentId: string,
+  page: { limit: number; below?: number },
+): Promise<DocumentVersionRecord[]> {
+  const rows = await db
+    .select()
+    .from(documentVersions)
+    .where(
+      page.below === undefined
+        ? eq(documentVersions.documentId, documentId)
+        : and(
+            eq(documentVersions.documentId, documentId),
+            lt(documentVersions.revision, page.below),
+          ),
+    )
+    .orderBy(desc(documentVersions.revision))
+    .limit(page.limit)
+  return rows.map(toVersion)
+}
+
+/**
+ * What a new version sets on a document: the columns it copies from its
+ * header, and the version it is at.
+ */
+export type DocumentRecordChanges = Pick<
+  DocumentRecord,
+  | 'title'
+  | 'type'
+  | 'status'
+  | 'stage'
+  | 'summary'
+  | 'owners'
+  | 'tags'
+  | 'labels'
+  | 'classification'
+  | 'language'
+  | 'approvedBy'
+  | 'approvedAt'
+  | 'header'
+> & {
+  currentRevision: number
+  currentSha256: string
+  currentSizeBytes: number
+  updatedAt: Date
+}
+
+/**
+ * Writes what a new version sets. The row is read under a lock before this, in
+ * the transaction of the write, so two writes of one document are one after
+ * the other. The document waits for the indexer from this version on, while
+ * `indexed_revision` keeps saying what the index holds.
+ */
+export async function updateDocument(
+  db: Executor,
+  id: string,
+  changes: DocumentRecordChanges,
+): Promise<DocumentRecord> {
+  const rows = await db
+    .update(documents)
+    .set({ ...changes, indexStatus: 'pending' })
+    .where(eq(documents.id, id))
+    .returning()
+  const updated = rows[0]
+  if (updated === undefined) throw new Error(`Updating the document ${id} returned no row`)
+  return toRecord(updated)
 }
 
 /** Inserts a document. A document that is not deleted and has the path makes PostgreSQL raise its unique-violation error. */
@@ -124,12 +247,17 @@ export async function findDocument(
   return rows[0] === undefined ? undefined : toRecord(rows[0])
 }
 
-/** The document that has the id or the path, when it is not deleted. */
+/**
+ * The document that has the id or the path, when it is not deleted. With
+ * `lock`, the row is locked for the rest of the transaction, so that a write
+ * reads a document that no other write can change until it ends.
+ */
 export async function findLiveDocument(
   db: Executor,
   where: DocumentWhere,
+  options: { lock?: 'for update' } = {},
 ): Promise<DocumentRecord | undefined> {
-  const rows = await db
+  const found = db
     .select()
     .from(documents)
     .where(
@@ -139,6 +267,7 @@ export async function findLiveDocument(
       ),
     )
     .limit(1)
+  const rows = await (options.lock === undefined ? found : found.for('update'))
   return rows[0] === undefined ? undefined : toRecord(rows[0])
 }
 

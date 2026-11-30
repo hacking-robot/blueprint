@@ -1,21 +1,37 @@
 import type { Principal } from '../../src/domain/auth/principal'
+import { cursorOf, valueInCursor } from '../../src/domain/cursor'
 import {
   collectionOf,
+  type DocumentChanges,
   type DocumentView,
+  etagOf,
   fileOf,
+  ifMatchSatisfied,
+  mergePatch,
   type NewDocument,
+  type Replacement,
   type ResolvedDocument,
+  type Reversion,
   referenceIn,
+  type VersionList,
+  type VersionView,
+  type WrittenDocument,
 } from '../../src/domain/documents'
 import { problems } from '../../src/domain/problems'
 import {
   type CollectionState,
+  type HeaderContext,
   processMarkdownHeader,
   processObjectHeader,
+  readFile,
+  type StoredHeader,
+  sameAuthoredHeader,
 } from '../../src/markdown/header'
-import type { DocumentService } from '../../src/services/document/service'
+import type { DocumentService, VersionFound } from '../../src/services/document/service'
 
 type Called = { by: Principal; requestId: string }
+/** A write on one document: who wrote, and the `If-Match` the request carried. */
+type OnDocument = Called & { id: string; ifMatch: string | undefined }
 
 export interface FakeDocumentCalls {
   create: (Called & { input: NewDocument })[]
@@ -25,12 +41,27 @@ export interface FakeDocumentCalls {
   content: string[]
   /** Every reference the service was asked to resolve, in order. */
   resolve: string[]
+  replace: (OnDocument & { replacement: Replacement })[]
+  patch: (OnDocument & { changes: DocumentChanges })[]
+  revert: (OnDocument & { reversion: Reversion })[]
+  /** Every identifier whose versions were asked for, with the page asked for. */
+  versions: { id: string; page: { limit?: number; cursor?: string } | undefined }[]
+  /** Every version asked for, by identifier and number, and whether its content was asked for. */
+  version: [id: string, revision: number, content: boolean][]
 }
 
-/** A document the stand-in holds: what it answers, and the file it stores. */
+/** A version the stand-in holds: what its list answers, the header it had, and its file. */
+export interface FakeVersion {
+  view: Omit<VersionView, 'header'>
+  header: VersionView['header']
+  content: Uint8Array
+}
+
+/** A document the stand-in holds: what it answers, the file of its current version, and its versions, the first first. */
 export interface FakeDocument {
   view: DocumentView
   content: Uint8Array
+  versions: FakeVersion[]
 }
 
 /**
@@ -46,19 +77,33 @@ export interface FakeIndex {
 
 const stamp = '2026-11-29T12:00:00.000Z'
 const NOW = new Date('2026-11-29T12:00:00.000Z')
+/** `NOW` as a header writes it. */
+const NOW_STAMPED = '2026-11-29T12:00:00Z'
 
 /**
  * An in-memory stand-in for the service of documents, for tests that need no
  * database. It keeps the rules that shape an answer: a path is not taken
- * twice, the header is read by the real header module, and a document is
- * found by its id, its path or a former path. What it has no store for, it
- * does not do: nothing is written to PostgreSQL or to the object store, and
- * the bytes of a file are not looked at. It records what the application
+ * twice, the header is read by the real header module, a document is found by
+ * its id, its path or a former path, a write checks `If-Match`, a write that
+ * changes nothing writes nothing, and each write keeps a version. What it has
+ * no store for, it does not do: nothing is written to PostgreSQL or to the
+ * object store, no audit event is written, and a change of the header leaves
+ * the file of a Markdown document as it is. It records what the application
  * asks of it.
  */
 export function fakeDocumentService(initial: readonly FakeDocument[] = []) {
   const rows = new Map<string, FakeDocument>()
-  const calls: FakeDocumentCalls = { create: [], get: [], content: [], resolve: [] }
+  const calls: FakeDocumentCalls = {
+    create: [],
+    get: [],
+    content: [],
+    resolve: [],
+    replace: [],
+    patch: [],
+    revert: [],
+    versions: [],
+    version: [],
+  }
   const index: FakeIndex = { missing: new Set(), archived: new Set(), missingDocuments: new Set() }
   let counter = 0
 
@@ -76,6 +121,136 @@ export function fakeDocumentService(initial: readonly FakeDocument[] = []) {
     if (index.missing.has(address)) return 'missing'
     return index.archived.has(address) ? 'archived' : 'active'
   }
+  const sha256 = (content: Uint8Array) =>
+    new Bun.CryptoHasher('sha256').update(content).digest('hex')
+  const nextId = () => {
+    counter += 1
+    return `00000000-0000-7000-8000-${String(counter).padStart(12, '0')}`
+  }
+
+  /** What the service holds about a document, for the header module. */
+  const storedOf = (view: DocumentView): StoredHeader => ({
+    id: view.id,
+    created: view.header.created,
+    updated: view.header.updated,
+    revision: view.revision,
+    status: view.header.status,
+    ...(view.header.approved_by === undefined ? {} : { approvedBy: view.header.approved_by }),
+    ...(view.header.approved_at === undefined ? {} : { approvedAt: view.header.approved_at }),
+    authors: view.header.authors,
+    aliases: view.aliases,
+  })
+
+  /** What the header module is told of a write: who writes, and the document as it is stored. */
+  const contextOf = (
+    by: Principal,
+    path: string,
+    stored: StoredHeader | undefined,
+  ): HeaderContext => ({
+    actor: by.name,
+    path,
+    now: NOW,
+    newId: nextId,
+    ...(by.kind === 'human' ? { approval: { by: by.name, at: NOW } } : {}),
+    ...(stored === undefined ? {} : { stored }),
+    references: {
+      collection: stateOf,
+      document: (reference: string) => !index.missingDocuments.has(reference),
+    },
+  })
+
+  /** As in the service, a service client cannot set the status to approved (FR-U7). The refusal says where the status is when it is in a file. */
+  const refuseApprovalBy = (
+    by: Principal,
+    status: unknown,
+    stored: string | undefined,
+    at?: { line: number; column: number },
+  ): void => {
+    if (by.kind !== 'service' || status !== 'approved' || stored === 'approved') return
+    throw problems.approvalRefused({
+      path: 'status',
+      message:
+        'is set to approved, which only a person can do. A service client cannot approve a document',
+      ...(at ?? {}),
+    })
+  }
+
+  /** A document that is not there is a 404, and one at another revision than `If-Match` names is a 412. */
+  const forWriting = (id: string, ifMatch: string | undefined): FakeDocument => {
+    const found = rows.get(id)
+    if (found === undefined) throw problems.notFound('document')
+    if (!ifMatchSatisfied(ifMatch, etagOf(found.view))) {
+      throw problems.preconditionFailed(
+        `If-Match does not hold the ETag of the current revision. The document is at revision ${found.view.revision}, whose ETag is ${etagOf(found.view)}. Read it again, and send that ETag`,
+      )
+    }
+    return found
+  }
+
+  /** A new version of a document: what the write made, kept with the versions the document had. */
+  const addVersion = (
+    document: FakeDocument,
+    version: {
+      header: VersionView['header']
+      content: Uint8Array
+      by: Principal
+      changeNote?: string
+    },
+  ): WrittenDocument => {
+    const revision = document.view.revision + 1
+    const header = { ...version.header, revision, updated: NOW_STAMPED } as VersionView['header']
+    const content = version.content
+    const sha = sha256(content)
+    document.view = {
+      ...document.view,
+      header,
+      revision,
+      sha256: sha,
+      size_bytes: content.byteLength,
+      updated_at: stamp,
+    }
+    document.content = content
+    document.versions.push({
+      view: {
+        revision,
+        author: version.by.name,
+        author_client_id: version.by.kind === 'service' ? version.by.clientId : null,
+        created_at: stamp,
+        change_note: version.changeNote ?? null,
+        sha256: sha,
+        size_bytes: content.byteLength,
+      },
+      header,
+      content,
+    })
+    return { document: document.view, warnings: [] }
+  }
+
+  /** The header of a write as the real header module reads it: the file of a Markdown document, or a header sent as JSON. */
+  const readHeader = (
+    by: Principal,
+    document: FakeDocument,
+    sent: { content: Uint8Array; header?: unknown },
+  ) => {
+    const file = fileOf(document.view.path)
+    if (file === undefined) throw new Error(`The route let a path through: ${document.view.path}`)
+    const context = contextOf(by, document.view.path, storedOf(document.view))
+    return file.kind === 'markdown'
+      ? processMarkdownHeader(sent.content, context)
+      : processObjectHeader(sent.header, context)
+  }
+
+  /** The version of a document with a number, or what is missing for there to be one. */
+  const versionOf = <T>(
+    id: string,
+    revision: number,
+    found: (version: FakeVersion, document: FakeDocument) => T,
+  ): VersionFound<T> => {
+    const document = rows.get(id)
+    if (document === undefined) return { missing: 'document' }
+    const version = document.versions.find((candidate) => candidate.view.revision === revision)
+    return version === undefined ? { missing: 'version' } : { value: found(version, document) }
+  }
 
   const service: DocumentService = {
     async create(input, by, requestId) {
@@ -87,8 +262,7 @@ export function fakeDocumentService(initial: readonly FakeDocument[] = []) {
           `A document that is not deleted has this path already: ${input.path}. Choose another path`,
         )
       }
-      counter += 1
-      const id = `00000000-0000-7000-8000-${String(counter).padStart(12, '0')}`
+      const id = nextId()
       const file = fileOf(input.path)
       if (file === undefined) throw new Error(`The route let a path through: ${input.path}`)
       const context = {
@@ -108,13 +282,14 @@ export function fakeDocumentService(initial: readonly FakeDocument[] = []) {
           : await processObjectHeader(input.header, context)
       if (!result.ok) throw problems.headerValidation(result.issues)
       const content = result.content ?? input.content
+      const sha = sha256(content)
       const document: DocumentView = {
         id,
         path: input.path,
         collection: collectionOf(input.path),
         media_type: file.mediaType,
         size_bytes: content.byteLength,
-        sha256: new Bun.CryptoHasher('sha256').update(content).digest('hex'),
+        sha256: sha,
         revision: 1,
         index_status: 'pending',
         indexed_revision: null,
@@ -123,7 +298,25 @@ export function fakeDocumentService(initial: readonly FakeDocument[] = []) {
         updated_at: stamp,
         header: result.header,
       }
-      add({ view: document, content })
+      add({
+        view: document,
+        content,
+        versions: [
+          {
+            view: {
+              revision: 1,
+              author: by.name,
+              author_client_id: by.kind === 'service' ? by.clientId : null,
+              created_at: stamp,
+              change_note: null,
+              sha256: sha,
+              size_bytes: content.byteLength,
+            },
+            header: result.header,
+            content,
+          },
+        ],
+      })
       return { document, warnings: result.warnings }
     },
 
@@ -153,6 +346,121 @@ export function fakeDocumentService(initial: readonly FakeDocument[] = []) {
       }
       return resolved
     },
+
+    async replace(id, replacement, by, requestId, ifMatch) {
+      calls.replace.push({ id, ifMatch, replacement, by, requestId })
+      const document = forWriting(id, ifMatch)
+      // A file that is the one stored changes nothing, as in the service (FR-V4).
+      if (sha256(replacement.content) === document.view.sha256) {
+        return { document: document.view, warnings: [] }
+      }
+      // Whether the header says approved is read before the module refuses it in its own words.
+      const inFile =
+        fileOf(document.view.path)?.kind === 'markdown' ? readFile(replacement.content) : undefined
+      refuseApprovalBy(
+        by,
+        inFile === undefined
+          ? (replacement.header as { status?: unknown } | null)?.status
+          : inFile.status,
+        document.view.header.status,
+        inFile?.statusAt,
+      )
+      const result = await readHeader(by, document, replacement)
+      if (!result.ok) throw problems.headerValidation(result.issues)
+      return addVersion(document, {
+        header: result.header,
+        content: result.content ?? replacement.content,
+        by,
+        changeNote: replacement.changeNote,
+      })
+    },
+
+    async patch(id, changes, by, requestId, ifMatch) {
+      calls.patch.push({ id, ifMatch, changes, by, requestId })
+      const document = forWriting(id, ifMatch)
+      const merged = mergePatch(document.view.header, changes.header ?? {})
+      refuseApprovalBy(by, (merged as { status?: unknown }).status, document.view.header.status)
+      const result = await processObjectHeader(
+        merged,
+        contextOf(by, document.view.path, storedOf(document.view)),
+      )
+      if (!result.ok) throw problems.headerValidation(result.issues)
+      // A change that changes nothing writes nothing (FR-V4).
+      if (sameAuthoredHeader(result.header, document.view.header)) {
+        return { document: document.view, warnings: result.warnings }
+      }
+      return addVersion(document, {
+        header: result.header,
+        content: document.content,
+        by,
+        changeNote: changes.changeNote,
+      })
+    },
+
+    async versions(id, page) {
+      calls.versions.push({ id, page })
+      const document = rows.get(id)
+      if (document === undefined) return undefined
+      const limit = page?.limit ?? 50
+      let below: number | undefined
+      if (page?.cursor !== undefined) {
+        const named = valueInCursor(page.cursor)?.revision
+        if (typeof named !== 'number' || !Number.isInteger(named) || named < 1) {
+          throw problems.requestValidation([
+            {
+              path: 'query.cursor',
+              message:
+                'is not a cursor this service gave. Send the next_cursor of an answer as it is',
+            },
+          ])
+        }
+        below = named
+      }
+      const eligible = [...document.versions]
+        .reverse()
+        .filter((version) => below === undefined || version.view.revision < below)
+      const shown = eligible.slice(0, limit)
+      const last = shown.at(-1)?.view.revision
+      const list: VersionList = {
+        current_revision: document.view.revision,
+        versions: shown.map((version) => version.view),
+        next_cursor:
+          eligible.length > limit && last !== undefined ? cursorOf({ revision: last }) : null,
+      }
+      return list
+    },
+
+    async version(id, revision) {
+      calls.version.push([id, revision, false])
+      return versionOf(id, revision, (version) => ({ ...version.view, header: version.header }))
+    },
+
+    async versionContent(id, revision) {
+      calls.version.push([id, revision, true])
+      return versionOf(id, revision, (version, document) => ({
+        version: { ...version.view, header: version.header },
+        path: document.view.path,
+        body: new Blob([version.content]).stream(),
+      }))
+    },
+
+    async revert(id, reversion, by, requestId, ifMatch) {
+      calls.revert.push({ id, ifMatch, reversion, by, requestId })
+      const document = forWriting(id, ifMatch)
+      const old = document.versions.find((version) => version.view.revision === reversion.revision)
+      if (old === undefined) throw problems.notFound('version')
+      // The current version written again changes nothing.
+      if (old.view.revision === document.view.revision) {
+        return { document: document.view, warnings: [] }
+      }
+      refuseApprovalBy(by, old.header.status, document.view.header.status)
+      return addVersion(document, {
+        header: old.header,
+        content: old.content,
+        by,
+        changeNote: reversion.changeNote,
+      })
+    },
   }
 
   return { service, calls, add, index }
@@ -176,19 +484,35 @@ export const EXAMPLE_CONTENT = [
 
 const EXAMPLE_BYTES = new TextEncoder().encode(EXAMPLE_CONTENT)
 
-/** A document as the tests make one: a copy of the example document, with the file it stores. */
+/** A document as the tests make one: a copy of the example document, with the file it stores and the one version it has. */
 export function aDocument(
   overrides: Partial<DocumentView> = {},
   content: Uint8Array = EXAMPLE_BYTES,
 ): FakeDocument {
+  const view: DocumentView = {
+    ...EXAMPLE_DOCUMENT,
+    size_bytes: content.byteLength,
+    sha256: new Bun.CryptoHasher('sha256').update(content).digest('hex'),
+    ...overrides,
+  }
   return {
-    view: {
-      ...EXAMPLE_DOCUMENT,
-      size_bytes: content.byteLength,
-      sha256: new Bun.CryptoHasher('sha256').update(content).digest('hex'),
-      ...overrides,
-    },
+    view,
     content,
+    versions: [
+      {
+        view: {
+          revision: view.revision,
+          author: view.header.authors[0] ?? 'my-pipeline',
+          author_client_id: null,
+          created_at: view.created_at,
+          change_note: null,
+          sha256: view.sha256,
+          size_bytes: view.size_bytes,
+        },
+        header: view.header,
+        content,
+      },
+    ],
   }
 }
 

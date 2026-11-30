@@ -212,6 +212,8 @@ describe('the reference', () => {
           ...EXAMPLES.document,
           id: revoked.view.id,
           path: 'applications/checkout/prd/another.md',
+          // The header carries the id too, as the service stamped it: a write that sends the header back compares the two.
+          header: { ...EXAMPLES.document.header, id: revoked.view.id },
         } as unknown as Partial<DocumentView>,
         new TextEncoder().encode(EXAMPLES.documentContent),
       ),
@@ -258,7 +260,7 @@ describe('the reference', () => {
         checked += 1
       }
     }
-    expect(checked).toBe(14)
+    expect(checked).toBe(20)
   })
 
   test('answers the multipart example with the shape of the answer when it is sent as multipart', async () => {
@@ -299,6 +301,65 @@ describe('the reference', () => {
     })
     expect(created.media_type).toBe('text/csv')
     expect(created.size_bytes).toBe(new TextEncoder().encode(parts.file).byteLength)
+  })
+
+  test('answers the multipart example of a replacement with the shape of the answer when it is sent as multipart', async () => {
+    const { app } = createTestApp()
+    const whole = await document()
+    const paths = (whole as { paths: unknown }).paths as Record<
+      string,
+      Record<string, { requestBody: { content: Record<string, { example?: unknown }> } }>
+    >
+    const shown =
+      paths['/v1/documents/{id}/content']?.put?.requestBody?.content['multipart/form-data']?.example
+    expect(shown).toEqual(EXAMPLES.replaceContent.multipart)
+    // The document the example replaces the file of: the one the multipart example of the creation makes.
+    const create = new FormData()
+    create.set('path', EXAMPLES.createDocument.multipart.path)
+    create.set('header', EXAMPLES.createDocument.multipart.header)
+    create.set(
+      'file',
+      new File([EXAMPLES.createDocument.multipart.file], 'reconciliation-report.csv', {
+        type: 'text/csv',
+      }),
+    )
+    const created = await app.request('/v1/documents', {
+      method: 'POST',
+      headers: { Authorization: basicCredentials('alice', HUMANS.alice) },
+      body: create,
+    })
+    expect(created.status).toBe(201)
+    const { document: report } = (await created.json()) as { document: { id: string } }
+    const parts = shown as { header: string; file: string; change_note: string }
+    const form = new FormData()
+    form.set('header', parts.header)
+    form.set('change_note', parts.change_note)
+    form.set('file', new File([parts.file], 'reconciliation-report.csv', { type: 'text/csv' }))
+    const response = await app.request(`/v1/documents/${report.id}/content`, {
+      method: 'PUT',
+      headers: { Authorization: basicCredentials('alice', HUMANS.alice) },
+      body: form,
+    })
+    expect(response.status).toBe(200)
+    const { document: replaced, warnings } = (await response.json()) as {
+      document: Json & Record<string, Json>
+      warnings: Json[]
+    }
+    // The same shape of answer as the JSON form gives, for everything but the header and the path, which are the ones the examples name.
+    const {
+      header: _exampleHeader,
+      path: _examplePath,
+      ...documentExample
+    } = EXAMPLES.replaceContent.after
+    expect(fits(documentExample as unknown as Json, replaced)).toEqual([])
+    expect(warnings).toEqual([])
+    expect(replaced).toMatchObject({
+      path: EXAMPLES.createDocument.multipart.path,
+      media_type: 'text/csv',
+      revision: 2,
+      header: { title: 'Reconciliation report of 2026-11-29', revision: 2 },
+    })
+    expect(replaced.size_bytes).toBe(new TextEncoder().encode(parts.file).byteLength)
   })
 
   test('gives the example of whoami itself to a request made as the client it describes', async () => {

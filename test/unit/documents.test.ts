@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'bun:test'
+import { cursorOf, valueInCursor } from '../../src/domain/cursor'
 import {
+  changeNote,
   collectionOf,
   createDocumentRequest,
   type DocumentView,
@@ -9,10 +11,18 @@ import {
   faultsOfNewDocument,
   fileExtensions,
   fileOf,
+  headerPatch,
+  ifMatchSatisfied,
+  listVersionsQuery,
+  mergePatch,
   referenceIn,
+  replaceContentRequest,
   requestBodyLimit,
+  revertDocumentRequest,
+  revisionParameter,
   serverBodyLimit,
   servingOf,
+  updateDocumentRequest,
 } from '../../src/domain/documents'
 import {
   type CollectionState,
@@ -20,8 +30,16 @@ import {
   type HeaderContext,
   processMarkdownHeader,
   processObjectHeader,
+  type StoredHeader,
+  withHeaderFields,
 } from '../../src/markdown/header'
 import { EXAMPLES } from '../../src/routes/openapi'
+
+const encode = (text: string) => new TextEncoder().encode(text)
+const decode = (bytes: Uint8Array) => new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes)
+const sha256 = (bytes: Uint8Array) => new Bun.CryptoHasher('sha256').update(bytes).digest('hex')
+/** A value as JSON gives it back, so that an example and an answer compare without `undefined`. */
+const json = (value: unknown) => JSON.parse(JSON.stringify(value))
 
 /** The file a path names, which this test expects to be one a document may have. */
 function fileAt(path: string) {
@@ -368,5 +386,310 @@ describe('the document of the examples of the reference', () => {
     const view = EXAMPLES.document as unknown as DocumentView
     expect(view).toMatchObject({ path: 'applications/checkout/prd/checkout-v2.md', revision: 1 })
     expect(view.header.id).toBe(view.id)
+  })
+
+  /** The context of a write on the document of the examples, at the time the examples give it. */
+  const writing = (
+    at: { updated_at: string },
+    stored: {
+      header: {
+        created: string
+        updated: string
+        revision: number
+        status: string
+        authors: string[]
+        aliases: string[]
+      }
+    },
+  ): HeaderContext => ({
+    ...context,
+    now: new Date(at.updated_at),
+    stored: {
+      id: EXAMPLES.document.id,
+      created: stored.header.created,
+      updated: stored.header.updated,
+      revision: stored.header.revision,
+      status: stored.header.status as StoredHeader['status'],
+      authors: stored.header.authors,
+      aliases: stored.header.aliases,
+    },
+    // Nothing of the example is asked about the stores a second time.
+    references: { collection: () => 'active', document: () => true },
+  })
+
+  test('is replaced as the examples show: the file of the second revision is what the module writes for it', async () => {
+    const after = EXAMPLES.replaceContent.after
+    const result = await processMarkdownHeader(
+      encode(EXAMPLES.replaceContent.request.content),
+      writing(EXAMPLES.replaceContent.after, EXAMPLES.document),
+    )
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(decode(result.content)).toBe(EXAMPLES.replaceContent.content)
+    expect(result.content.byteLength).toBe(after.size_bytes)
+    expect(sha256(result.content)).toBe(after.sha256)
+    expect(json(result.header)).toEqual(json(after.header))
+  })
+
+  test('has its header changed as the examples show: only the two fields, then the two the service stamps', async () => {
+    const request = EXAMPLES.updateDocument.request
+    const after = EXAMPLES.updateDocument.after
+    // The change is made to the file of the second revision, which is the document's at that time.
+    const written = withHeaderFields(
+      encode(EXAMPLES.replaceContent.content),
+      new Map<string, unknown | undefined>([
+        ['tags', request.header.tags],
+        ['milestone', request.header.milestone],
+      ]),
+    )
+    expect('problem' in written).toBe(false)
+    if ('problem' in written) return
+    const result = await processMarkdownHeader(
+      written.bytes,
+      writing(after, EXAMPLES.replaceContent.after),
+    )
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.content.byteLength).toBe(after.size_bytes)
+    expect(sha256(result.content)).toBe(after.sha256)
+    expect(json(result.header)).toEqual(json(after.header))
+    // The text after the header is the one of the second revision.
+    expect(decode(result.content).split('\n---\n')[1]).toBe(
+      EXAMPLES.replaceContent.content.split('\n---\n')[1],
+    )
+  })
+
+  test('is reverted as the examples show: the file of the first version with the stamps of the fourth', () => {
+    const again = EXAMPLES.documentContent
+      .replace(/^updated: .*$/m, `updated: ${EXAMPLES.revert.after.header.updated}`)
+      .replace(/^revision: .*$/m, 'revision: 4')
+    expect(sha256(encode(again))).toBe(EXAMPLES.revert.after.sha256)
+    expect(encode(again).byteLength).toBe(EXAMPLES.revert.after.size_bytes)
+    expect(EXAMPLES.revert.after.header.tags).toEqual(EXAMPLES.document.header.tags)
+  })
+
+  test('has versions whose checksums and sizes are those of the files of their revisions', () => {
+    const [second, first] = EXAMPLES.versions.list.versions
+    expect(second).toMatchObject({
+      revision: 2,
+      sha256: EXAMPLES.replaceContent.after.sha256,
+      size_bytes: EXAMPLES.replaceContent.after.size_bytes,
+    })
+    expect(first).toMatchObject({
+      revision: 1,
+      sha256: EXAMPLES.document.sha256,
+      size_bytes: EXAMPLES.document.size_bytes,
+    })
+    expect(EXAMPLES.version).toMatchObject({ ...first, revision: 1 })
+    expect(json(EXAMPLES.version.header)).toEqual(json(EXAMPLES.document.header))
+  })
+
+  test('has a multipart example of a replacement whose header the module accepts', async () => {
+    const shown = EXAMPLES.replaceContent.multipart
+    const result = await processObjectHeader(JSON.parse(shown.header), {
+      ...context,
+      path: EXAMPLES.createDocument.multipart.path,
+      references: { collection: () => 'active', document: () => true },
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.header).toMatchObject({
+      title: 'Reconciliation report of 2026-11-29',
+      type: 'runbook',
+    })
+    expect(shown.file.endsWith('2026-11-29,1198.25\n')).toBe(true)
+  })
+
+  test('sends in each write the ETag of the revision the write before it made', () => {
+    const id = EXAMPLES.document.id
+    expect<string[]>([EXAMPLES.replaceContent.ifMatch]).toEqual([
+      `"${id}-r${EXAMPLES.document.revision}"`,
+    ])
+    expect<string[]>([EXAMPLES.updateDocument.ifMatch]).toEqual([
+      `"${id}-r${EXAMPLES.replaceContent.after.revision}"`,
+    ])
+    expect<string[]>([EXAMPLES.revert.ifMatch]).toEqual([
+      `"${id}-r${EXAMPLES.updateDocument.after.revision}"`,
+    ])
+    // The list asks for the versions under the revision the document is at in its examples.
+    expect(valueInCursor(EXAMPLES.versions.request.cursor)).toEqual({
+      revision: EXAMPLES.updateDocument.after.revision,
+    })
+  })
+})
+
+describe('If-Match on a write', () => {
+  const etag = '"abc-r3"'
+
+  test('is satisfied without the header, with the ETag in quotes or without, with *, and with a list that holds it', () => {
+    expect(ifMatchSatisfied(undefined, etag)).toBe(true)
+    expect(ifMatchSatisfied(etag, etag)).toBe(true)
+    expect(ifMatchSatisfied('abc-r3', etag)).toBe(true)
+    expect(ifMatchSatisfied('*', etag)).toBe(true)
+    expect(ifMatchSatisfied(`  "abc-r9", ${etag} , "abc-r1"`, etag)).toBe(true)
+  })
+
+  test('is not satisfied by another revision, another document, a weak validator, or anything else', () => {
+    for (const held of ['"abc-r2"', '"xyz-r3"', 'W/"abc-r3"', 'abc', '3', '**', '', ',']) {
+      expect(ifMatchSatisfied(held, etag), JSON.stringify(held)).toBe(false)
+    }
+  })
+})
+
+describe('a JSON merge patch of a header', () => {
+  const header = {
+    title: 'One',
+    status: 'draft',
+    tags: ['a', 'b'],
+    labels: { team: 'payments', tier: 'critical' },
+    runbook: { applications: ['applications/checkout'], infrastructure: [] },
+    x_meta: { keep: true },
+  }
+
+  test('replaces a value, merges into a block, and takes a field out with null', () => {
+    expect(
+      mergePatch(header, {
+        title: 'Two',
+        labels: { team: 'billing' },
+        runbook: { infrastructure: ['infrastructure/kafka'] },
+        status: null,
+        milestone: 'v2',
+      }),
+    ).toEqual({
+      title: 'Two',
+      tags: ['a', 'b'],
+      labels: { team: 'billing', tier: 'critical' },
+      runbook: {
+        applications: ['applications/checkout'],
+        infrastructure: ['infrastructure/kafka'],
+      },
+      x_meta: { keep: true },
+      milestone: 'v2',
+    })
+    // Neither value is changed.
+    expect(header.labels).toEqual({ team: 'payments', tier: 'critical' })
+    expect(header.status).toBe('draft')
+  })
+
+  test('replaces a list whole, and replaces what was not a block', () => {
+    expect(mergePatch(header, { tags: ['c'] })).toMatchObject({ tags: ['c'] })
+    expect(mergePatch({ a: 'text' }, { a: { b: 1 } })).toEqual({ a: { b: 1 } })
+    expect(mergePatch({ a: [1, 2] }, { a: { b: 1 } })).toEqual({ a: { b: 1 } })
+  })
+
+  test('that is not a block replaces everything', () => {
+    expect(mergePatch(header, null)).toBeNull()
+    expect(mergePatch(header, ['a'])).toEqual(['a'])
+    expect(mergePatch(header, 'text')).toBe('text')
+  })
+
+  test('merges under x_ as anywhere else', () => {
+    expect(mergePatch({ x_meta: { a: [1] } }, { x_meta: { b: { c: null, d: 2 } } })).toEqual({
+      x_meta: { a: [1], b: { d: 2 } },
+    })
+  })
+})
+
+describe('what a write of a document that exists may be sent', () => {
+  test('a change note is text of 1 to 500 characters, without the spaces at its ends', () => {
+    expect(changeNote.parse('  why  ')).toBe('why')
+    for (const note of ['', '   ', 'x'.repeat(501), 'a\u0000b', '\ud800']) {
+      expect(changeNote.safeParse(note).success, JSON.stringify(note)).toBe(false)
+    }
+    expect(changeNote.safeParse('x'.repeat(500)).success).toBe(true)
+  })
+
+  test('a change of the header sends a merge patch, and at least one field', () => {
+    expect(updateDocumentRequest.safeParse({ header: { status: 'in-review' } }).success).toBe(true)
+    expect(updateDocumentRequest.safeParse({ change_note: 'why' }).success).toBe(true)
+    const empty = updateDocumentRequest.safeParse({})
+    expect(empty.success).toBe(false)
+    if (!empty.success)
+      expect(empty.error.issues.map((issue) => issue.message)).toContainEqual(
+        'changes nothing. Send header, with the fields to change',
+      )
+    expect(updateDocumentRequest.safeParse({ header: null }).success).toBe(false)
+    expect(updateDocumentRequest.safeParse({ header: [] }).success).toBe(false)
+    expect(
+      updateDocumentRequest.safeParse({ path: 'applications/checkout/other.md' }).success,
+    ).toBe(false)
+  })
+
+  test('the fields of the header in the patch refuse a key called __proto__ wherever it stands, and nesting beyond what a header may hold', () => {
+    for (const [patch, path] of [
+      [JSON.parse('{"__proto__": "x"}'), ['__proto__']],
+      [JSON.parse('{"labels": {"__proto__": "x"}}'), ['labels', '__proto__']],
+      [JSON.parse('{"links": [{"__proto__": "x"}]}'), ['links', '0', '__proto__']],
+    ] as [unknown, string[]][]) {
+      const parsed = headerPatch.safeParse(patch)
+      expect(parsed.success).toBe(false)
+      if (!parsed.success) expect(parsed.error.issues[0]?.path).toEqual(path)
+    }
+    // A look-alike is a field like any other, and so is a value under x_ that goes deep, to the limit.
+    expect(headerPatch.safeParse({ constructor: 'x', labels: { prototype: 'x' } }).success).toBe(
+      true,
+    )
+    const atLimit = JSON.parse(`{"x_a":${'{ "a": '.repeat(63)}1${'}'.repeat(63)}}`)
+    expect(headerPatch.safeParse(atLimit).success).toBe(true)
+  })
+
+  test('a replacement sends the file as text, and a revert a version of 1 or more', () => {
+    expect(replaceContentRequest.safeParse({ content: 'a file' }).success).toBe(true)
+    expect(replaceContentRequest.safeParse({ content: '\ud800' }).success).toBe(false)
+    expect(
+      replaceContentRequest.safeParse({ content: 'a file', path: 'applications/checkout/x.md' })
+        .success,
+    ).toBe(false)
+    expect(revertDocumentRequest.safeParse({ revision: 1 }).success).toBe(true)
+    for (const revision of [0, -1, 1.5, '1', null]) {
+      expect(revertDocumentRequest.safeParse({ revision }).success, String(revision)).toBe(false)
+    }
+  })
+})
+
+describe('the versions asked for', () => {
+  test('take a limit between 1 and 200, read from the text of a query, and a cursor', () => {
+    expect(listVersionsQuery.parse({})).toEqual({})
+    expect(listVersionsQuery.parse({ limit: '2' })).toEqual({ limit: 2 })
+    expect(listVersionsQuery.parse({ limit: '200', cursor: 'abc' })).toEqual({
+      limit: 200,
+      cursor: 'abc',
+    })
+    for (const query of [
+      { limit: '0' },
+      { limit: '201' },
+      { limit: '2.5' },
+      { limit: 'x' },
+      { cursor: '' },
+      { page: '1' },
+    ]) {
+      expect(listVersionsQuery.safeParse(query).success, JSON.stringify(query)).toBe(false)
+    }
+  })
+
+  test('name a version by a whole number of 1 or more, read from the text of a path', () => {
+    expect(revisionParameter.parse('4')).toBe(4)
+    for (const written of ['0', '-1', '1.5', 'four', '']) {
+      expect(revisionParameter.safeParse(written).success, JSON.stringify(written)).toBe(false)
+    }
+  })
+
+  test('give a cursor that reads nothing into it, and read one that is theirs', () => {
+    const cursor = cursorOf({ revision: 40 })
+    expect(cursor).not.toContain('40')
+    expect(valueInCursor(cursor)).toEqual({ revision: 40 })
+    for (const other of [
+      '',
+      'not-a-cursor',
+      '====',
+      cursor.slice(0, 8),
+      Buffer.from('[1]').toString('base64url'),
+      Buffer.from('{"revision":"4"}').toString('base64url'),
+    ]) {
+      expect(
+        valueInCursor(other) === undefined || typeof valueInCursor(other)?.revision,
+        other,
+      ).not.toBe('number')
+    }
   })
 })

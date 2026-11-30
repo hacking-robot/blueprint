@@ -782,9 +782,22 @@ describe('documents against PostgreSQL and the object store', () => {
     } catch (error) {
       thrown = error
     }
-    // Until R1.5 makes it a 403 with an audit event, the refusal is the header module's.
-    expect(thrown).toMatchObject({ status: 422 })
-    expect((thrown as Problem).issues?.[0]).toMatchObject({ path: 'status' })
+    // Since R1.5 the refusal is a 403, and the attempt is in the audit trail (the file of the versions page of the guide shows it in full).
+    expect(thrown).toMatchObject({ status: 403, type: 'forbidden' })
+    expect((thrown as Problem).issues?.[0]).toMatchObject({
+      path: 'status',
+      line: 7,
+      column: 1,
+    })
+    const refusals = await database.pool.query(
+      "select * from audit_events where action = 'document.approval_refused' and detail->>'path' = $1",
+      [pathOf('approved-by-client')],
+    )
+    expect(refusals.rows).toHaveLength(1)
+    expect(refusals.rows[0]).toMatchObject({
+      actor: 'pipeline',
+      client_id: writer.kind === 'service' ? writer.clientId : null,
+    })
 
     const created = await documents.create(
       { path: pathOf('approved'), content: encode(approved) },

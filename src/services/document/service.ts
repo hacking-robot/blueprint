@@ -1,43 +1,67 @@
 import { fileTypeFromBuffer } from 'file-type'
 import type { Logger } from 'pino'
 import type { Principal } from '../../domain/auth/principal'
+import { cursorOf, valueInCursor } from '../../domain/cursor'
 import {
-  type CreatedDocument,
   collectionOf,
+  DEFAULT_PAGE_SIZE,
+  type DocumentChanges,
   type DocumentContent,
+  type DocumentFile,
   type DocumentView,
+  etagOf,
   fileOf,
+  ifMatchSatisfied,
+  mergePatch,
   type NewDocument,
+  type Replacement,
   type ResolvedDocument,
+  type Reversion,
   referenceIn,
+  type VersionList,
+  type VersionView,
+  type WrittenDocument,
 } from '../../domain/documents'
 import { newId } from '../../domain/ids'
-import { problems } from '../../domain/problems'
+import { type Problem, problems } from '../../domain/problems'
 import {
   type CollectionState,
   type EffectiveHeader,
   type HeaderContext,
+  type HeaderIssue,
+  type Position,
   processMarkdownHeader,
   processObjectHeader,
+  readFile,
+  type StoredHeader,
+  sameAuthoredHeader,
+  sameJson,
+  withHeaderFields,
 } from '../../markdown/header'
-import { collectionAddressIn } from '../../markdown/header/schema'
+import { HEADER_PATH } from '../../markdown/header/issue'
+import { collectionAddressIn, type Status, serviceFields } from '../../markdown/header/schema'
 import { blobKey, sha256Hex } from '../../storage/blob/keys'
 import type { S3BlobStore } from '../../storage/blob/s3'
-import { auditEventFrom, recordAuditEvent } from '../../storage/db/audit'
-import { findCollection } from '../../storage/db/collections'
+import { type AuditEventInput, auditEventFrom, recordAuditEvent } from '../../storage/db/audit'
+import { type CollectionRecord, findCollection } from '../../storage/db/collections'
 import {
   type DocumentRecord,
+  type DocumentVersionRecord,
   findDocument,
   findDocumentByAlias,
   findLiveDocument,
+  findVersion,
   insertDocument,
   insertDocumentVersion,
   listDocumentAliases,
+  listVersions,
   liveDocumentExists,
+  updateDocument,
 } from '../../storage/db/documents'
 import { isUniqueViolation } from '../../storage/db/errors'
-import type { Database } from '../../storage/db/index'
+import type { Database, Executor } from '../../storage/db/index'
 import { enqueue } from '../../storage/db/jobs'
+import type { AuditDetail } from '../../storage/db/schema'
 
 export interface DocumentService {
   /**
@@ -45,14 +69,57 @@ export interface DocumentService {
    * indexing job in one transaction, with an audit event. The path of a
    * document that is not deleted cannot be taken twice.
    */
-  create(input: NewDocument, by: Principal, requestId: string): Promise<CreatedDocument>
+  create(input: NewDocument, by: Principal, requestId: string): Promise<WrittenDocument>
   /** The document with the id, when it exists and is not deleted. */
   get(id: string): Promise<DocumentView | undefined>
   /** The document, and the stored bytes of its current revision (FR-D2). */
   content(id: string): Promise<DocumentContent | undefined>
   /** The document a reference names: its id, its path, or a former path (FR-D8). */
   resolve(reference: string): Promise<ResolvedDocument | undefined>
+  /**
+   * Replaces the file of a document, which makes a new version unless nothing
+   * its author wrote differs from the current one (FR-D3, FR-V4).
+   * `ifMatch` is the `If-Match` of the request (FR-X3).
+   */
+  replace(
+    id: string,
+    replacement: Replacement,
+    by: Principal,
+    requestId: string,
+    ifMatch?: string,
+  ): Promise<WrittenDocument>
+  /**
+   * Changes fields of the header without the file being sent again (FR-D4). A
+   * change that changes nothing writes nothing.
+   */
+  patch(
+    id: string,
+    changes: DocumentChanges,
+    by: Principal,
+    requestId: string,
+    ifMatch?: string,
+  ): Promise<WrittenDocument>
+  /** The versions of a document, the newest first, one page of them (FR-V2). */
+  versions(id: string, page?: { limit?: number; cursor?: string }): Promise<VersionList | undefined>
+  /** One version of a document, with its header (FR-V2). */
+  version(id: string, revision: number): Promise<VersionFound<VersionView>>
+  /** One version of a document, the path of the document, and the stored bytes of its file (FR-V2). */
+  versionContent(
+    id: string,
+    revision: number,
+  ): Promise<VersionFound<{ version: VersionView; path: string; body: ReadableStream<Uint8Array> }>>
+  /** Writes an older version again as a new one (FR-V3). */
+  revert(
+    id: string,
+    reversion: Reversion,
+    by: Principal,
+    requestId: string,
+    ifMatch?: string,
+  ): Promise<WrittenDocument>
 }
+
+/** What a read of one version found: the version, or what is missing for it to exist. */
+export type VersionFound<T> = { readonly value: T } | { readonly missing: 'document' | 'version' }
 
 export interface DocumentDependencies {
   database: Database
@@ -64,6 +131,20 @@ export interface DocumentDependencies {
 
 /** The file types whose file is not text, so that its bytes say what it is. */
 const KNOWN_BY_BYTES: ReadonlySet<string> = new Set(['pdf', 'docx', 'pptx', 'xlsx'])
+
+/**
+ * A write by a service client that would approve the document. It leaves the
+ * transaction of the write, so that the write leaves nothing behind; the
+ * refusal is then written to the audit trail, and the problem is the answer.
+ */
+class ApprovalRefused extends Error {
+  constructor(
+    readonly event: AuditEventInput,
+    readonly problem: Problem,
+  ) {
+    super('A service client tried to approve a document')
+  }
+}
 
 function toView(record: DocumentRecord, aliases: readonly string[]): DocumentView {
   return {
@@ -79,6 +160,19 @@ function toView(record: DocumentRecord, aliases: readonly string[]): DocumentVie
     aliases: [...aliases],
     created_at: record.createdAt.toISOString(),
     updated_at: record.updatedAt.toISOString(),
+    header: record.header,
+  }
+}
+
+function toVersionView(record: DocumentVersionRecord): VersionView {
+  return {
+    revision: record.revision,
+    author: record.author,
+    author_client_id: record.authorClientId,
+    created_at: record.createdAt.toISOString(),
+    change_note: record.changeNote,
+    sha256: record.sha256,
+    size_bytes: record.sizeBytes,
     header: record.header,
   }
 }
@@ -101,16 +195,78 @@ function facetsOf(header: EffectiveHeader) {
   }
 }
 
-/** What the header module asks about a document reference: its id, or its absolute path, with any `#fragment` left out. A reference that is only a fragment names the document being written. */
-function askedOf(reference: string): { id: string } | { path: string } | undefined {
-  const target = referenceIn(reference)
-  return 'path' in target && target.path === '' ? undefined : target
+/**
+ * What the audit event of a write says about the header: the fields that
+ * changed, a change of status on its own, since that is what an auditor looks
+ * for (FR-U4), and an approval made in the write.
+ */
+function changesBetween(before: EffectiveHeader, after: EffectiveHeader): AuditDetail {
+  const old = before as unknown as Record<string, unknown>
+  const new_ = after as unknown as Record<string, unknown>
+  const owned = serviceFields as readonly string[]
+  const fields = [...new Set([...Object.keys(old), ...Object.keys(new_)])]
+    .filter((key) => !owned.includes(key) && !sameJson(old[key], new_[key]))
+    .sort()
+  return {
+    ...(fields.length === 0 ? {} : { fields }),
+    ...(before.status === after.status
+      ? {}
+      : { status: { from: before.status, to: after.status } }),
+    // An approval made in the write, named as the event of a creation names it.
+    ...(after.approved_by === undefined ||
+    after.approved_at === undefined ||
+    (before.approved_by === after.approved_by && before.approved_at === after.approved_at)
+      ? {}
+      : { approved_by: after.approved_by, approved_at: after.approved_at }),
+  }
 }
 
+function bytesEqual(left: Uint8Array, right: Uint8Array): boolean {
+  if (left.length !== right.length) return false
+  for (let index = 0; index < right.length; index++) {
+    if (left[index] !== right[index]) return false
+  }
+  return true
+}
+
+function record(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined
+}
+
+/** A write on a document that exists, once its row is read and locked: what the rest of the write needs. */
+interface Writing {
+  readonly tx: Executor
+  readonly now: Date
+  readonly by: Principal
+  readonly requestId: string
+  /** The document as it is before the write. */
+  readonly current: DocumentRecord
+  readonly file: DocumentFile
+  /** The collection of the document. */
+  readonly collection: CollectionRecord | undefined
+  /** The file of the current version. */
+  readonly storedBytes: Uint8Array
+}
+
+/** A version ready to be stored: its effective header, its file, and the warnings of its header. */
+interface NewVersion {
+  readonly header: EffectiveHeader
+  readonly content: Uint8Array
+  readonly warnings: readonly HeaderIssue[]
+}
+
+/** A file prepared for a new version, or the answer that it changes nothing. */
+type PreparedFile =
+  | { readonly unchanged: true; readonly warnings: readonly HeaderIssue[] }
+  | (NewVersion & { readonly unchanged: false })
+
 /**
- * Documents (FR-D1, FR-D2, FR-D7, FR-D8). The write path does little work on
- * purpose (architecture.md, section 6.1): the header is validated and
- * stamped, the file is checksummed, and the rest is left to the indexer.
+ * Documents (FR-D1 to D4, D7, D8, FR-V1 to V4, FR-X3). The write path does
+ * little work on purpose (architecture.md, section 6.1): the header is
+ * validated and stamped, the file is checksummed, and the rest is left to the
+ * indexer.
  */
 export function createDocumentService(deps: DocumentDependencies): DocumentService {
   const db = deps.database.db
@@ -132,9 +288,407 @@ export function createDocumentService(deps: DocumentDependencies): DocumentServi
     }
   }
 
+  /**
+   * The type of a file that is not text is read from its bytes and never from
+   * what the client says (architecture.md, section 10): the bytes must be of
+   * the type the path names, at the creation and at every write after it.
+   */
+  const refusingFileType = async (file: DocumentFile, content: Uint8Array): Promise<void> => {
+    if (!KNOWN_BY_BYTES.has(file.extension)) return
+    const seen = await typeInBytes(content)
+    if (seen === file.extension) return
+    throw problems.validation([
+      {
+        path: 'body.file',
+        message:
+          seen === undefined
+            ? `is not a .${file.extension} file: its bytes are of no type the service recognises`
+            : `is not a .${file.extension} file: its bytes are those of a .${seen} file`,
+      },
+    ])
+  }
+
   /** The document as the API shows it, with its former paths. */
-  const viewOf = async (record: DocumentRecord): Promise<DocumentView> =>
-    toView(record, await listDocumentAliases(db, record.id))
+  const viewOf = async (tx: Executor, record: DocumentRecord): Promise<DocumentView> =>
+    toView(record, await listDocumentAliases(tx, record.id))
+
+  /** The bytes the object store holds under a checksum. No acknowledged version is lost (NFR-4), so a file that is not there is a fault of the stores, and it is logged as one. */
+  const bytesOf = async (documentId: string, sha256: string): Promise<Uint8Array> => {
+    const blob = await blobs.get(blobKey(sha256))
+    if (blob === undefined) throw missingFile(documentId, sha256)
+    return new Uint8Array(await new Response(blob.body).arrayBuffer())
+  }
+
+  const missingFile = (documentId: string, sha256: string) => {
+    logger.error(
+      { documentId, sha256 },
+      'the file of a version of a document is not in the object store',
+    )
+    return new Error(
+      `The file stored under ${sha256} of document ${documentId} is not in the object store`,
+    )
+  }
+
+  /**
+   * What is written again when an older version is: its file without the
+   * lines of the fields the service stamps, and, for a document whose file
+   * holds no header, its header without the fields the service owns. They are
+   * set anew by the write, as the document is now and not as it was then.
+   */
+  const sentAgain = async (
+    write: Writing,
+    old: DocumentVersionRecord,
+  ): Promise<{ content: Uint8Array; header?: unknown }> => {
+    const file = await bytesOf(old.documentId, old.sha256)
+    if (write.file.kind === 'markdown') {
+      const read = readFile(file)
+      if (read === undefined) {
+        throw new Error(
+          `The stored file of version ${old.revision} of the document ${old.documentId} cannot be read`,
+        )
+      }
+      return { content: read.authored }
+    }
+    const header: Record<string, unknown> = { ...old.header }
+    for (const field of serviceFields) delete header[field]
+    return { content: file, header }
+  }
+
+  /**
+   * Runs a write. A service client that tried to approve the document is
+   * answered with a 403, and the attempt is written to the audit trail once
+   * the write has left nothing behind (FR-U7).
+   */
+  const audited = async <T>(run: () => Promise<T>): Promise<T> => {
+    try {
+      return await run()
+    } catch (error) {
+      if (!(error instanceof ApprovalRefused)) throw error
+      await recordAuditEvent(db, error.event)
+      throw error.problem
+    }
+  }
+
+  /**
+   * A service client cannot set the status of a document to approved
+   * (FR-U7). The status is read before the header module runs, which would
+   * refuse it in its own words, and the answer is a 403. A document that is
+   * approved stays approved whatever writes it: that is not an approval.
+   */
+  const refuseApprovalBy = (
+    by: Principal,
+    requestId: string,
+    about: {
+      status: unknown
+      /** The status of the document as it is stored. Absent for a document being created. */
+      stored: Status | undefined
+      kind: 'create' | 'content' | 'header' | 'revert'
+      path: string
+      document?: { id: string; path: string }
+      at?: Position
+    },
+  ): void => {
+    if (by.kind !== 'service' || about.status !== 'approved' || about.stored === 'approved') return
+    throw new ApprovalRefused(
+      {
+        ...auditEventFrom(by, requestId, 'document.approval_refused', {
+          kind: about.kind,
+          path: about.path,
+          ...(about.document === undefined ? {} : { document: about.document }),
+        }),
+        ...(about.document === undefined ? {} : { documentId: about.document.id }),
+      },
+      problems.approvalRefused({
+        path: 'status',
+        message:
+          'is set to approved, which only a person can do. A service client cannot approve a document',
+        ...(about.at ?? {}),
+      }),
+    )
+  }
+
+  /** What the header module is told about the document a write changes, from its row. */
+  const storedOf = async (tx: Executor, current: DocumentRecord): Promise<StoredHeader> => ({
+    id: current.id,
+    created: current.header.created,
+    updated: current.header.updated,
+    revision: current.currentRevision,
+    status: current.header.status,
+    ...(current.header.approved_by === undefined ? {} : { approvedBy: current.header.approved_by }),
+    ...(current.header.approved_at === undefined ? {} : { approvedAt: current.header.approved_at }),
+    authors: current.header.authors,
+    aliases: await listDocumentAliases(tx, current.id),
+  })
+
+  /** What a document reference is asked of the store as: its id, or its absolute path, with any `#fragment` left out. A reference that is only a fragment names the document being written. */
+  const askedOf = (reference: string) => {
+    const target = referenceIn(reference)
+    return 'path' in target && target.path === '' ? undefined : target
+  }
+
+  /**
+   * What the header module is told about the writer and the stores, for one
+   * write. The index is asked once for each collection and once for each
+   * document the header names, however many times the module runs.
+   */
+  const contextOf = (
+    write: {
+      tx: Executor
+      now: Date
+      by: Principal
+      path: string
+      collection: CollectionRecord | undefined
+    },
+    stored: StoredHeader | undefined,
+    /**
+     * That the row of the document's own collection is read under a lock,
+     * held until the write ends: nothing more is then asked of that collection
+     * (architecture.md, section 9.2).
+     */
+    ownLocked = false,
+  ): HeaderContext => {
+    const states = new Map<string, CollectionState>()
+    const documents = new Map<string, boolean>()
+    const stateOf = async (named: string): Promise<CollectionState> => {
+      const known = states.get(named)
+      if (known !== undefined) return known
+      const other = collectionAddressIn(named)
+      if (other === undefined) return 'missing'
+      const found = await findCollection(write.tx, other.kind, other.slug)
+      const state: CollectionState =
+        found === undefined ? 'missing' : found.archivedAt === null ? 'active' : 'archived'
+      states.set(named, state)
+      return state
+    }
+    if (ownLocked) {
+      states.set(
+        collectionOf(write.path),
+        write.collection === undefined
+          ? 'missing'
+          : write.collection.archivedAt === null
+            ? 'active'
+            : 'archived',
+      )
+    }
+    return {
+      actor: write.by.name,
+      path: write.path,
+      now: write.now,
+      newId: newId,
+      // Only a person can approve, so only a person's write brings an approval (FR-U7). The module leaves it out when the header does not say approved.
+      ...(write.by.kind === 'human' ? { approval: { by: write.by.name, at: write.now } } : {}),
+      ...(write.collection?.defaultClassification == null
+        ? {}
+        : { collectionClassification: write.collection.defaultClassification }),
+      ...(stored === undefined ? {} : { stored }),
+      references: {
+        collection: stateOf,
+        document: async (reference) => {
+          const asked = askedOf(reference)
+          // A reference that is only a fragment names the document being written.
+          if (asked === undefined) return true
+          const key = JSON.stringify(asked)
+          const known = documents.get(key)
+          if (known !== undefined) return known
+          const exists = await liveDocumentExists(write.tx, asked)
+          documents.set(key, exists)
+          return exists
+        },
+      },
+    }
+  }
+
+  const contextOfWrite = (write: Writing, stored: StoredHeader | undefined): HeaderContext =>
+    contextOf(
+      {
+        tx: write.tx,
+        now: write.now,
+        by: write.by,
+        path: write.current.path,
+        collection: write.collection,
+      },
+      stored,
+    )
+
+  /**
+   * Reads the document a write changes, under a lock held until the
+   * transaction ends, so that writes of one document are one after the other
+   * and each checks the revision it expects against the one it finds.
+   */
+  const begin = async (
+    tx: Executor,
+    id: string,
+    ifMatch: string | undefined,
+    by: Principal,
+    requestId: string,
+  ): Promise<Writing> => {
+    const current = await findLiveDocument(tx, { id }, { lock: 'for update' })
+    if (current === undefined) throw problems.notFound('document')
+    const etag = etagOf({ id: current.id, revision: current.currentRevision })
+    if (!ifMatchSatisfied(ifMatch, etag)) {
+      throw problems.preconditionFailed(
+        `If-Match does not hold the ETag of the current revision. The document is at revision ${current.currentRevision}, whose ETag is ${etag}. Read it again, and send that ETag`,
+      )
+    }
+    const file = fileOf(current.path)
+    if (file === undefined) {
+      throw new Error(
+        `The document ${id} is stored at a path that names no file type: ${current.path}`,
+      )
+    }
+    const address = collectionAddressIn(collectionOf(current.path))
+    const collection =
+      address === undefined ? undefined : await findCollection(tx, address.kind, address.slug)
+    return {
+      tx,
+      now: new Date(),
+      by,
+      requestId,
+      current,
+      file,
+      collection,
+      storedBytes: await bytesOf(id, current.currentSha256),
+    }
+  }
+
+  /** Stores a new version: the file, then the rows, in the transaction of the write (D-06). A crash in between leaves a blob that nothing references, which garbage collection removes. */
+  const storeVersion = async (
+    write: Writing,
+    version: {
+      header: EffectiveHeader
+      content: Uint8Array
+      warnings: readonly HeaderIssue[]
+      changeNote?: string
+      event: { action: string; detail: AuditDetail }
+    },
+  ): Promise<WrittenDocument> => {
+    const { current, tx, now, by, requestId } = write
+    const { content, header } = version
+    if (content.byteLength > documentBytes) throw tooLarge(content.byteLength)
+    const sha256 = sha256Hex(content)
+    await blobs.putIfAbsent(blobKey(sha256), content, { sha256 })
+    const record = await updateDocument(tx, current.id, {
+      ...facetsOf(header),
+      header,
+      currentRevision: header.revision,
+      currentSha256: sha256,
+      currentSizeBytes: content.byteLength,
+      updatedAt: now,
+    })
+    await insertDocumentVersion(tx, {
+      documentId: current.id,
+      revision: header.revision,
+      sha256,
+      sizeBytes: content.byteLength,
+      header,
+      author: by.name,
+      authorClientId: by.kind === 'service' ? by.clientId : null,
+      createdAt: now,
+      changeNote: version.changeNote,
+    })
+    // The indexing job is committed with the version (architecture.md, section 6.1): a version is acknowledged only with its job.
+    await enqueue(tx, {
+      type: 'index',
+      payload: { document_id: current.id, revision: header.revision },
+    })
+    await recordAuditEvent(tx, {
+      ...auditEventFrom(by, requestId, version.event.action, version.event.detail),
+      documentId: current.id,
+      revision: header.revision,
+    })
+    return { document: await viewOf(tx, record), warnings: version.warnings }
+  }
+
+  /**
+   * The file of a new version, from what was sent, for a document that
+   * exists. Nothing an author wrote differs from the current version when the
+   * files are the same, or when they differ only in the lines of the fields
+   * the service stamps, which the sent file leaves out (FR-V4). A sent file
+   * that carries those lines is checked for them as always.
+   */
+  const prepareFile = async (
+    write: Writing,
+    stored: StoredHeader,
+    sent: { content: Uint8Array; header?: unknown },
+    kind: 'content' | 'revert',
+  ): Promise<PreparedFile> => {
+    const { current, file } = write
+    const inFile = file.kind === 'markdown' ? readFile(sent.content) : undefined
+    refuseApprovalBy(write.by, write.requestId, {
+      status: inFile === undefined ? record(sent.header)?.status : inFile.status,
+      ...(inFile?.statusAt === undefined ? {} : { at: inFile.statusAt }),
+      stored: stored.status,
+      kind,
+      path: current.path,
+      document: { id: current.id, path: current.path },
+    })
+    if (sent.content.byteLength > documentBytes) throw tooLarge(sent.content.byteLength)
+    await refusingFileType(file, sent.content)
+    const context = contextOfWrite(write, stored)
+    if (inFile !== undefined) {
+      const storedFile = readFile(write.storedBytes)
+      const same =
+        storedFile !== undefined &&
+        (sha256Hex(sent.content) === current.currentSha256 ||
+          bytesEqual(inFile.authored, storedFile.authored))
+      // The file carries none of the service fields: nothing else could differ.
+      if (same && !inFile.carriesStamped) return { unchanged: true, warnings: [] }
+      const result = await processMarkdownHeader(sent.content, context)
+      if (!result.ok) throw problems.headerValidation(result.issues)
+      // The module has checked the service fields the file carries. Nothing else differs.
+      if (same) return { unchanged: true, warnings: result.warnings }
+      return {
+        unchanged: false,
+        header: result.header,
+        content: result.content,
+        warnings: result.warnings,
+      }
+    }
+    const result = await processObjectHeader(sent.header, context)
+    if (!result.ok) throw problems.headerValidation(result.issues)
+    if (
+      sha256Hex(sent.content) === current.currentSha256 &&
+      sameAuthoredHeader(result.header, current.header)
+    ) {
+      return { unchanged: true, warnings: result.warnings }
+    }
+    return {
+      unchanged: false,
+      header: result.header,
+      content: sent.content,
+      warnings: result.warnings,
+    }
+  }
+
+  /** The answer of a write that changes nothing: the document as it is. */
+  const unchangedAnswer = async (
+    write: Writing,
+    warnings: readonly HeaderIssue[],
+  ): Promise<WrittenDocument> => ({
+    document: await viewOf(write.tx, write.current),
+    warnings,
+  })
+
+  /** What the audit event of a version says: what the write was, the version it made, and what changed in the header. */
+  const versionDetail = (
+    write: Writing,
+    version: NewVersion,
+    changeNote: string | undefined,
+    what: AuditDetail,
+  ): AuditDetail => {
+    const { header, content } = version
+    return {
+      ...what,
+      from_revision: write.current.currentRevision,
+      revision: header.revision,
+      ...(changeNote === undefined ? {} : { change_note: changeNote }),
+      // FR-U3: the authors the header declares, beside the account or the client that acted, which is the actor of the event.
+      authors: header.authors,
+      size_bytes: content.byteLength,
+      sha256: sha256Hex(content),
+      ...changesBetween(write.current.header, header),
+    }
+  }
 
   return {
     async create(input, by, requestId) {
@@ -144,173 +698,134 @@ export function createDocumentService(deps: DocumentDependencies): DocumentServi
       if (file === undefined || address === undefined) {
         throw new Error(`Creating a document at a path the route did not check: ${input.path}`)
       }
-      if (input.content.byteLength > documentBytes) throw tooLarge(input.content.byteLength)
-      // The type is read from the bytes and never from what the client says (architecture.md, section 10).
-      if (KNOWN_BY_BYTES.has(file.extension)) {
-        const seen = await typeInBytes(input.content)
-        if (seen !== file.extension) {
-          throw problems.validation([
-            {
-              path: 'body.file',
-              message:
-                seen === undefined
-                  ? `is not a .${file.extension} file: its bytes are of no type the service recognises`
-                  : `is not a .${file.extension} file: its bytes are those of a .${seen} file`,
-            },
-          ])
-        }
-      }
+      return audited(async () => {
+        // Whether the header says approved is read before anything else (FR-U7): a service client that would approve a document is refused whatever else is wrong with the write.
+        const sentFile = file.kind === 'markdown' ? readFile(input.content) : undefined
+        refuseApprovalBy(by, requestId, {
+          status: sentFile === undefined ? record(input.header)?.status : sentFile.status,
+          ...(sentFile?.statusAt === undefined ? {} : { at: sentFile.statusAt }),
+          stored: undefined,
+          kind: 'create',
+          path: input.path,
+        })
+        if (input.content.byteLength > documentBytes) throw tooLarge(input.content.byteLength)
+        await refusingFileType(file, input.content)
 
-      try {
-        return await db.transaction(async (tx) => {
-          const now = new Date()
-          // The collection of the document is read under a share lock, held until this transaction ends (architecture.md, section 9.2).
-          // An archive under way is waited for, and then seen; an archive that follows waits for this write, and finds the document in the collection it closes.
-          const collection = await findCollection(tx, address.kind, address.slug, {
-            lock: 'for share',
-          })
-          const own = collectionOf(input.path)
-          const stateOf = async (named: string): Promise<CollectionState> => {
-            // Of the document's own collection nothing more is asked: it was read under the lock, and nothing can archive it until the transaction ends.
-            if (named === own) {
-              if (collection === undefined) return 'missing'
-              return collection.archivedAt === null ? 'active' : 'archived'
+        try {
+          return await db.transaction(async (tx) => {
+            const now = new Date()
+            // The collection of the document is read under a share lock, held until this transaction ends (architecture.md, section 9.2).
+            // An archive under way is waited for, and then seen; an archive that follows waits for this write, and finds the document in the collection it closes.
+            const collection = await findCollection(tx, address.kind, address.slug, {
+              lock: 'for share',
+            })
+            const own = collectionOf(input.path)
+            // A path that is taken is answered before the header is read and before a blob is written. The unique index decides in the end, whoever else writes in between.
+            const taken = await findLiveDocument(tx, { path: input.path })
+            if (taken !== undefined) throw pathTaken(input.path)
+
+            const context = contextOf(
+              { tx, now, by, path: input.path, collection },
+              undefined,
+              true,
+            )
+            const result =
+              file.kind === 'markdown'
+                ? await processMarkdownHeader(input.content, context)
+                : await processObjectHeader(input.header, context)
+            if (!result.ok) throw problems.headerValidation(result.issues)
+            const header = result.header
+            const content = file.kind === 'markdown' ? result.content : input.content
+            if (content === undefined) {
+              throw new Error('The header module gave no file for a Markdown document')
             }
-            const other = collectionAddressIn(named)
-            if (other === undefined) return 'missing'
-            const record = await findCollection(tx, other.kind, other.slug)
-            if (record === undefined) return 'missing'
-            return record.archivedAt === null ? 'active' : 'archived'
-          }
-          // A path that is taken is answered before the header is read and before a blob is written. The unique index decides in the end, whoever else writes in between.
-          const taken = await findLiveDocument(tx, { path: input.path })
-          if (taken !== undefined) throw pathTaken(input.path)
+            // An id is never given to two documents, so one that is chosen may be one no document has.
+            if ((await findDocument(tx, { id: header.id })) !== undefined) throw idTaken(header.id)
+            const sha256 = sha256Hex(content)
+            if (content.byteLength > documentBytes) throw tooLarge(content.byteLength)
 
-          const context: HeaderContext = {
-            actor: by.name,
-            path: input.path,
-            now,
-            newId: newId,
-            // Only a person can approve, so only a person's write brings an approval (FR-U7). The module leaves it out when the header does not say approved.
-            ...(by.kind === 'human' ? { approval: { by: by.name, at: now } } : {}),
-            ...(collection?.defaultClassification === null ||
-            collection?.defaultClassification === undefined
-              ? {}
-              : { collectionClassification: collection.defaultClassification }),
-            references: {
-              collection: stateOf,
-              document: (reference) => {
-                const asked = askedOf(reference)
-                // A reference that is only a fragment names the document being written.
-                return asked === undefined ? true : liveDocumentExists(tx, asked)
-              },
-            },
-          }
-          const result =
-            file.kind === 'markdown'
-              ? await processMarkdownHeader(input.content, context)
-              : await processObjectHeader(input.header, context)
-          if (!result.ok) throw problems.headerValidation(result.issues)
-          const header = result.header
-          const content = file.kind === 'markdown' ? result.content : input.content
-          if (content === undefined) {
-            throw new Error('The header module gave no file for a Markdown document')
-          }
-          // An id is never given to two documents, so one that is chosen may be one no document has.
-          if ((await findDocument(tx, { id: header.id })) !== undefined) throw idTaken(header.id)
-          const sha256 = sha256Hex(content)
-          if (content.byteLength > documentBytes) throw tooLarge(content.byteLength)
-
-          // The blob first, then the rows in this one transaction (D-06): a crash in between leaves a blob that nothing references, which garbage collection removes.
-          if (collection === undefined) {
-            // The module refuses a header whose collection does not exist, so a header that passed is in a collection that is there.
-            throw new Error(
-              'The header module accepted a header in a collection that does not exist',
+            // The blob first, then the rows in this one transaction (D-06): a crash in between leaves a blob that nothing references, which garbage collection removes.
+            if (collection === undefined) {
+              // The module refuses a header whose collection does not exist, so a header that passed is in a collection that is there.
+              throw new Error(
+                'The header module accepted a header in a collection that does not exist',
+              )
+            }
+            await blobs.putIfAbsent(blobKey(sha256), content, { sha256 })
+            const inserted = await insertDocument(tx, {
+              id: header.id,
+              collectionId: collection.id,
+              path: input.path,
+              ...facetsOf(header),
+              header,
+              mediaType: file.mediaType,
+              currentRevision: header.revision,
+              currentSha256: sha256,
+              currentSizeBytes: content.byteLength,
+              createdAt: now,
+              updatedAt: now,
+            })
+            await insertDocumentVersion(tx, {
+              documentId: header.id,
+              revision: header.revision,
+              sha256,
+              sizeBytes: content.byteLength,
+              header,
+              author: by.name,
+              authorClientId: by.kind === 'service' ? by.clientId : null,
+              createdAt: now,
+            })
+            // The indexing job is committed with the version (architecture.md, section 6.1): a version is acknowledged only with its job.
+            await enqueue(tx, {
+              type: 'index',
+              payload: { document_id: header.id, revision: header.revision },
+            })
+            await recordAuditEvent(tx, {
+              ...auditEventFrom(by, requestId, 'document.created', {
+                document: {
+                  id: header.id,
+                  path: input.path,
+                  collection: own,
+                  type: header.type,
+                  title: header.title,
+                  status: header.status,
+                },
+                authors: header.authors,
+                media_type: file.mediaType,
+                size_bytes: content.byteLength,
+                sha256,
+                ...(header.approved_by === undefined || header.approved_at === undefined
+                  ? {}
+                  : { approved_by: header.approved_by, approved_at: header.approved_at }),
+              }),
+              documentId: header.id,
+              revision: header.revision,
+            })
+            return { document: toView(inserted, []), warnings: result.warnings }
+          })
+        } catch (error) {
+          if (isUniqueViolation(error)) {
+            // Another writer took the path, or the id, between the reading and the writing.
+            throw problems.conflict(
+              `Another document took the path ${input.path}, or the id, while this one was being created. Read the collection, or choose another`,
             )
           }
-          await blobs.putIfAbsent(blobKey(sha256), content, { sha256 })
-          const record = await insertDocument(tx, {
-            id: header.id,
-            collectionId: collection.id,
-            path: input.path,
-            ...facetsOf(header),
-            header,
-            mediaType: file.mediaType,
-            currentRevision: header.revision,
-            currentSha256: sha256,
-            currentSizeBytes: content.byteLength,
-            createdAt: now,
-            updatedAt: now,
-          })
-          await insertDocumentVersion(tx, {
-            documentId: header.id,
-            revision: header.revision,
-            sha256,
-            sizeBytes: content.byteLength,
-            header,
-            author: by.name,
-            authorClientId: by.kind === 'service' ? by.clientId : null,
-            createdAt: now,
-          })
-          // The indexing job is committed with the version (architecture.md, section 6.1): a version is acknowledged only with its job.
-          await enqueue(tx, {
-            type: 'index',
-            payload: { document_id: header.id, revision: header.revision },
-          })
-          await recordAuditEvent(tx, {
-            ...auditEventFrom(by, requestId, 'document.created', {
-              document: {
-                id: header.id,
-                path: input.path,
-                collection: own,
-                type: header.type,
-                title: header.title,
-                status: header.status,
-              },
-              authors: header.authors,
-              media_type: file.mediaType,
-              size_bytes: content.byteLength,
-              sha256,
-              ...(header.approved_by === undefined || header.approved_at === undefined
-                ? {}
-                : { approved_by: header.approved_by, approved_at: header.approved_at }),
-            }),
-            documentId: header.id,
-            revision: header.revision,
-          })
-          return { document: toView(record, []), warnings: result.warnings }
-        })
-      } catch (error) {
-        if (isUniqueViolation(error)) {
-          // Another writer took the path, or the id, between the reading and the writing.
-          throw problems.conflict(
-            `Another document took the path ${input.path}, or the id, while this one was being created. Read the collection, or choose another`,
-          )
+          throw error
         }
-        throw error
-      }
+      })
     },
 
     async get(id) {
       const record = await findLiveDocument(db, { id })
-      return record === undefined ? undefined : viewOf(record)
+      return record === undefined ? undefined : viewOf(db, record)
     },
 
     async content(id) {
-      const record = await findLiveDocument(db, { id })
-      if (record === undefined) return undefined
-      const blob = await blobs.get(blobKey(record.currentSha256))
-      if (blob === undefined) {
-        // No acknowledged version is lost (NFR-4), so this is a fault of the stores, and it is logged as one.
-        logger.error(
-          { documentId: id, revision: record.currentRevision, sha256: record.currentSha256 },
-          'the file of a document is not in the object store',
-        )
-        throw new Error(
-          `The file of revision ${record.currentRevision} of document ${id} is not in the object store`,
-        )
-      }
-      return { view: await viewOf(record), body: blob.body }
+      const found = await findLiveDocument(db, { id })
+      if (found === undefined) return undefined
+      const blob = await blobs.get(blobKey(found.currentSha256))
+      if (blob === undefined) throw missingFile(id, found.currentSha256)
+      return { view: await viewOf(db, found), body: blob.body }
     },
 
     async resolve(reference) {
@@ -325,7 +840,203 @@ export function createDocumentService(deps: DocumentDependencies): DocumentServi
               (await findDocumentByAlias(db, target.path)))
       if (record === undefined) return undefined
       const resolved_by = 'id' in target ? 'id' : record.path === target.path ? 'path' : 'alias'
-      return { document: await viewOf(record), resolved_by }
+      return { document: await viewOf(db, record), resolved_by }
+    },
+
+    async replace(id, replacement, by, requestId, ifMatch) {
+      return audited(() =>
+        db.transaction(async (tx) => {
+          const write = await begin(tx, id, ifMatch, by, requestId)
+          const prepared = await prepareFile(
+            write,
+            await storedOf(tx, write.current),
+            replacement,
+            'content',
+          )
+          if (prepared.unchanged) return unchangedAnswer(write, prepared.warnings)
+          return storeVersion(write, {
+            header: prepared.header,
+            content: prepared.content,
+            warnings: prepared.warnings,
+            changeNote: replacement.changeNote,
+            event: {
+              action: 'document.updated',
+              detail: versionDetail(write, prepared, replacement.changeNote, { kind: 'content' }),
+            },
+          })
+        }),
+      )
+    },
+
+    async patch(id, changes, by, requestId, ifMatch) {
+      return audited(() =>
+        db.transaction(async (tx) => {
+          const write = await begin(tx, id, ifMatch, by, requestId)
+          const { current, file } = write
+          const stored = await storedOf(tx, current)
+          const patch = changes.header ?? {}
+          // The patch is merged into the header the document has, and what comes of it is validated as a whole (RFC 7396).
+          const merged = mergePatch(current.header, patch)
+          refuseApprovalBy(by, requestId, {
+            status: record(merged)?.status,
+            stored: stored.status,
+            kind: 'header',
+            path: current.path,
+            document: { id: current.id, path: current.path },
+          })
+          // The file of a Markdown document is read for the body it has: the summary a header lacks comes from it, as the module reads it there.
+          const storedFile = file.kind === 'markdown' ? readFile(write.storedBytes) : undefined
+          if (file.kind === 'markdown' && storedFile === undefined) {
+            throw new Error(`The stored file of the Markdown document ${id} cannot be read`)
+          }
+          const context = contextOfWrite(write, stored)
+          const sent = await processObjectHeader(
+            merged,
+            context,
+            storedFile === undefined ? {} : { body: storedFile.body },
+          )
+          if (!sent.ok) throw problems.headerValidation(sent.issues)
+          // A change that changes nothing writes nothing (FR-V4): no row, no version, no audit event.
+          if (sameAuthoredHeader(sent.header, current.header)) {
+            return unchangedAnswer(write, sent.warnings)
+          }
+          // A document whose file holds no header has its new header as it was validated. For a Markdown document the file carries the change.
+          let prepared: NewVersion = {
+            header: sent.header,
+            content: write.storedBytes,
+            warnings: sent.warnings,
+          }
+          if (storedFile !== undefined) {
+            // Only the lines of the fields the patch changes are written; the rest of the file is as its author left it (FR-D4).
+            const fields = new Map<string, unknown | undefined>()
+            const before = current.header as unknown as Record<string, unknown>
+            const after = sent.header as unknown as Record<string, unknown>
+            for (const key of Object.keys(patch)) {
+              if ((serviceFields as readonly string[]).includes(key)) continue
+              // A field the patch names with the value the document has is not written, and keeps its form.
+              if (sameJson(after[key], before[key])) continue
+              fields.set(key, after[key])
+            }
+            const written = withHeaderFields(write.storedBytes, fields)
+            if ('problem' in written) {
+              if (written.problem === 'unreadable') {
+                throw new Error(`The stored file of the Markdown document ${id} cannot be read`)
+              }
+              throw problems.headerValidation([
+                {
+                  path: HEADER_PATH,
+                  message:
+                    written.problem === 'anchor'
+                      ? 'uses a YAML anchor that a field to change defines, and another field stands for it. That field cannot be changed on its own. Send the whole file with PUT /v1/documents/{id}/content'
+                      : 'is written as one collection in braces, { … }, or not as plain `key: value` lines, so a field of it cannot be changed on its own. Send the whole file with PUT /v1/documents/{id}/content',
+                },
+              ])
+            }
+            const fromFile = await processMarkdownHeader(written.bytes, context)
+            if (!fromFile.ok || !sameJson(fromFile.header, sent.header)) {
+              // The header was accepted as it was sent, so a file that does not give it back is a fault of this service.
+              logger.error(
+                { documentId: id, issues: fromFile.ok ? undefined : fromFile.issues },
+                'a change of the header was accepted as sent, and not as the file written for it',
+              )
+              throw new Error(
+                `The header written into the file of the document ${id} is not the header that was asked for`,
+              )
+            }
+            prepared = {
+              header: fromFile.header,
+              content: fromFile.content,
+              warnings: fromFile.warnings,
+            }
+          }
+          return storeVersion(write, {
+            ...prepared,
+            changeNote: changes.changeNote,
+            event: {
+              action: 'document.updated',
+              detail: versionDetail(write, prepared, changes.changeNote, { kind: 'header' }),
+            },
+          })
+        }),
+      )
+    },
+
+    async versions(id, page = {}) {
+      const limit = page.limit ?? DEFAULT_PAGE_SIZE
+      let below: number | undefined
+      if (page.cursor !== undefined) {
+        const named = valueInCursor(page.cursor)?.revision
+        if (typeof named !== 'number' || !Number.isInteger(named) || named < 1) {
+          throw problems.requestValidation([
+            {
+              path: 'query.cursor',
+              message:
+                'is not a cursor this service gave. Send the next_cursor of an answer as it is',
+            },
+          ])
+        }
+        below = named
+      }
+      // One version more than the page holds says whether a page follows.
+      const rows = await listVersions(db, id, { limit: limit + 1, below })
+      const current = await findLiveDocument(db, { id })
+      if (current === undefined) return undefined
+      const shown = rows.slice(0, limit)
+      const last = shown.at(-1)
+      return {
+        current_revision: current.currentRevision,
+        versions: shown.map(toVersionView),
+        next_cursor:
+          rows.length > limit && last !== undefined ? cursorOf({ revision: last.revision }) : null,
+      }
+    },
+
+    async version(id, revision) {
+      const current = await findLiveDocument(db, { id })
+      if (current === undefined) return { missing: 'document' }
+      const found = await findVersion(db, id, revision)
+      return found === undefined ? { missing: 'version' } : { value: toVersionView(found) }
+    },
+
+    async versionContent(id, revision) {
+      const current = await findLiveDocument(db, { id })
+      if (current === undefined) return { missing: 'document' }
+      const found = await findVersion(db, id, revision)
+      if (found === undefined) return { missing: 'version' }
+      const blob = await blobs.get(blobKey(found.sha256))
+      if (blob === undefined) throw missingFile(id, found.sha256)
+      return { value: { version: toVersionView(found), path: current.path, body: blob.body } }
+    },
+
+    async revert(id, reversion, by, requestId, ifMatch) {
+      return audited(() =>
+        db.transaction(async (tx) => {
+          const write = await begin(tx, id, ifMatch, by, requestId)
+          const old = await findVersion(tx, id, reversion.revision)
+          if (old === undefined) throw problems.notFound('version')
+          const stored = await storedOf(tx, write.current)
+          // The service fields are those of the document as it is now. The authors the service filled in are those of the version written again: its header is the one that comes back.
+          const prepared = await prepareFile(
+            write,
+            { ...stored, authors: old.header.authors },
+            await sentAgain(write, old),
+            'revert',
+          )
+          if (prepared.unchanged) return unchangedAnswer(write, prepared.warnings)
+          return storeVersion(write, {
+            header: prepared.header,
+            content: prepared.content,
+            warnings: prepared.warnings,
+            changeNote: reversion.changeNote,
+            event: {
+              action: 'document.reverted',
+              detail: versionDetail(write, prepared, reversion.changeNote, {
+                reverted_to: old.revision,
+              }),
+            },
+          })
+        }),
+      )
     },
   }
 }

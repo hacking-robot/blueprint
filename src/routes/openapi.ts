@@ -1,5 +1,7 @@
 import { resolver } from 'hono-openapi'
 import { z } from 'zod'
+import { cursorOf } from '../domain/cursor'
+import { withHeaderFields } from '../markdown/header'
 
 const issueSchema = z.object({
   path: z.string(),
@@ -106,16 +108,168 @@ The checkout waits for the ledger when a payment is captured, and a slow ledger 
 
 - Refunds. They keep their own flow.`
 
-/** The file as the header module stamps it for the document of the examples. A test holds this to what the module really writes. */
-function stamped(file: string): string {
+/**
+ * The file as the header module stamps it for the document of the examples. A
+ * test holds this to what the module really writes.
+ */
+function stamped(file: string, written: { updated: string; revision: number }): string {
   const serviceFields = [
-    'id: 01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a',
+    `id: ${DOCUMENT_ID}`,
     'created: 2026-11-29',
-    'updated: 2026-11-29T19:24:05Z',
-    'revision: 1',
+    `updated: ${written.updated}`,
+    `revision: ${written.revision}`,
   ]
   // The first line that is only `---` after the opening one is the closing fence.
   return file.replace(/\n---\n/, `\n${serviceFields.join('\n')}\n---\n`)
+}
+
+/** The document of the examples: its id, and the times of its writes. */
+const DOCUMENT_ID = '01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a'
+const CREATED_AT = '2026-11-29T19:24:05.000Z'
+/** When its content was replaced, which made revision 2. */
+const REPLACED_AT = '2026-11-29T19:31:12.000Z'
+/** When its header was changed, which made revision 3. */
+const CHANGED_AT = '2026-11-29T19:40:27.000Z'
+/** When it was reverted to its first version, which made revision 4. */
+const REVERTED_AT = '2026-11-29T19:52:40.000Z'
+
+/** What replaces the content of the document of the examples: its file with a third goal. */
+const DOCUMENT_FILE_REPLACED = DOCUMENT_FILE.replace(
+  '- Refunds. They keep their own flow.',
+  '- Refunds. They keep their own flow.\n- Retry a failed reconciliation without capturing again.',
+)
+const DOCUMENT_CONTENT = stamped(DOCUMENT_FILE, { updated: '2026-11-29T19:24:05Z', revision: 1 })
+const DOCUMENT_CONTENT_REPLACED = stamped(DOCUMENT_FILE_REPLACED, {
+  updated: '2026-11-29T19:31:12Z',
+  revision: 2,
+})
+
+/** The header of the document of the examples as it is stored, for a version of it. */
+function headerAt(
+  version: { revision: number; updated: string },
+  changed: Record<string, unknown> = {},
+) {
+  return {
+    schema_version: 1,
+    title: 'Checkout v2: asynchronous payment reconciliation',
+    type: 'prd',
+    collection: 'applications/checkout',
+    summary:
+      'Reconcile the payments of a day against the ledger without blocking the checkout, and report every difference.',
+    status: 'in-review',
+    stage: 'not-started',
+    owners: ['payments-platform'],
+    // The client that wrote the document is the author, since the header names none.
+    authors: ['my-pipeline'],
+    reviewers: [],
+    tags: ['checkout', 'reconciliation'],
+    labels: { team: 'payments' },
+    // The default of the collection of the examples.
+    classification: 'confidential',
+    language: 'en',
+    milestone: 'v2.1',
+    links: [{ url: 'https://example.atlassian.net/browse/PAY-142', type: 'issue' }],
+    related: ['/applications/checkout/adr/2026-11-12-use-outbox-for-events.md'],
+    supersedes: [],
+    id: DOCUMENT_ID,
+    created: '2026-11-29',
+    updated: version.updated,
+    revision: version.revision,
+    aliases: [],
+    prd: {
+      priority: 'P1',
+      applications: ['applications/checkout'],
+      infrastructure: [],
+      stakeholders: [],
+    },
+    ...changed,
+  }
+}
+
+/** The version of a file, for the checksum and the size the examples show. */
+function versionOf(content: string): { sha256: string; size_bytes: number } {
+  const bytes = new TextEncoder().encode(content)
+  return {
+    sha256: new Bun.CryptoHasher('sha256').update(bytes).digest('hex'),
+    size_bytes: bytes.byteLength,
+  }
+}
+
+/**
+ * The file of the document of the examples after a change of its header, as
+ * the service writes it: the file of the second revision with only the lines
+ * of the changed fields written, then the two service fields that every write
+ * stamps anew.
+ */
+function contentChanged(): string {
+  // The change is made to the file of the second revision, which is the document's at that time.
+  const written = withHeaderFields(
+    new TextEncoder().encode(DOCUMENT_CONTENT_REPLACED),
+    new Map<string, unknown | undefined>([
+      ['tags', ['checkout', 'reconciliation', 'retry']],
+      ['milestone', 'v2.2'],
+    ]),
+  )
+  if ('problem' in written) {
+    throw new Error(
+      `The header of the document of the examples cannot be changed in its file: ${written.problem}`,
+    )
+  }
+  return withServiceFields(new TextDecoder().decode(written.bytes), {
+    updated: '2026-11-29T19:40:27Z',
+    revision: 3,
+  })
+}
+const DOCUMENT_CONTENT_CHANGED = contentChanged()
+/** The file of the first version of the document of the examples, written again as its fourth version. */
+const DOCUMENT_CONTENT_REVERTED = stamped(DOCUMENT_FILE, {
+  updated: '2026-11-29T19:52:40Z',
+  revision: 4,
+})
+
+/** The file with the time of a write and the revision it makes, where the service stamps them. */
+function withServiceFields(file: string, written: { updated: string; revision: number }): string {
+  return file
+    .replace(/^updated: .*$/m, `updated: ${written.updated}`)
+    .replace(/^revision: .*$/m, `revision: ${written.revision}`)
+}
+
+/** The document of the examples as it is at a version: its file, its revision, and the time of the write that made it. */
+function documentAt(
+  version: { revision: number; written: string; updated: string },
+  content: string,
+  changed: Record<string, unknown> = {},
+) {
+  return {
+    id: DOCUMENT_ID,
+    path: 'applications/checkout/prd/checkout-v2.md',
+    collection: 'applications/checkout',
+    media_type: 'text/markdown',
+    ...versionOf(content),
+    revision: version.revision,
+    index_status: 'pending',
+    indexed_revision: null,
+    aliases: [],
+    created_at: CREATED_AT,
+    updated_at: version.written,
+    header: headerAt(version, changed),
+  }
+}
+
+/** A version of the document of the examples, as a list shows it. */
+function versionSummary(
+  version: { revision: number; created_at: string },
+  content: string,
+  change_note: string | null,
+) {
+  return {
+    revision: version.revision,
+    author: 'my-pipeline',
+    author_client_id: '01a228b1-6888-7e41-9a6b-8f2d4c1e9b7a',
+    created_at: version.created_at,
+    change_note,
+    ...versionOf(content),
+  }
 }
 
 /** Values the examples of the reference share, so that they tell one story. */
@@ -188,59 +342,15 @@ export const EXAMPLES = {
   },
   /**
    * A document that exists in the examples: a PRD of the collection of the
-   * examples, created by the client of the examples. Its id is a UUIDv7,
-   * which carries the time of its creation.
+   * examples, created by the client of the examples, at its first revision.
+   * Its id is a UUIDv7, which carries the time of its creation.
    */
-  document: {
-    id: '01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a',
-    path: 'applications/checkout/prd/checkout-v2.md',
-    collection: 'applications/checkout',
-    media_type: 'text/markdown',
-    size_bytes: 1081,
-    sha256: '392449d3da4d429faf4d2aa3c1bc7c1536e97b61bc2a0310a2156a52f3cfdd7e',
-    revision: 1,
-    index_status: 'pending',
-    indexed_revision: null,
-    aliases: [],
-    created_at: '2026-11-29T19:24:05.000Z',
-    updated_at: '2026-11-29T19:24:05.000Z',
-    header: {
-      schema_version: 1,
-      title: 'Checkout v2: asynchronous payment reconciliation',
-      type: 'prd',
-      collection: 'applications/checkout',
-      summary:
-        'Reconcile the payments of a day against the ledger without blocking the checkout, and report every difference.',
-      status: 'in-review',
-      stage: 'not-started',
-      owners: ['payments-platform'],
-      // The client that wrote the document is the author, since the header names none.
-      authors: ['my-pipeline'],
-      reviewers: [],
-      tags: ['checkout', 'reconciliation'],
-      labels: { team: 'payments' },
-      // The default of the collection of the examples.
-      classification: 'confidential',
-      language: 'en',
-      milestone: 'v2.1',
-      links: [{ url: 'https://example.atlassian.net/browse/PAY-142', type: 'issue' }],
-      related: ['/applications/checkout/adr/2026-11-12-use-outbox-for-events.md'],
-      supersedes: [],
-      id: '01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a',
-      created: '2026-11-29',
-      updated: '2026-11-29T19:24:05Z',
-      revision: 1,
-      aliases: [],
-      prd: {
-        priority: 'P1',
-        applications: ['applications/checkout'],
-        infrastructure: [],
-        stakeholders: [],
-      },
-    },
-  },
-  /** The file of the document of the examples, as the service stored it: what was sent, with the service fields stamped into its header. */
-  documentContent: stamped(DOCUMENT_FILE),
+  document: documentAt(
+    { revision: 1, written: CREATED_AT, updated: '2026-11-29T19:24:05Z' },
+    DOCUMENT_CONTENT,
+  ),
+  /** The file of the first revision of the document of the examples, as the service stored it: what was sent, with the service fields stamped into its header. */
+  documentContent: DOCUMENT_CONTENT,
   /** What creates the document of the examples, in the two ways a document can be sent. */
   createDocument: {
     request: { path: 'applications/checkout/prd/checkout-v2.md', content: DOCUMENT_FILE },
@@ -264,6 +374,84 @@ export const EXAMPLES = {
       line: 20,
       column: 5,
     },
+  },
+  /**
+   * What replaces the content of the document of the examples, and the
+   * document after it: its second revision. The examples of the writes that
+   * follow each start from the document as the write before it left it.
+   */
+  replaceContent: {
+    request: {
+      content: DOCUMENT_FILE_REPLACED,
+      change_note: 'Add the retry of a failed reconciliation',
+    },
+    /** The same parts for a file that holds no header. The path is the one of the document. */
+    multipart: {
+      change_note: 'Add the day before',
+      header: JSON.stringify({
+        title: 'Reconciliation report of 2026-11-29',
+        type: 'runbook',
+        collection: 'applications/checkout',
+        owners: ['payments-platform'],
+        runbook: { applications: ['applications/checkout'] },
+      }),
+      file: 'day,amount\n2026-11-27,1180.50\n2026-11-28,1214.00\n2026-11-29,1198.25\n',
+    },
+    /** The ETag a client sends to replace a file it read at the first revision. */
+    ifMatch: `"${DOCUMENT_ID}-r1"`,
+    after: documentAt(
+      { revision: 2, written: REPLACED_AT, updated: '2026-11-29T19:31:12Z' },
+      DOCUMENT_CONTENT_REPLACED,
+    ),
+    /** The file of the second revision, as the service stored it. */
+    content: DOCUMENT_CONTENT_REPLACED,
+  },
+  /** A change of the header of the document of the examples without its file being sent, and the document after it: its third revision. */
+  updateDocument: {
+    request: {
+      header: { tags: ['checkout', 'reconciliation', 'retry'], milestone: 'v2.2' },
+      change_note: 'Retries belong to the next milestone',
+    },
+    ifMatch: `"${DOCUMENT_ID}-r2"`,
+    after: documentAt(
+      { revision: 3, written: CHANGED_AT, updated: '2026-11-29T19:40:27Z' },
+      DOCUMENT_CONTENT_CHANGED,
+      { tags: ['checkout', 'reconciliation', 'retry'], milestone: 'v2.2' },
+    ),
+  },
+  /**
+   * The versions of the document of the examples, the second page of them:
+   * its first two, under a cursor that names the third. The document is at
+   * its third revision.
+   */
+  versions: {
+    request: { limit: 50, cursor: cursorOf({ revision: 3 }) },
+    list: {
+      current_revision: 3,
+      versions: [
+        versionSummary(
+          { revision: 2, created_at: REPLACED_AT },
+          DOCUMENT_CONTENT_REPLACED,
+          'Add the retry of a failed reconciliation',
+        ),
+        versionSummary({ revision: 1, created_at: CREATED_AT }, DOCUMENT_CONTENT, null),
+      ],
+      next_cursor: null,
+    },
+  },
+  /** The first version of the document of the examples, with its header. */
+  version: {
+    ...versionSummary({ revision: 1, created_at: CREATED_AT }, DOCUMENT_CONTENT, null),
+    header: headerAt({ revision: 1, updated: '2026-11-29T19:24:05Z' }),
+  },
+  /** What writes the first version of the document of the examples again, and the document after it: its fourth revision. */
+  revert: {
+    request: { revision: 1, change_note: 'Go back to the first version' },
+    ifMatch: `"${DOCUMENT_ID}-r3"`,
+    after: documentAt(
+      { revision: 4, written: REVERTED_AT, updated: '2026-11-29T19:52:40Z' },
+      DOCUMENT_CONTENT_REVERTED,
+    ),
   },
   /** A reference to the document of the examples, as a header writes a path. */
   reference: '/applications/checkout/prd/checkout-v2.md',

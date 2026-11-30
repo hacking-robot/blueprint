@@ -9,6 +9,8 @@ export const problemTypes = {
   forbidden: 'forbidden',
   notFound: 'not-found',
   conflict: 'conflict',
+  /** The `If-Match` of a write names another revision than the current one (FR-X3). */
+  preconditionFailed: 'precondition-failed',
   unsupportedMediaType: 'unsupported-media-type',
   payloadTooLarge: 'payload-too-large',
   timeout: 'request-timeout',
@@ -128,12 +130,36 @@ export const problems = {
           : `This route needs the scope "${scope}". The caller has: ${held.join(', ')}.`,
     }),
 
+  /**
+   * A service client that sets the status of a document to approved. Only a
+   * person may approve (FR-U7), whatever the scopes of the client. The issue
+   * names the field, with its place when the header is in a file.
+   */
+  approvalRefused: (issue: ProblemIssue) =>
+    new Problem({
+      status: 403,
+      type: problemTypes.forbidden,
+      title: 'Forbidden',
+      detail:
+        'Only a person can set the status of a document to approved. A service client cannot approve a document, whatever its scopes. Leave the status as it is, and ask a person to approve in the portal',
+      issues: [issue],
+    }),
+
   /** A name or path that is already taken by a live record. */
   conflict: (detail: string) =>
     new Problem({
       status: 409,
       type: problemTypes.conflict,
       title: 'Conflict',
+      detail,
+    }),
+
+  /** The `If-Match` of a write does not hold the ETag of the current revision. The detail says which revision is current. */
+  preconditionFailed: (detail: string) =>
+    new Problem({
+      status: 412,
+      type: problemTypes.preconditionFailed,
+      title: 'Precondition failed',
       detail,
     }),
 
@@ -181,6 +207,7 @@ const httpExceptionTypes: Partial<Record<number, ProblemType>> = {
   403: problemTypes.forbidden,
   404: problemTypes.notFound,
   409: problemTypes.conflict,
+  412: problemTypes.preconditionFailed,
   415: problemTypes.unsupportedMediaType,
   413: problemTypes.payloadTooLarge,
 }

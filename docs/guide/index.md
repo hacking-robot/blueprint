@@ -9,8 +9,9 @@ The pages are written with the code they describe, in the repository, and they c
 | [Quick start](quick-start.md) | From an empty checkout to the first calls: the first token, an account for a person, a client made over the API, who you are, and revoking a client |
 | [Collections](collections.md) | The context a document lives in: creating, listing, reading, changing and archiving one, and what a header may name |
 | [Documents](documents.md) | A file with a header at a path: creating a Markdown document and one of another type, reading its metadata and its content, resolving a reference to it, and what is refused |
+| [Versions](versions.md) | Changing a document that exists: replacing its file with `If-Match`, a write that changes nothing, a change of the header without the file, listing the versions and reading one, writing an older version again, and that only a person may approve |
 
-Still to come in release R1: credentials and scopes in depth; the header field by field; versions, replacing the content and concurrency; moving, deleting and restoring; listing and search; assets; errors and what to do about them; how to generate a typed client from the OpenAPI document.
+Still to come in release R1: credentials and scopes in depth; the header field by field; moving, deleting and restoring; listing and search; assets; errors and what to do about them; how to generate a typed client from the OpenAPI document.
 
 The other documents of Blueprint are the [product requirements](../prd.md), the [architecture](../architecture.md), and the [user manual](../manual/index.md) for the people who use the portal.
 

@@ -1,9 +1,10 @@
 import { describe, expect, test } from 'bun:test'
+import type { DocumentView } from '../../src/domain/documents'
 import { problemTypes } from '../../src/domain/problems'
 import { processMarkdownHeader } from '../../src/markdown/header'
 import { createTestApp, HUMANS } from '../helpers/app'
 import { basicCredentials, fakeToken } from '../helpers/auth'
-import { aDocument, EXAMPLE_CONTENT } from '../helpers/document'
+import { aDocument, EXAMPLE_CONTENT, EXAMPLE_DOCUMENT } from '../helpers/document'
 
 type TestApp = ReturnType<typeof createTestApp>['app']
 
@@ -84,11 +85,18 @@ const csv = (name = 'report.csv') =>
   new File([encode('day,amount\n2026-11-28,12\n')], name, { type: 'text/csv' })
 
 describe('the routes of documents: who may call them', () => {
+  const ID = '00000000-0000-7000-8000-0000000000d1'
   const routes: [method: string, path: string, body?: unknown][] = [
     ['POST', '/v1/documents', { path: PATH, content: FILE }],
-    ['GET', '/v1/documents/00000000-0000-7000-8000-0000000000d1'],
-    ['GET', '/v1/documents/00000000-0000-7000-8000-0000000000d1/content'],
+    ['GET', `/v1/documents/${ID}`],
+    ['GET', `/v1/documents/${ID}/content`],
     ['GET', '/v1/resolve?reference=/applications/checkout/prd/checkout-v2.md'],
+    ['PUT', `/v1/documents/${ID}/content`, { content: FILE }],
+    ['PATCH', `/v1/documents/${ID}`, { header: { status: 'in-review' } }],
+    ['POST', `/v1/documents/${ID}/revert`, { revision: 1 }],
+    ['GET', `/v1/documents/${ID}/versions`],
+    ['GET', `/v1/documents/${ID}/versions/1`],
+    ['GET', `/v1/documents/${ID}/versions/1/content`],
   ]
 
   test('every one of them needs credentials', async () => {
@@ -151,11 +159,34 @@ describe('the routes of documents: who may call them', () => {
       `/v1/documents/${id}`,
       `/v1/documents/${id}/content`,
       '/v1/resolve?reference=applications/checkout/prd/checkout-v2.md',
+      `/v1/documents/${id}/versions`,
+      `/v1/documents/${id}/versions/1`,
+      `/v1/documents/${id}/versions/1/content`,
     ]) {
       expect((await app.request(path, { headers: reader })).status, path).toBe(200)
       const refused = await app.request(path, { headers: writer })
       expect(refused.status, path).toBe(403)
       expect((await problemOf(refused)).detail, path).toContain('"docs:read"')
+    }
+
+    // The writes on a document that exists need docs:write, and are refused before anything is read.
+    const writes: [method: string, path: string, body: unknown][] = [
+      ['PUT', `/v1/documents/${id}/content`, { content: FILE }],
+      ['PATCH', `/v1/documents/${id}`, { header: { status: 'in-review' } }],
+      ['POST', `/v1/documents/${id}/revert`, { revision: 1 }],
+    ]
+    for (const [method, path, body] of writes) {
+      const sent = (headers: Record<string, string>) =>
+        app.request(path, {
+          method,
+          headers: { 'Content-Type': 'application/json', ...headers },
+          body: JSON.stringify(body),
+        })
+      // The reader wrote one document above, so its document has one version: the revert names it.
+      expect((await sent(asAlice())).status, path).toBe(200)
+      const refused = await sent(reader)
+      expect(refused.status, path).toBe(403)
+      expect((await problemOf(refused)).detail, path).toContain('"docs:write"')
     }
   })
 
@@ -1123,6 +1154,562 @@ describe('resolving a reference', () => {
       'query',
       'query.reference',
     ])
+  })
+})
+
+const ID = '00000000-0000-7000-8000-0000000000d1'
+const decode = (bytes: Uint8Array): string => new TextDecoder().decode(bytes)
+const jsonHeaders = (headers: Record<string, string> = {}) => ({
+  'Content-Type': 'application/json',
+  ...asAlice(),
+  ...headers,
+})
+/** A file part of a PDF, by its name and its type. */
+const deck: Part = ['file', new File([encode(FILE)], 'deck.pdf', { type: 'application/pdf' })]
+const sendJson = (
+  app: TestApp,
+  method: string,
+  path: string,
+  body: unknown,
+  headers: Record<string, string> = {},
+) =>
+  app.request(path, {
+    method,
+    headers: jsonHeaders(headers),
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  })
+
+/** A multipart request to any path, as a browser or `curl -F` sends it. */
+function sendParts(
+  app: TestApp,
+  method: string,
+  path: string,
+  parts: Part[],
+  headers: Record<string, string> = {},
+) {
+  const form = new FormData()
+  for (const [name, value] of parts) form.append(name, value)
+  return app.request(path, { method, headers: { ...asAlice(), ...headers }, body: form })
+}
+
+describe('replacing the content of a document', () => {
+  const REPLACED = FILE.replace(
+    'Run the pipeline, then read the report.',
+    'Run the pipeline, then check the report.',
+  )
+
+  test('answers 200 with the document as the write left it, and the revision the answer describes', async () => {
+    const { app, documents } = createTestApp()
+    documents.add(aDocument())
+    const response = await sendJson(
+      app,
+      'PUT',
+      `/v1/documents/${ID}/content`,
+      { content: REPLACED, change_note: '  Say more  ' },
+      { 'If-Match': `"${ID}-r1"` },
+    )
+    expect(response.status).toBe(200)
+    const body = (await response.json()) as { document: { revision: number } }
+    expect(body.document.revision).toBe(2)
+    expect(response.headers.get('ETag')).toBe(`"${ID}-r2"`)
+    expect(response.headers.get('Cache-Control')).toBe('private, no-cache')
+    // The service is given the file as bytes, the note without the spaces at its ends, who wrote, and the `If-Match`.
+    expect(documents.calls.replace[0]).toMatchObject({
+      id: ID,
+      ifMatch: `"${ID}-r1"`,
+      by: { kind: 'human', name: 'alice' },
+      requestId: response.headers.get('X-Request-Id'),
+      replacement: { changeNote: 'Say more' },
+    })
+    const replacement = documents.calls.replace[0]?.replacement
+    if (replacement === undefined) throw new Error('The service was not asked to replace the file')
+    expect(decode(replacement.content)).toBe(REPLACED)
+    // The document is read once before its body, and not again after it.
+    expect(documents.calls.get).toEqual([ID])
+  })
+
+  test('answers 404 before the body is read, for a document that is not there', async () => {
+    const { app, documents } = createTestApp()
+    const response = await sendJson(app, 'PUT', `/v1/documents/${ID}/content`, { nothing: true })
+    expect(response.status).toBe(404)
+    expect(documents.calls.replace).toHaveLength(0)
+  })
+
+  test('gives the answer of the service when the write is refused: a stale If-Match, and an approval by a service client', async () => {
+    const { app, auth, documents } = createTestApp()
+    documents.add(aDocument())
+    const stale = await sendJson(
+      app,
+      'PUT',
+      `/v1/documents/${ID}/content`,
+      { content: REPLACED },
+      { 'If-Match': `"${ID}-r9"` },
+    )
+    expect(stale.status).toBe(412)
+    const staleProblem = await problemOf(stale)
+    expect(staleProblem.type).toBe(problemType('precondition-failed'))
+    expect(staleProblem.detail).toContain('whose ETag is "00000000-0000-7000-8000-0000000000d1-r1"')
+    auth.add('approver', ['docs:write'])
+    const approval = await sendJson(
+      app,
+      'PUT',
+      `/v1/documents/${ID}/content`,
+      {
+        content: FILE.replace(
+          'owners: [payments-platform]',
+          'owners: [payments-platform]\nstatus: approved',
+        ),
+      },
+      { Authorization: `Bearer ${fakeToken('approver')}` },
+    )
+    expect(approval.status).toBe(403)
+    const problem = await problemOf(approval)
+    expect(problem.type).toBe(problemType('forbidden'))
+    expect(problem.errors?.[0]).toMatchObject({ path: 'status', line: 6, column: 1 })
+  })
+
+  test('is a 400 when the file is not sent the way the document needs, naming what is wrong as the body', async () => {
+    const { app, documents } = createTestApp()
+    documents.add(aDocument())
+    const cases: [body: unknown, path: string][] = [
+      [{}, 'body.content'],
+      // A key the body does not read is named at the body itself.
+      [{ path: PATH, content: REPLACED }, 'body'],
+      // A Markdown document carries its header in its file.
+      [{ content: REPLACED, header: HEADER }, 'body.header'],
+      [{ content: REPLACED, change_note: '' }, 'body.change_note'],
+      [{ content: REPLACED, change_note: 'x'.repeat(501) }, 'body.change_note'],
+      [{ content: '\ud800' }, 'body.content'],
+    ]
+    for (const [body, path] of cases) {
+      const response = await sendJson(app, 'PUT', `/v1/documents/${ID}/content`, body)
+      expect(response.status, JSON.stringify(body)).toBe(400)
+      expect(
+        (await errorsOf(response)).some(([at]) => at === path),
+        JSON.stringify(body),
+      ).toBe(true)
+    }
+    expect(documents.calls.replace).toHaveLength(0)
+  })
+
+  test('refuses a body in a media type the route does not read', async () => {
+    const { app, documents } = createTestApp()
+    documents.add(aDocument())
+    const response = await app.request(`/v1/documents/${ID}/content`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'text/plain', ...asAlice() },
+      body: REPLACED,
+    })
+    expect(response.status).toBe(415)
+    expect(documents.calls.replace).toHaveLength(0)
+  })
+
+  test('reads the file from a multipart body, with the header of a document whose file holds none and the change note', async () => {
+    const { app, documents } = createTestApp()
+    documents.add(
+      aDocument({
+        path: 'applications/checkout/runbooks/report.csv',
+        collection: 'applications/checkout',
+        media_type: 'text/csv',
+        header: {
+          ...EXAMPLE_DOCUMENT.header,
+          type: 'runbook',
+          title: 'A report',
+          prd: undefined,
+          runbook: {},
+        } as unknown as DocumentView['header'],
+      }),
+    )
+    const response = await sendParts(app, 'PUT', `/v1/documents/${ID}/content`, [
+      // A file is a part with a file name: a part that is text has its line endings made CRLF by the platform that reads the body.
+      [
+        'file',
+        new File([encode('day,amount\n2026-11-28,12\n')], 'report.csv', { type: 'text/csv' }),
+      ],
+      ['header', JSON.stringify(HEADER)],
+      ['change_note', '  Another day  '],
+    ])
+    expect(response.status).toBe(200)
+    expect((await response.json()) as { document: { revision: number } }).toMatchObject({
+      document: { revision: 2 },
+    })
+    const replacement = documents.calls.replace[0]?.replacement
+    expect(replacement?.changeNote).toBe('Another day')
+    expect(replacement?.header).toEqual(HEADER)
+    expect(new TextDecoder().decode(replacement?.content)).toBe('day,amount\n2026-11-28,12\n')
+  })
+
+  test('refuses a multipart body with a part it does not read, a part that is not what it must be, or one sent twice', async () => {
+    const { app, documents } = createTestApp()
+    documents.add(aDocument())
+    const file: Part = ['file', new File([encode(FILE)], 'deploy.md', { type: 'text/markdown' })]
+    const cases: [parts: Part[], path: string][] = [
+      [[file, ['path', PATH]], 'body.path'],
+      [[file, ['header', '{not json']], 'body.header'],
+      [[file, ['header', csv()]], 'body.header'],
+      [[file, ['change_note', '']], 'body.change_note'],
+      [[file, file], 'body.file'],
+    ]
+    for (const [parts, path] of cases) {
+      const response = await sendParts(app, 'PUT', `/v1/documents/${ID}/content`, parts)
+      expect(response.status, path).toBe(400)
+      expect(
+        (await errorsOf(response)).some(([at]) => at === path),
+        path,
+      ).toBe(true)
+    }
+    expect(documents.calls.replace).toHaveLength(0)
+    // A file is missing.
+    const missing = await sendParts(app, 'PUT', `/v1/documents/${ID}/content`, [
+      ['change_note', 'why'],
+    ])
+    expect(missing.status).toBe(400)
+    expect((await errorsOf(missing))[0]?.[0]).toBe('body.file')
+  })
+
+  test('refuses the file of a document that is not text when it is sent as JSON, and reads it as multipart', async () => {
+    const { app, documents } = createTestApp()
+    documents.add(
+      aDocument({
+        path: 'applications/checkout/slides/deck.pdf',
+        collection: 'applications/checkout',
+        media_type: 'application/pdf',
+        header: {
+          ...EXAMPLE_DOCUMENT.header,
+          type: 'guide',
+          title: 'A deck',
+          prd: undefined,
+          guide: { applies_to: [] },
+        } as unknown as DocumentView['header'],
+      }),
+    )
+    const inJson = await sendJson(app, 'PUT', `/v1/documents/${ID}/content`, {
+      content: '%PDF-1.4',
+      header: { title: 'A deck' },
+    })
+    expect(inJson.status).toBe(400)
+    expect((await errorsOf(inJson)).map(([path]) => path)).toEqual(['body.path'])
+    // As multipart the file travels, with the header beside it since the file holds none.
+    const asMultipart = await sendParts(app, 'PUT', `/v1/documents/${ID}/content`, [
+      deck,
+      ['header', JSON.stringify(HEADER)],
+    ])
+    expect(asMultipart.status).toBe(200)
+    expect(documents.calls.replace).toHaveLength(1)
+  })
+
+  test('refuses a header sent beside the file of a Markdown document', async () => {
+    const { app, documents } = createTestApp()
+    documents.add(aDocument())
+    const response = await sendParts(app, 'PUT', `/v1/documents/${ID}/content`, [
+      ['file', new File([encode(FILE)], 'deploy.md', { type: 'text/markdown' })],
+      ['header', JSON.stringify(HEADER)],
+    ])
+    expect(response.status).toBe(400)
+    expect((await errorsOf(response)).map(([path]) => path)).toEqual(['body.header'])
+    expect(documents.calls.replace).toHaveLength(0)
+  })
+})
+
+describe('changing the header of a document', () => {
+  test('answers 200 with the document after the change, giving the service the patch, the note and If-Match', async () => {
+    const { app, documents } = createTestApp()
+    documents.add(aDocument())
+    const response = await sendJson(
+      app,
+      'PATCH',
+      `/v1/documents/${ID}`,
+      { header: { status: 'in-review', tags: ['payments'] }, change_note: ' For review ' },
+      { 'If-Match': `"${ID}-r1"` },
+    )
+    expect(response.status).toBe(200)
+    const body = (await response.json()) as {
+      document: { revision: number; header: { status: string; tags: string[] } }
+    }
+    expect(body.document).toMatchObject({
+      revision: 2,
+      header: { status: 'in-review', tags: ['payments'] },
+    })
+    expect(response.headers.get('ETag')).toBe(`"${ID}-r2"`)
+    expect(documents.calls.patch[0]).toMatchObject({
+      id: ID,
+      ifMatch: `"${ID}-r1"`,
+      changes: { header: { status: 'in-review', tags: ['payments'] }, changeNote: 'For review' },
+      by: { kind: 'human', name: 'alice' },
+      requestId: response.headers.get('X-Request-Id'),
+    })
+    // A note alone is a change with nothing to change, and the service says so; no If-Match is unconditional.
+    const note = await sendJson(app, 'PATCH', `/v1/documents/${ID}`, { change_note: 'why' })
+    expect(note.status).toBe(200)
+    expect(documents.calls.patch[1]).toMatchObject({
+      ifMatch: undefined,
+      changes: { changeNote: 'why' },
+    })
+    expect(documents.calls.patch[1]?.changes.header).toBeUndefined()
+  })
+
+  test('is a 400 when the body is not a merge patch of the document', async () => {
+    const { app, documents } = createTestApp()
+    documents.add(aDocument())
+    const cases: [body: unknown, path: string][] = [
+      [{}, 'body'],
+      [{ header: null }, 'body.header'],
+      [{ header: 'title' }, 'body.header'],
+      [{ path: 'applications/checkout/other.md' }, 'body'],
+      [{ header: { labels: {} }, change_note: 'x'.repeat(501) }, 'body.change_note'],
+    ]
+    for (const [body, path] of cases) {
+      const response = await sendJson(app, 'PATCH', `/v1/documents/${ID}`, body)
+      expect(response.status, JSON.stringify(body)).toBe(400)
+      expect(
+        (await errorsOf(response)).some(([at]) => at === path),
+        JSON.stringify(body),
+      ).toBe(true)
+    }
+    expect(documents.calls.patch).toHaveLength(0)
+  })
+
+  test('refuses a body that is not JSON, and answers 404 and 412 as the service does', async () => {
+    const { app, documents } = createTestApp()
+    documents.add(aDocument())
+    const plain = await app.request(`/v1/documents/${ID}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'text/plain', ...asAlice() },
+      body: '{"header":{}}',
+    })
+    expect(plain.status).toBe(415)
+    const missing = await sendJson(
+      app,
+      'PATCH',
+      '/v1/documents/00000000-0000-7000-8000-0000000000ff',
+      { header: { status: 'draft' } },
+    )
+    expect(missing.status).toBe(404)
+    const stale = await sendJson(
+      app,
+      'PATCH',
+      `/v1/documents/${ID}`,
+      { header: { status: 'in-review' } },
+      { 'If-Match': `"${ID}-r7"` },
+    )
+    expect(stale.status).toBe(412)
+  })
+
+  test('gives 422 with the issues of the header module when the change is refused', async () => {
+    const { app, documents } = createTestApp()
+    documents.add(aDocument())
+    const response = await sendJson(app, 'PATCH', `/v1/documents/${ID}`, {
+      header: { status: 'apprved', statu: 'draft' },
+    })
+    expect(response.status).toBe(422)
+    const refused = await problemOf(response)
+    expect(refused.title).toBe('Header validation failed')
+    expect((refused.errors ?? []).map((issue) => issue.path).sort()).toEqual(['statu', 'status'])
+  })
+})
+
+describe('the versions of a document', () => {
+  const CHANGED = FILE.replace(
+    'Run the pipeline, then read the report.',
+    'Run the pipeline, then check the report.',
+  )
+
+  /** A document with three versions, through the stand-in. */
+  async function withThreeVersions() {
+    const created = createTestApp()
+    created.documents.add(aDocument())
+    const changed = await sendJson(created.app, 'PUT', `/v1/documents/${ID}/content`, {
+      content: CHANGED,
+      change_note: 'Checked',
+    })
+    expect(changed.status).toBe(200)
+    const header = await sendJson(created.app, 'PATCH', `/v1/documents/${ID}`, {
+      header: { status: 'in-review' },
+    })
+    expect(header.status).toBe(200)
+    return created
+  }
+
+  test('are listed newest first with the current revision, a page at a time', async () => {
+    const { app, documents } = await withThreeVersions()
+    const response = await app.request(`/v1/documents/${ID}/versions?limit=2`, {
+      headers: asAlice(),
+    })
+    expect(response.status).toBe(200)
+    expect(response.headers.get('ETag')).toBe(`"${ID}-r3"`)
+    const list = (await response.json()) as {
+      current_revision: number
+      versions: { revision: number; change_note: string | null; author_client_id: null }[]
+      next_cursor: string | null
+    }
+    expect(list.current_revision).toBe(3)
+    expect(
+      list.versions.map((version) => [
+        version.revision,
+        version.change_note,
+        version.author_client_id,
+      ]),
+    ).toEqual([
+      [3, null, null],
+      [2, 'Checked', null],
+    ])
+    expect(documents.calls.versions[0]?.page).toEqual({ limit: 2 })
+    // The page after the first starts after its last version, and ends the list.
+    const cursor = list.next_cursor
+    if (cursor === null)
+      throw new Error('The first page of three versions with two on it has a next page')
+    const next = await app.request(
+      `/v1/documents/${ID}/versions?limit=2&cursor=${encodeURIComponent(cursor)}`,
+      { headers: asAlice() },
+    )
+    const rest = (await next.json()) as typeof list
+    expect(rest.versions.map((version) => version.revision)).toEqual([1])
+    expect(rest.next_cursor).toBeNull()
+    expect(documents.calls.versions[1]?.page).toEqual({ limit: 2, cursor })
+  })
+
+  test('are asked for with a limit between 1 and 200 and a cursor, and nothing else', async () => {
+    const { app, documents } = await withThreeVersions()
+    for (const query of ['limit=0', 'limit=201', 'limit=abc', 'cursor=', 'page=1']) {
+      const response = await app.request(`/v1/documents/${ID}/versions?${query}`, {
+        headers: asAlice(),
+      })
+      expect(response.status, query).toBe(400)
+      expect((await errorsOf(response))[0]?.[0], query).toMatch(/^query/)
+    }
+    const every = await app.request(`/v1/documents/${ID}/versions`, { headers: asAlice() })
+    expect(((await every.json()) as { versions: unknown[] }).versions).toHaveLength(3)
+    expect(documents.calls.versions.at(-1)?.page).toEqual({})
+    const unknown = await app.request(
+      '/v1/documents/00000000-0000-7000-8000-0000000000ff/versions',
+      { headers: asAlice() },
+    )
+    expect(unknown.status).toBe(404)
+    const badCursor = await app.request(`/v1/documents/${ID}/versions?cursor=not-a-cursor`, {
+      headers: asAlice(),
+    })
+    expect(badCursor.status).toBe(400)
+    expect((await errorsOf(badCursor))[0]?.[0]).toBe('query.cursor')
+  })
+
+  test('one is read with its header, and its content is the file of that version', async () => {
+    const { app, documents } = await withThreeVersions()
+    const response = await app.request(`/v1/documents/${ID}/versions/2`, { headers: asAlice() })
+    expect(response.status).toBe(200)
+    expect(response.headers.get('ETag')).toBe(`"${ID}-r2"`)
+    const { version } = (await response.json()) as {
+      version: { revision: number; change_note: string | null; header: { revision: number } }
+    }
+    expect(version).toMatchObject({ revision: 2, change_note: 'Checked', header: { revision: 2 } })
+    expect(documents.calls.version).toEqual([[ID, 2, false]])
+
+    const content = await app.request(`/v1/documents/${ID}/versions/1/content`, {
+      headers: asAlice(),
+    })
+    expect(content.status).toBe(200)
+    // The first version is the file the tests stored, as it is.
+    expect(await content.text()).toBe(EXAMPLE_CONTENT)
+    expect(content.headers.get('Content-Type')).toBe('text/markdown; charset=utf-8')
+    expect(content.headers.get('ETag')).toBe(`"${ID}-r1"`)
+    expect(content.headers.get('Content-Length')).toBe(String(encode(EXAMPLE_CONTENT).byteLength))
+    expect(content.headers.get('Content-Security-Policy')).toBe("sandbox; default-src 'none'")
+    expect(documents.calls.version.at(-1)).toEqual([ID, 1, true])
+  })
+
+  test('a version is named by a whole number of 1 or more, and one that is not there is a 404', async () => {
+    const { app, documents } = await withThreeVersions()
+    for (const written of ['0', '-1', '1.5', 'x']) {
+      for (const suffix of ['', '/content']) {
+        const response = await app.request(`/v1/documents/${ID}/versions/${written}${suffix}`, {
+          headers: asAlice(),
+        })
+        expect(response.status, `${written}${suffix}`).toBe(400)
+        expect((await errorsOf(response))[0]?.[0]).toBe('param.n')
+      }
+    }
+    for (const suffix of ['', '/content']) {
+      const missing = await app.request(`/v1/documents/${ID}/versions/9${suffix}`, {
+        headers: asAlice(),
+      })
+      expect(missing.status).toBe(404)
+      expect((await problemOf(missing)).detail).toBe(
+        'No version exists at this path or identifier.',
+      )
+      const notUuid = await app.request(`/v1/documents/not-a-uuid/versions/1${suffix}`, {
+        headers: asAlice(),
+      })
+      expect(notUuid.status).toBe(400)
+      expect((await errorsOf(notUuid))[0]?.[0]).toBe('param.id')
+    }
+    expect(documents.calls.version.filter(([, revision]) => revision === 9)).toHaveLength(2)
+  })
+})
+
+describe('reverting a document', () => {
+  test('answers 200 with the document after the revert, giving the service the version, the note and If-Match', async () => {
+    const { app, documents } = createTestApp()
+    documents.add(aDocument())
+    const changed = await sendJson(app, 'PUT', `/v1/documents/${ID}/content`, {
+      content: FILE.replace('Run the pipeline, then read the report.', 'Changed.'),
+    })
+    expect(changed.status).toBe(200)
+    const response = await sendJson(
+      app,
+      'POST',
+      `/v1/documents/${ID}/revert`,
+      { revision: 1, change_note: ' Back ' },
+      { 'If-Match': `"${ID}-r2"` },
+    )
+    expect(response.status).toBe(200)
+    const body = (await response.json()) as { document: { revision: number; size_bytes: number } }
+    expect(body.document.revision).toBe(3)
+    expect(body.document.size_bytes).toBe(encode(EXAMPLE_CONTENT).byteLength)
+    expect(response.headers.get('ETag')).toBe(`"${ID}-r3"`)
+    expect(documents.calls.revert[0]).toMatchObject({
+      id: ID,
+      ifMatch: `"${ID}-r2"`,
+      reversion: { revision: 1, changeNote: 'Back' },
+      by: { kind: 'human', name: 'alice' },
+      requestId: response.headers.get('X-Request-Id'),
+    })
+  })
+
+  test('is a 400 when the body is not a version to write again', async () => {
+    const { app, documents } = createTestApp()
+    documents.add(aDocument())
+    const cases: [body: unknown, path: string][] = [
+      [{}, 'body.revision'],
+      [{ revision: 0 }, 'body.revision'],
+      [{ revision: '1' }, 'body.revision'],
+      [{ revision: 1, path: PATH }, 'body'],
+      [{ revision: 1, change_note: '' }, 'body.change_note'],
+    ]
+    for (const [body, path] of cases) {
+      const response = await sendJson(app, 'POST', `/v1/documents/${ID}/revert`, body)
+      expect(response.status, JSON.stringify(body)).toBe(400)
+      expect(
+        (await errorsOf(response)).some(([at]) => at === path),
+        JSON.stringify(body),
+      ).toBe(true)
+    }
+    expect(documents.calls.revert).toHaveLength(0)
+    // A version the document has not, and a document that is not there.
+    const missing = await sendJson(app, 'POST', `/v1/documents/${ID}/revert`, { revision: 9 })
+    expect(missing.status).toBe(404)
+    expect((await problemOf(missing)).detail).toBe('No version exists at this path or identifier.')
+    const none = await sendJson(
+      app,
+      'POST',
+      '/v1/documents/00000000-0000-7000-8000-0000000000ff/revert',
+      { revision: 1 },
+    )
+    expect(none.status).toBe(404)
+    const plain = await app.request(`/v1/documents/${ID}/revert`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain', ...asAlice() },
+      body: '{"revision":1}',
+    })
+    expect(plain.status).toBe(415)
   })
 })
 

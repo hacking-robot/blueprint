@@ -2404,7 +2404,7 @@
         ],
         "additionalProperties": false
       },
-      "CreatedDocument": {
+      "WrittenDocument": {
         "type": "object",
         "properties": {
           "document": {
@@ -2463,6 +2463,1885 @@
           "document"
         ],
         "additionalProperties": false
+      },
+      "UpdateDocumentRequest": {
+        "type": "object",
+        "properties": {
+          "header": {
+            "description": "The fields of the header to change, as a JSON merge patch. A value replaces its field, an object merges into a block of the header, and null takes the field out, so that it takes its default. A list replaces the list there. The fields the service owns cannot change.",
+            "allOf": [
+              {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {}
+              },
+              {}
+            ]
+          },
+          "change_note": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500,
+            "description": "Why the document was changed. Kept with the version this write makes."
+          }
+        },
+        "additionalProperties": false,
+        "examples": [
+          {
+            "header": {
+              "tags": [
+                "checkout",
+                "reconciliation",
+                "retry"
+              ],
+              "milestone": "v2.2"
+            },
+            "change_note": "Retries belong to the next milestone"
+          }
+        ]
+      },
+      "ReplaceContentRequest": {
+        "type": "object",
+        "properties": {
+          "content": {
+            "type": "string",
+            "description": "The file, as text. A Markdown document is the whole file, its header included."
+          },
+          "header": {
+            "description": "The header of a document whose file is not Markdown, as JSON. A Markdown document sends none: its header is in its file."
+          },
+          "change_note": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500,
+            "description": "Why the document was changed. Kept with the version this write makes."
+          }
+        },
+        "required": [
+          "content"
+        ],
+        "additionalProperties": false,
+        "examples": [
+          {
+            "content": "---\nschema_version: 1\ntitle: \"Checkout v2: asynchronous payment reconciliation\"\ntype: prd\nstatus: in-review\nstage: not-started\ncollection: applications/checkout\nsummary: >-\n  Reconcile the payments of a day against the ledger without blocking the checkout,\n  and report every difference.\nowners: [payments-platform]\ntags: [checkout, reconciliation]\nlabels:\n  team: payments\nmilestone: \"v2.1\"\nlinks:\n  - url: https://example.atlassian.net/browse/PAY-142\n    type: issue\nrelated:\n  - /applications/checkout/adr/2026-11-12-use-outbox-for-events.md\nprd:\n  priority: P1\n  applications: [applications/checkout]\n---\n\n# Checkout v2: asynchronous payment reconciliation\n\n## Problem\n\nThe checkout waits for the ledger when a payment is captured, and a slow ledger slows every capture.\n\n## Goals\n\n- Reconcile the payments of a day in a job, not in the request.\n- Report every difference to the payments team before the next business day.\n\n## Non-goals\n\n- Refunds. They keep their own flow.\n- Retry a failed reconciliation without capturing again.",
+            "change_note": "Add the retry of a failed reconciliation"
+          }
+        ]
+      },
+      "VersionSummary": {
+        "type": "object",
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991,
+            "description": "The number of the version, from 1."
+          },
+          "author": {
+            "type": "string",
+            "description": "The account or the service client that wrote the version."
+          },
+          "author_client_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The service client that wrote the version. Null when an account of a person wrote it."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+            "description": "When the version was written."
+          },
+          "change_note": {
+            "description": "Why the document was changed, as its writer gave it. Null when none was given.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sha256": {
+            "type": "string",
+            "description": "The SHA-256 of the file of the version, as 64 hex characters."
+          },
+          "size_bytes": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991,
+            "description": "The size of the file of the version, in bytes."
+          }
+        },
+        "required": [
+          "revision",
+          "author",
+          "author_client_id",
+          "created_at",
+          "change_note",
+          "sha256",
+          "size_bytes"
+        ],
+        "additionalProperties": false
+      },
+      "VersionList": {
+        "type": "object",
+        "properties": {
+          "current_revision": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991,
+            "description": "The revision of the document now: its newest version. Versions are numbered from 1 without a gap, so it is also how many the document has."
+          },
+          "versions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VersionSummary"
+            },
+            "description": "The versions of this page, the newest first."
+          },
+          "next_cursor": {
+            "description": "What to send as cursor for the next page, when there are more versions. Null after the last.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "current_revision",
+          "versions",
+          "next_cursor"
+        ],
+        "additionalProperties": false
+      },
+      "Version": {
+        "type": "object",
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991,
+            "description": "The number of the version, from 1."
+          },
+          "author": {
+            "type": "string",
+            "description": "The account or the service client that wrote the version."
+          },
+          "author_client_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The service client that wrote the version. Null when an account of a person wrote it."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+            "description": "When the version was written."
+          },
+          "change_note": {
+            "description": "Why the document was changed, as its writer gave it. Null when none was given.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sha256": {
+            "type": "string",
+            "description": "The SHA-256 of the file of the version, as 64 hex characters."
+          },
+          "size_bytes": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991,
+            "description": "The size of the file of the version, in bytes."
+          },
+          "header": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "schema_version": {
+                    "default": 1,
+                    "type": "number",
+                    "const": 1
+                  },
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 300
+                  },
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "prd",
+                      "architecture",
+                      "adr",
+                      "rfc",
+                      "runbook",
+                      "guide"
+                    ]
+                  },
+                  "collection": {
+                    "type": "string",
+                    "pattern": "^(initiatives|applications|infrastructure)\\/([a-z0-9][a-z0-9-]{0,62})$"
+                  },
+                  "summary": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 500
+                  },
+                  "status": {
+                    "default": "draft",
+                    "type": "string",
+                    "enum": [
+                      "draft",
+                      "in-review",
+                      "approved",
+                      "rejected",
+                      "withdrawn",
+                      "superseded",
+                      "deprecated"
+                    ]
+                  },
+                  "stage": {
+                    "type": "string",
+                    "enum": [
+                      "not-started",
+                      "in-progress",
+                      "implemented",
+                      "deferred",
+                      "abandoned"
+                    ]
+                  },
+                  "owners": {
+                    "minItems": 1,
+                    "maxItems": 10,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+                    }
+                  },
+                  "authors": {
+                    "default": [],
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+                    }
+                  },
+                  "reviewers": {
+                    "default": [],
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+                    }
+                  },
+                  "tags": {
+                    "default": [],
+                    "maxItems": 30,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 63,
+                      "pattern": "^[a-z0-9][a-z0-9:+#-]*$"
+                    }
+                  },
+                  "labels": {
+                    "default": {},
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  },
+                  "classification": {
+                    "type": "string",
+                    "enum": [
+                      "public",
+                      "internal",
+                      "confidential",
+                      "restricted"
+                    ]
+                  },
+                  "language": {
+                    "default": "en",
+                    "type": "string",
+                    "pattern": "^[A-Za-z]{2,4}(?:-[A-Za-z0-9]{1,8})*$"
+                  },
+                  "milestone": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 100
+                  },
+                  "links": {
+                    "default": [],
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "url": {
+                          "type": "string",
+                          "format": "uri"
+                        },
+                        "title": {
+                          "type": "string"
+                        },
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "repo",
+                            "issue",
+                            "pr",
+                            "dashboard",
+                            "wiki",
+                            "other"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "url"
+                      ],
+                      "additionalProperties": {}
+                    }
+                  },
+                  "related": {
+                    "default": [],
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^\\S+$"
+                    }
+                  },
+                  "supersedes": {
+                    "default": [],
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^\\S+$"
+                    }
+                  },
+                  "superseded_by": {
+                    "type": "string",
+                    "pattern": "^\\S+$"
+                  },
+                  "id": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                  },
+                  "created": {
+                    "type": "string",
+                    "format": "date",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                  },
+                  "updated": {
+                    "type": "string",
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                  },
+                  "revision": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "approved_by": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+                  },
+                  "approved_at": {
+                    "type": "string",
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                  },
+                  "aliases": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[^\\s/]+(?:\\/[^\\s/]+)+$"
+                    }
+                  },
+                  "prd": {
+                    "type": "object",
+                    "properties": {
+                      "priority": {
+                        "type": "string",
+                        "enum": [
+                          "P0",
+                          "P1",
+                          "P2",
+                          "P3"
+                        ]
+                      },
+                      "initiative": {
+                        "type": "string",
+                        "pattern": "^initiatives\\/[a-z0-9][a-z0-9-]{0,62}$"
+                      },
+                      "applications": {
+                        "default": [],
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^applications\\/[a-z0-9][a-z0-9-]{0,62}$"
+                        }
+                      },
+                      "infrastructure": {
+                        "default": [],
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^infrastructure\\/[a-z0-9][a-z0-9-]{0,62}$"
+                        }
+                      },
+                      "stakeholders": {
+                        "default": [],
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+                        }
+                      }
+                    },
+                    "required": [
+                      "priority",
+                      "applications",
+                      "infrastructure",
+                      "stakeholders"
+                    ],
+                    "additionalProperties": {}
+                  }
+                },
+                "required": [
+                  "schema_version",
+                  "title",
+                  "type",
+                  "collection",
+                  "status",
+                  "owners",
+                  "authors",
+                  "reviewers",
+                  "tags",
+                  "labels",
+                  "classification",
+                  "language",
+                  "links",
+                  "related",
+                  "supersedes",
+                  "id",
+                  "created",
+                  "updated",
+                  "revision",
+                  "aliases",
+                  "prd"
+                ],
+                "additionalProperties": {}
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "schema_version": {
+                    "default": 1,
+                    "type": "number",
+                    "const": 1
+                  },
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 300
+                  },
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "prd",
+                      "architecture",
+                      "adr",
+                      "rfc",
+                      "runbook",
+                      "guide"
+                    ]
+                  },
+                  "collection": {
+                    "type": "string",
+                    "pattern": "^(initiatives|applications|infrastructure)\\/([a-z0-9][a-z0-9-]{0,62})$"
+                  },
+                  "summary": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 500
+                  },
+                  "status": {
+                    "default": "draft",
+                    "type": "string",
+                    "enum": [
+                      "draft",
+                      "in-review",
+                      "approved",
+                      "rejected",
+                      "withdrawn",
+                      "superseded",
+                      "deprecated"
+                    ]
+                  },
+                  "stage": {
+                    "type": "string",
+                    "enum": [
+                      "not-started",
+                      "in-progress",
+                      "implemented",
+                      "deferred",
+                      "abandoned"
+                    ]
+                  },
+                  "owners": {
+                    "minItems": 1,
+                    "maxItems": 10,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+                    }
+                  },
+                  "authors": {
+                    "default": [],
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+                    }
+                  },
+                  "reviewers": {
+                    "default": [],
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+                    }
+                  },
+                  "tags": {
+                    "default": [],
+                    "maxItems": 30,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 63,
+                      "pattern": "^[a-z0-9][a-z0-9:+#-]*$"
+                    }
+                  },
+                  "labels": {
+                    "default": {},
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  },
+                  "classification": {
+                    "type": "string",
+                    "enum": [
+                      "public",
+                      "internal",
+                      "confidential",
+                      "restricted"
+                    ]
+                  },
+                  "language": {
+                    "default": "en",
+                    "type": "string",
+                    "pattern": "^[A-Za-z]{2,4}(?:-[A-Za-z0-9]{1,8})*$"
+                  },
+                  "milestone": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 100
+                  },
+                  "links": {
+                    "default": [],
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "url": {
+                          "type": "string",
+                          "format": "uri"
+                        },
+                        "title": {
+                          "type": "string"
+                        },
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "repo",
+                            "issue",
+                            "pr",
+                            "dashboard",
+                            "wiki",
+                            "other"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "url"
+                      ],
+                      "additionalProperties": {}
+                    }
+                  },
+                  "related": {
+                    "default": [],
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^\\S+$"
+                    }
+                  },
+                  "supersedes": {
+                    "default": [],
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^\\S+$"
+                    }
+                  },
+                  "superseded_by": {
+                    "type": "string",
+                    "pattern": "^\\S+$"
+                  },
+                  "id": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                  },
+                  "created": {
+                    "type": "string",
+                    "format": "date",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                  },
+                  "updated": {
+                    "type": "string",
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                  },
+                  "revision": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "approved_by": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+                  },
+                  "approved_at": {
+                    "type": "string",
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                  },
+                  "aliases": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[^\\s/]+(?:\\/[^\\s/]+)+$"
+                    }
+                  },
+                  "architecture": {
+                    "type": "object",
+                    "properties": {
+                      "level": {
+                        "type": "string",
+                        "enum": [
+                          "context",
+                          "container",
+                          "component"
+                        ]
+                      },
+                      "views": {
+                        "default": [],
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^[a-z0-9][a-z0-9-]*$"
+                        }
+                      },
+                      "applications": {
+                        "default": [],
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^applications\\/[a-z0-9][a-z0-9-]{0,62}$"
+                        }
+                      },
+                      "infrastructure": {
+                        "default": [],
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^infrastructure\\/[a-z0-9][a-z0-9-]{0,62}$"
+                        }
+                      },
+                      "initiatives": {
+                        "default": [],
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^initiatives\\/[a-z0-9][a-z0-9-]{0,62}$"
+                        }
+                      },
+                      "decisions": {
+                        "default": [],
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^\\S+$"
+                        }
+                      },
+                      "quality_attributes": {
+                        "default": [],
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^[a-z0-9][a-z0-9-]*$"
+                        }
+                      }
+                    },
+                    "required": [
+                      "level",
+                      "views",
+                      "applications",
+                      "infrastructure",
+                      "initiatives",
+                      "decisions",
+                      "quality_attributes"
+                    ],
+                    "additionalProperties": {}
+                  }
+                },
+                "required": [
+                  "schema_version",
+                  "title",
+                  "type",
+                  "collection",
+                  "status",
+                  "owners",
+                  "authors",
+                  "reviewers",
+                  "tags",
+                  "labels",
+                  "classification",
+                  "language",
+                  "links",
+                  "related",
+                  "supersedes",
+                  "id",
+                  "created",
+                  "updated",
+                  "revision",
+                  "aliases",
+                  "architecture"
+                ],
+                "additionalProperties": {}
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "schema_version": {
+                    "default": 1,
+                    "type": "number",
+                    "const": 1
+                  },
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 300
+                  },
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "prd",
+                      "architecture",
+                      "adr",
+                      "rfc",
+                      "runbook",
+                      "guide"
+                    ]
+                  },
+                  "collection": {
+                    "type": "string",
+                    "pattern": "^(initiatives|applications|infrastructure)\\/([a-z0-9][a-z0-9-]{0,62})$"
+                  },
+                  "summary": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 500
+                  },
+                  "status": {
+                    "default": "draft",
+                    "type": "string",
+                    "enum": [
+                      "draft",
+                      "in-review",
+                      "approved",
+                      "rejected",
+                      "withdrawn",
+                      "superseded",
+                      "deprecated"
+                    ]
+                  },
+                  "stage": {
+                    "type": "string",
+                    "enum": [
+                      "not-started",
+                      "in-progress",
+                      "implemented",
+                      "deferred",
+                      "abandoned"
+                    ]
+                  },
+                  "owners": {
+                    "minItems": 1,
+                    "maxItems": 10,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+                    }
+                  },
+                  "authors": {
+                    "default": [],
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+                    }
+                  },
+                  "reviewers": {
+                    "default": [],
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+                    }
+                  },
+                  "tags": {
+                    "default": [],
+                    "maxItems": 30,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 63,
+                      "pattern": "^[a-z0-9][a-z0-9:+#-]*$"
+                    }
+                  },
+                  "labels": {
+                    "default": {},
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  },
+                  "classification": {
+                    "type": "string",
+                    "enum": [
+                      "public",
+                      "internal",
+                      "confidential",
+                      "restricted"
+                    ]
+                  },
+                  "language": {
+                    "default": "en",
+                    "type": "string",
+                    "pattern": "^[A-Za-z]{2,4}(?:-[A-Za-z0-9]{1,8})*$"
+                  },
+                  "milestone": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 100
+                  },
+                  "links": {
+                    "default": [],
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "url": {
+                          "type": "string",
+                          "format": "uri"
+                        },
+                        "title": {
+                          "type": "string"
+                        },
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "repo",
+                            "issue",
+                            "pr",
+                            "dashboard",
+                            "wiki",
+                            "other"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "url"
+                      ],
+                      "additionalProperties": {}
+                    }
+                  },
+                  "related": {
+                    "default": [],
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^\\S+$"
+                    }
+                  },
+                  "supersedes": {
+                    "default": [],
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^\\S+$"
+                    }
+                  },
+                  "superseded_by": {
+                    "type": "string",
+                    "pattern": "^\\S+$"
+                  },
+                  "id": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                  },
+                  "created": {
+                    "type": "string",
+                    "format": "date",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                  },
+                  "updated": {
+                    "type": "string",
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                  },
+                  "revision": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "approved_by": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+                  },
+                  "approved_at": {
+                    "type": "string",
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                  },
+                  "aliases": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[^\\s/]+(?:\\/[^\\s/]+)+$"
+                    }
+                  },
+                  "adr": {
+                    "type": "object",
+                    "properties": {
+                      "date": {
+                        "type": "string",
+                        "format": "date",
+                        "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                      },
+                      "decision_makers": {
+                        "minItems": 1,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+                        }
+                      },
+                      "consulted": {
+                        "default": [],
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+                        }
+                      },
+                      "informed": {
+                        "default": [],
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+                        }
+                      }
+                    },
+                    "required": [
+                      "date",
+                      "decision_makers",
+                      "consulted",
+                      "informed"
+                    ],
+                    "additionalProperties": {}
+                  }
+                },
+                "required": [
+                  "schema_version",
+                  "title",
+                  "type",
+                  "collection",
+                  "status",
+                  "owners",
+                  "authors",
+                  "reviewers",
+                  "tags",
+                  "labels",
+                  "classification",
+                  "language",
+                  "links",
+                  "related",
+                  "supersedes",
+                  "id",
+                  "created",
+                  "updated",
+                  "revision",
+                  "aliases",
+                  "adr"
+                ],
+                "additionalProperties": {}
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "schema_version": {
+                    "default": 1,
+                    "type": "number",
+                    "const": 1
+                  },
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 300
+                  },
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "prd",
+                      "architecture",
+                      "adr",
+                      "rfc",
+                      "runbook",
+                      "guide"
+                    ]
+                  },
+                  "collection": {
+                    "type": "string",
+                    "pattern": "^(initiatives|applications|infrastructure)\\/([a-z0-9][a-z0-9-]{0,62})$"
+                  },
+                  "summary": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 500
+                  },
+                  "status": {
+                    "default": "draft",
+                    "type": "string",
+                    "enum": [
+                      "draft",
+                      "in-review",
+                      "approved",
+                      "rejected",
+                      "withdrawn",
+                      "superseded",
+                      "deprecated"
+                    ]
+                  },
+                  "stage": {
+                    "type": "string",
+                    "enum": [
+                      "not-started",
+                      "in-progress",
+                      "implemented",
+                      "deferred",
+                      "abandoned"
+                    ]
+                  },
+                  "owners": {
+                    "minItems": 1,
+                    "maxItems": 10,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+                    }
+                  },
+                  "authors": {
+                    "default": [],
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+                    }
+                  },
+                  "reviewers": {
+                    "default": [],
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+                    }
+                  },
+                  "tags": {
+                    "default": [],
+                    "maxItems": 30,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 63,
+                      "pattern": "^[a-z0-9][a-z0-9:+#-]*$"
+                    }
+                  },
+                  "labels": {
+                    "default": {},
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  },
+                  "classification": {
+                    "type": "string",
+                    "enum": [
+                      "public",
+                      "internal",
+                      "confidential",
+                      "restricted"
+                    ]
+                  },
+                  "language": {
+                    "default": "en",
+                    "type": "string",
+                    "pattern": "^[A-Za-z]{2,4}(?:-[A-Za-z0-9]{1,8})*$"
+                  },
+                  "milestone": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 100
+                  },
+                  "links": {
+                    "default": [],
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "url": {
+                          "type": "string",
+                          "format": "uri"
+                        },
+                        "title": {
+                          "type": "string"
+                        },
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "repo",
+                            "issue",
+                            "pr",
+                            "dashboard",
+                            "wiki",
+                            "other"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "url"
+                      ],
+                      "additionalProperties": {}
+                    }
+                  },
+                  "related": {
+                    "default": [],
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^\\S+$"
+                    }
+                  },
+                  "supersedes": {
+                    "default": [],
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^\\S+$"
+                    }
+                  },
+                  "superseded_by": {
+                    "type": "string",
+                    "pattern": "^\\S+$"
+                  },
+                  "id": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                  },
+                  "created": {
+                    "type": "string",
+                    "format": "date",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                  },
+                  "updated": {
+                    "type": "string",
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                  },
+                  "revision": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "approved_by": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+                  },
+                  "approved_at": {
+                    "type": "string",
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                  },
+                  "aliases": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[^\\s/]+(?:\\/[^\\s/]+)+$"
+                    }
+                  },
+                  "rfc": {
+                    "type": "object",
+                    "properties": {
+                      "start_date": {
+                        "type": "string",
+                        "format": "date",
+                        "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                      },
+                      "discussion": {
+                        "type": "string",
+                        "format": "uri"
+                      }
+                    },
+                    "required": [
+                      "start_date",
+                      "discussion"
+                    ],
+                    "additionalProperties": {}
+                  }
+                },
+                "required": [
+                  "schema_version",
+                  "title",
+                  "type",
+                  "collection",
+                  "status",
+                  "owners",
+                  "authors",
+                  "reviewers",
+                  "tags",
+                  "labels",
+                  "classification",
+                  "language",
+                  "links",
+                  "related",
+                  "supersedes",
+                  "id",
+                  "created",
+                  "updated",
+                  "revision",
+                  "aliases",
+                  "rfc"
+                ],
+                "additionalProperties": {}
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "schema_version": {
+                    "default": 1,
+                    "type": "number",
+                    "const": 1
+                  },
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 300
+                  },
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "prd",
+                      "architecture",
+                      "adr",
+                      "rfc",
+                      "runbook",
+                      "guide"
+                    ]
+                  },
+                  "collection": {
+                    "type": "string",
+                    "pattern": "^(initiatives|applications|infrastructure)\\/([a-z0-9][a-z0-9-]{0,62})$"
+                  },
+                  "summary": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 500
+                  },
+                  "status": {
+                    "default": "draft",
+                    "type": "string",
+                    "enum": [
+                      "draft",
+                      "in-review",
+                      "approved",
+                      "rejected",
+                      "withdrawn",
+                      "superseded",
+                      "deprecated"
+                    ]
+                  },
+                  "stage": {
+                    "type": "string",
+                    "enum": [
+                      "not-started",
+                      "in-progress",
+                      "implemented",
+                      "deferred",
+                      "abandoned"
+                    ]
+                  },
+                  "owners": {
+                    "minItems": 1,
+                    "maxItems": 10,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+                    }
+                  },
+                  "authors": {
+                    "default": [],
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+                    }
+                  },
+                  "reviewers": {
+                    "default": [],
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+                    }
+                  },
+                  "tags": {
+                    "default": [],
+                    "maxItems": 30,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 63,
+                      "pattern": "^[a-z0-9][a-z0-9:+#-]*$"
+                    }
+                  },
+                  "labels": {
+                    "default": {},
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  },
+                  "classification": {
+                    "type": "string",
+                    "enum": [
+                      "public",
+                      "internal",
+                      "confidential",
+                      "restricted"
+                    ]
+                  },
+                  "language": {
+                    "default": "en",
+                    "type": "string",
+                    "pattern": "^[A-Za-z]{2,4}(?:-[A-Za-z0-9]{1,8})*$"
+                  },
+                  "milestone": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 100
+                  },
+                  "links": {
+                    "default": [],
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "url": {
+                          "type": "string",
+                          "format": "uri"
+                        },
+                        "title": {
+                          "type": "string"
+                        },
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "repo",
+                            "issue",
+                            "pr",
+                            "dashboard",
+                            "wiki",
+                            "other"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "url"
+                      ],
+                      "additionalProperties": {}
+                    }
+                  },
+                  "related": {
+                    "default": [],
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^\\S+$"
+                    }
+                  },
+                  "supersedes": {
+                    "default": [],
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^\\S+$"
+                    }
+                  },
+                  "superseded_by": {
+                    "type": "string",
+                    "pattern": "^\\S+$"
+                  },
+                  "id": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                  },
+                  "created": {
+                    "type": "string",
+                    "format": "date",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                  },
+                  "updated": {
+                    "type": "string",
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                  },
+                  "revision": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "approved_by": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+                  },
+                  "approved_at": {
+                    "type": "string",
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                  },
+                  "aliases": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[^\\s/]+(?:\\/[^\\s/]+)+$"
+                    }
+                  },
+                  "runbook": {
+                    "type": "object",
+                    "properties": {
+                      "applications": {
+                        "default": [],
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^applications\\/[a-z0-9][a-z0-9-]{0,62}$"
+                        }
+                      },
+                      "infrastructure": {
+                        "default": [],
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^infrastructure\\/[a-z0-9][a-z0-9-]{0,62}$"
+                        }
+                      }
+                    },
+                    "required": [
+                      "applications",
+                      "infrastructure"
+                    ],
+                    "additionalProperties": {}
+                  }
+                },
+                "required": [
+                  "schema_version",
+                  "title",
+                  "type",
+                  "collection",
+                  "status",
+                  "owners",
+                  "authors",
+                  "reviewers",
+                  "tags",
+                  "labels",
+                  "classification",
+                  "language",
+                  "links",
+                  "related",
+                  "supersedes",
+                  "id",
+                  "created",
+                  "updated",
+                  "revision",
+                  "aliases",
+                  "runbook"
+                ],
+                "additionalProperties": {}
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "schema_version": {
+                    "default": 1,
+                    "type": "number",
+                    "const": 1
+                  },
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 300
+                  },
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "prd",
+                      "architecture",
+                      "adr",
+                      "rfc",
+                      "runbook",
+                      "guide"
+                    ]
+                  },
+                  "collection": {
+                    "type": "string",
+                    "pattern": "^(initiatives|applications|infrastructure)\\/([a-z0-9][a-z0-9-]{0,62})$"
+                  },
+                  "summary": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 500
+                  },
+                  "status": {
+                    "default": "draft",
+                    "type": "string",
+                    "enum": [
+                      "draft",
+                      "in-review",
+                      "approved",
+                      "rejected",
+                      "withdrawn",
+                      "superseded",
+                      "deprecated"
+                    ]
+                  },
+                  "stage": {
+                    "type": "string",
+                    "enum": [
+                      "not-started",
+                      "in-progress",
+                      "implemented",
+                      "deferred",
+                      "abandoned"
+                    ]
+                  },
+                  "owners": {
+                    "minItems": 1,
+                    "maxItems": 10,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+                    }
+                  },
+                  "authors": {
+                    "default": [],
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+                    }
+                  },
+                  "reviewers": {
+                    "default": [],
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+                    }
+                  },
+                  "tags": {
+                    "default": [],
+                    "maxItems": 30,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 63,
+                      "pattern": "^[a-z0-9][a-z0-9:+#-]*$"
+                    }
+                  },
+                  "labels": {
+                    "default": {},
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  },
+                  "classification": {
+                    "type": "string",
+                    "enum": [
+                      "public",
+                      "internal",
+                      "confidential",
+                      "restricted"
+                    ]
+                  },
+                  "language": {
+                    "default": "en",
+                    "type": "string",
+                    "pattern": "^[A-Za-z]{2,4}(?:-[A-Za-z0-9]{1,8})*$"
+                  },
+                  "milestone": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 100
+                  },
+                  "links": {
+                    "default": [],
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "url": {
+                          "type": "string",
+                          "format": "uri"
+                        },
+                        "title": {
+                          "type": "string"
+                        },
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "repo",
+                            "issue",
+                            "pr",
+                            "dashboard",
+                            "wiki",
+                            "other"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "url"
+                      ],
+                      "additionalProperties": {}
+                    }
+                  },
+                  "related": {
+                    "default": [],
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^\\S+$"
+                    }
+                  },
+                  "supersedes": {
+                    "default": [],
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^\\S+$"
+                    }
+                  },
+                  "superseded_by": {
+                    "type": "string",
+                    "pattern": "^\\S+$"
+                  },
+                  "id": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                  },
+                  "created": {
+                    "type": "string",
+                    "format": "date",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                  },
+                  "updated": {
+                    "type": "string",
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                  },
+                  "revision": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "approved_by": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+                  },
+                  "approved_at": {
+                    "type": "string",
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                  },
+                  "aliases": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[^\\s/]+(?:\\/[^\\s/]+)+$"
+                    }
+                  },
+                  "guide": {
+                    "type": "object",
+                    "properties": {
+                      "applies_to": {
+                        "default": [],
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^(initiatives|applications|infrastructure)\\/([a-z0-9][a-z0-9-]{0,62})$"
+                        }
+                      }
+                    },
+                    "required": [
+                      "applies_to"
+                    ],
+                    "additionalProperties": {}
+                  }
+                },
+                "required": [
+                  "schema_version",
+                  "title",
+                  "type",
+                  "collection",
+                  "status",
+                  "owners",
+                  "authors",
+                  "reviewers",
+                  "tags",
+                  "labels",
+                  "classification",
+                  "language",
+                  "links",
+                  "related",
+                  "supersedes",
+                  "id",
+                  "created",
+                  "updated",
+                  "revision",
+                  "aliases",
+                  "guide"
+                ],
+                "additionalProperties": {}
+              }
+            ],
+            "description": "The effective header of the document at this version."
+          }
+        },
+        "required": [
+          "revision",
+          "author",
+          "author_client_id",
+          "created_at",
+          "change_note",
+          "sha256",
+          "size_bytes",
+          "header"
+        ],
+        "additionalProperties": false
+      },
+      "SingleVersion": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "$ref": "#/components/schemas/Version"
+          }
+        },
+        "required": [
+          "version"
+        ],
+        "additionalProperties": false
+      },
+      "RevertDocumentRequest": {
+        "type": "object",
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991,
+            "description": "The version to write again. It must be one the document has."
+          },
+          "change_note": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500,
+            "description": "Why the document was changed. Kept with the version this write makes."
+          }
+        },
+        "required": [
+          "revision"
+        ],
+        "additionalProperties": false,
+        "examples": [
+          {
+            "revision": 1,
+            "change_note": "Go back to the first version"
+          }
+        ]
       },
       "ResolvedDocument": {
         "type": "object",
@@ -3676,7 +5555,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CreatedDocument"
+                  "$ref": "#/components/schemas/WrittenDocument"
                 },
                 "example": {
                   "document": {
@@ -3684,8 +5563,8 @@
                     "path": "applications/checkout/prd/checkout-v2.md",
                     "collection": "applications/checkout",
                     "media_type": "text/markdown",
-                    "size_bytes": 1081,
                     "sha256": "392449d3da4d429faf4d2aa3c1bc7c1536e97b61bc2a0310a2156a52f3cfdd7e",
+                    "size_bytes": 1081,
                     "revision": 1,
                     "index_status": "pending",
                     "indexed_revision": null,
@@ -3775,7 +5654,7 @@
             }
           },
           "403": {
-            "description": "The caller is valid, but is not allowed to use this route.",
+            "description": "The caller is valid, but is not allowed to use this route; or it is a service client and the header sets the status to approved, which only a person can do.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3815,7 +5694,7 @@
             }
           },
           "422": {
-            "description": "The header is refused, with one issue per field and its place in the file; or the bytes of the file are not those of its type.",
+            "description": "The header is refused, with one issue per field and its place in the file when it is in a file; or the bytes of the file are not those of its type.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3867,8 +5746,8 @@
                     "path": "applications/checkout/prd/checkout-v2.md",
                     "collection": "applications/checkout",
                     "media_type": "text/markdown",
-                    "size_bytes": 1081,
                     "sha256": "392449d3da4d429faf4d2aa3c1bc7c1536e97b61bc2a0310a2156a52f3cfdd7e",
+                    "size_bytes": 1081,
                     "revision": 1,
                     "index_status": "pending",
                     "indexed_revision": null,
@@ -3960,7 +5839,7 @@
             }
           },
           "404": {
-            "description": "No document has this identifier.",
+            "description": "No document that is not deleted has this identifier.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3995,6 +5874,219 @@
             "required": true
           }
         ]
+      },
+      "patch": {
+        "operationId": "patchV1DocumentsById",
+        "summary": "Change the header of a document",
+        "description": "Changes fields of the header without the file being sent again. The body is a JSON merge patch of the document: `header` holds the fields to change, where a value replaces its field, an object merges into a block of the header, and `null` takes the field out so that it takes its default. For a Markdown document only the lines of the changed fields are rewritten in the file; everything else in it stays as its author wrote it, the text included. A change that changes nothing is not an error, and writes nothing. A write that makes a version makes an `index` job with it. `If-Match` is honoured (FR-X3). A service client needs the docs:write scope to call this.",
+        "tags": [
+          "Documents"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "description": "The ETag of the revision the client read, `\"<id>-r<revision>\"`, or `*` for any revision. Without the header the write is unconditional. When the document moved on to another revision, the write is a 412.",
+            "schema": {
+              "type": "string",
+              "examples": [
+                "\"01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a-r2\""
+              ]
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+              "examples": [
+                "01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a"
+              ]
+            },
+            "required": true
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "The header fields to change, and why.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateDocumentRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The document after the change, at a new revision unless the change changed nothing. Its ETag names the revision.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WrittenDocument"
+                },
+                "example": {
+                  "document": {
+                    "id": "01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a",
+                    "path": "applications/checkout/prd/checkout-v2.md",
+                    "collection": "applications/checkout",
+                    "media_type": "text/markdown",
+                    "sha256": "0aea90db36f60f0b25818f20e5771b7200046bec9cdcddddf71576a79983a432",
+                    "size_bytes": 1151,
+                    "revision": 3,
+                    "index_status": "pending",
+                    "indexed_revision": null,
+                    "aliases": [],
+                    "created_at": "2026-11-29T19:24:05.000Z",
+                    "updated_at": "2026-11-29T19:40:27.000Z",
+                    "header": {
+                      "schema_version": 1,
+                      "title": "Checkout v2: asynchronous payment reconciliation",
+                      "type": "prd",
+                      "collection": "applications/checkout",
+                      "summary": "Reconcile the payments of a day against the ledger without blocking the checkout, and report every difference.",
+                      "status": "in-review",
+                      "stage": "not-started",
+                      "owners": [
+                        "payments-platform"
+                      ],
+                      "authors": [
+                        "my-pipeline"
+                      ],
+                      "reviewers": [],
+                      "tags": [
+                        "checkout",
+                        "reconciliation",
+                        "retry"
+                      ],
+                      "labels": {
+                        "team": "payments"
+                      },
+                      "classification": "confidential",
+                      "language": "en",
+                      "milestone": "v2.2",
+                      "links": [
+                        {
+                          "url": "https://example.atlassian.net/browse/PAY-142",
+                          "type": "issue"
+                        }
+                      ],
+                      "related": [
+                        "/applications/checkout/adr/2026-11-12-use-outbox-for-events.md"
+                      ],
+                      "supersedes": [],
+                      "id": "01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a",
+                      "created": "2026-11-29",
+                      "updated": "2026-11-29T19:40:27Z",
+                      "revision": 3,
+                      "aliases": [],
+                      "prd": {
+                        "priority": "P1",
+                        "applications": [
+                          "applications/checkout"
+                        ],
+                        "infrastructure": [],
+                        "stakeholders": []
+                      }
+                    }
+                  },
+                  "warnings": []
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The path, the query or the body does not match the schema.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or credentials that are not recognised.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is valid, but is not allowed to use this route; or it is a service client and the header sets the status to approved, which only a person can do.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No document that is not deleted has this identifier.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "If-Match does not hold the ETag of the current revision: another write landed after the client read the document. The detail names the current revision.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body was not sent as JSON.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The header is refused, with one issue per field and its place in the file when it is in a file; or the bytes of the file are not those of its type.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/v1/documents/{id}/content": {
@@ -4015,7 +6107,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The file. The example is the document of the examples, as the service stored it. A text type is served with its charset; another type with Content-Disposition: attachment.",
+            "description": "The file. The example is the document of the examples as the service stored it at its first revision. A text type is served with its charset; another type with Content-Disposition: attachment.",
             "content": {
               "text/markdown": {
                 "schema": {
@@ -4056,7 +6148,7 @@
             }
           },
           "404": {
-            "description": "No document has this identifier.",
+            "description": "No document that is not deleted has this identifier.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4091,6 +6183,905 @@
             "required": true
           }
         ]
+      },
+      "put": {
+        "operationId": "putV1DocumentsByIdContent",
+        "summary": "Replace the content of a document",
+        "description": "Replaces the file of a document, which makes a new version with its author, its time, the change note, its checksum and its size (FR-D3, FR-V1). The file is sent as a creation sends it, without the path. For a Markdown document the header goes with the file; for a document of another type the header is sent again as JSON. The service compares what was sent with the current version first: a file that differs in nothing its author wrote makes no version and changes nothing (FR-V4). With `If-Match` holding the ETag of the revision the client read, a write that landed in between makes this one a 412 (FR-X3). A version that is made brings an `index` job with it. A service client needs the docs:write scope to call this.",
+        "tags": [
+          "Documents"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "description": "The ETag of the revision the client read, `\"<id>-r<revision>\"`, or `*` for any revision. Without the header the write is unconditional. When the document moved on to another revision, the write is a 412.",
+            "schema": {
+              "type": "string",
+              "examples": [
+                "\"01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a-r1\""
+              ]
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+              "examples": [
+                "01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a"
+              ]
+            },
+            "required": true
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "The file, the header when the file holds none, and why the document was changed.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplaceContentRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "file"
+                ],
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "The file, as it is: the file of the new version."
+                  },
+                  "header": {
+                    "type": "string",
+                    "description": "The header of a document whose file is not Markdown, as JSON text. A Markdown document sends none: its header is in its file."
+                  },
+                  "change_note": {
+                    "type": "string",
+                    "description": "Why the document was changed."
+                  }
+                }
+              },
+              "example": {
+                "change_note": "Add the day before",
+                "header": "{\"title\":\"Reconciliation report of 2026-11-29\",\"type\":\"runbook\",\"collection\":\"applications/checkout\",\"owners\":[\"payments-platform\"],\"runbook\":{\"applications\":[\"applications/checkout\"]}}",
+                "file": "day,amount\n2026-11-27,1180.50\n2026-11-28,1214.00\n2026-11-29,1198.25\n"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The document after the write. Its revision is one more than before, unless the file changed nothing: then the document is the one that was already there. The warnings are those of the header.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WrittenDocument"
+                },
+                "example": {
+                  "document": {
+                    "id": "01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a",
+                    "path": "applications/checkout/prd/checkout-v2.md",
+                    "collection": "applications/checkout",
+                    "media_type": "text/markdown",
+                    "sha256": "05f4c5b8ed54f15bc3c466b08b727afc7d0a800416ce7ee33dadbd8ed533dbab",
+                    "size_bytes": 1138,
+                    "revision": 2,
+                    "index_status": "pending",
+                    "indexed_revision": null,
+                    "aliases": [],
+                    "created_at": "2026-11-29T19:24:05.000Z",
+                    "updated_at": "2026-11-29T19:31:12.000Z",
+                    "header": {
+                      "schema_version": 1,
+                      "title": "Checkout v2: asynchronous payment reconciliation",
+                      "type": "prd",
+                      "collection": "applications/checkout",
+                      "summary": "Reconcile the payments of a day against the ledger without blocking the checkout, and report every difference.",
+                      "status": "in-review",
+                      "stage": "not-started",
+                      "owners": [
+                        "payments-platform"
+                      ],
+                      "authors": [
+                        "my-pipeline"
+                      ],
+                      "reviewers": [],
+                      "tags": [
+                        "checkout",
+                        "reconciliation"
+                      ],
+                      "labels": {
+                        "team": "payments"
+                      },
+                      "classification": "confidential",
+                      "language": "en",
+                      "milestone": "v2.1",
+                      "links": [
+                        {
+                          "url": "https://example.atlassian.net/browse/PAY-142",
+                          "type": "issue"
+                        }
+                      ],
+                      "related": [
+                        "/applications/checkout/adr/2026-11-12-use-outbox-for-events.md"
+                      ],
+                      "supersedes": [],
+                      "id": "01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a",
+                      "created": "2026-11-29",
+                      "updated": "2026-11-29T19:31:12Z",
+                      "revision": 2,
+                      "aliases": [],
+                      "prd": {
+                        "priority": "P1",
+                        "applications": [
+                          "applications/checkout"
+                        ],
+                        "infrastructure": [],
+                        "stakeholders": []
+                      }
+                    }
+                  },
+                  "warnings": [
+                    {
+                      "path": "related.0",
+                      "message": "names a document that does not exist: /applications/checkout/adr/2026-11-12-use-outbox-for-events.md",
+                      "line": 20,
+                      "column": 5
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The path, the query or the body does not match the schema.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or credentials that are not recognised.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is valid, but is not allowed to use this route; or it is a service client and the header sets the status to approved, which only a person can do.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No document that is not deleted has this identifier.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "If-Match does not hold the ETag of the current revision: another write landed after the client read the document. The detail names the current revision.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The document, or the request body, is over its limit.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body was sent in a media type the route does not read. A file is sent as JSON, or as multipart/form-data.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The header is refused, with one issue per field and its place in the file when it is in a file; or the bytes of the file are not those of its type.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/documents/{id}/versions": {
+      "get": {
+        "operationId": "getV1DocumentsByIdVersions",
+        "summary": "List the versions of a document",
+        "description": "The versions of a document, the newest first, one page of them, each with its number, its author, its time, its change note, its checksum and its size (FR-V1, FR-V2). A page holds 50 versions unless `limit` says otherwise, 200 at most. The answer says which revision is current, so that a list can mark it. When more versions follow, `next_cursor` is what to send as `cursor` for the page after, which starts after the last version of this one: a first page sends none. A version is one read away, with its header and with its content. A service client needs the docs:read scope to call this.",
+        "tags": [
+          "Versions"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of the versions. The example asks for the versions under the third, so it holds the first two.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VersionList"
+                },
+                "example": {
+                  "current_revision": 3,
+                  "versions": [
+                    {
+                      "revision": 2,
+                      "author": "my-pipeline",
+                      "author_client_id": "01a228b1-6888-7e41-9a6b-8f2d4c1e9b7a",
+                      "created_at": "2026-11-29T19:31:12.000Z",
+                      "change_note": "Add the retry of a failed reconciliation",
+                      "sha256": "05f4c5b8ed54f15bc3c466b08b727afc7d0a800416ce7ee33dadbd8ed533dbab",
+                      "size_bytes": 1138
+                    },
+                    {
+                      "revision": 1,
+                      "author": "my-pipeline",
+                      "author_client_id": "01a228b1-6888-7e41-9a6b-8f2d4c1e9b7a",
+                      "created_at": "2026-11-29T19:24:05.000Z",
+                      "change_note": null,
+                      "sha256": "392449d3da4d429faf4d2aa3c1bc7c1536e97b61bc2a0310a2156a52f3cfdd7e",
+                      "size_bytes": 1081
+                    }
+                  ],
+                  "next_cursor": null
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The identifier is not a UUID, a parameter is not one the route reads, or the cursor is not one the service gave.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or credentials that are not recognised.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is valid, but is not allowed to use this route.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No document that is not deleted has this identifier.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+              "examples": [
+                "01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a"
+              ]
+            },
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "examples": [
+                50
+              ],
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            },
+            "description": "How many versions to return, the newest first. 50 when left out; 200 at most."
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "examples": [
+                "eyJyZXZpc2lvbiI6M30"
+              ],
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Where a page ended, as the answer gave it in next_cursor. The next page starts after it. A first page sends none."
+          }
+        ]
+      }
+    },
+    "/v1/documents/{id}/versions/{n}": {
+      "get": {
+        "operationId": "getV1DocumentsByIdVersionsByN",
+        "summary": "Read a version of a document",
+        "description": "One version of a document, with the header the document had at it: its number, its author, its time, its change note, the checksum and the size of its file, and the effective header (FR-V2). A version is never changed, so the same number always gives the same answer. The ETag of the answer is the one the document had at that revision. A service client needs the docs:read scope to call this.",
+        "tags": [
+          "Versions"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The version. The example is the first revision of the document of the examples.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SingleVersion"
+                },
+                "example": {
+                  "version": {
+                    "revision": 1,
+                    "author": "my-pipeline",
+                    "author_client_id": "01a228b1-6888-7e41-9a6b-8f2d4c1e9b7a",
+                    "created_at": "2026-11-29T19:24:05.000Z",
+                    "change_note": null,
+                    "sha256": "392449d3da4d429faf4d2aa3c1bc7c1536e97b61bc2a0310a2156a52f3cfdd7e",
+                    "size_bytes": 1081,
+                    "header": {
+                      "schema_version": 1,
+                      "title": "Checkout v2: asynchronous payment reconciliation",
+                      "type": "prd",
+                      "collection": "applications/checkout",
+                      "summary": "Reconcile the payments of a day against the ledger without blocking the checkout, and report every difference.",
+                      "status": "in-review",
+                      "stage": "not-started",
+                      "owners": [
+                        "payments-platform"
+                      ],
+                      "authors": [
+                        "my-pipeline"
+                      ],
+                      "reviewers": [],
+                      "tags": [
+                        "checkout",
+                        "reconciliation"
+                      ],
+                      "labels": {
+                        "team": "payments"
+                      },
+                      "classification": "confidential",
+                      "language": "en",
+                      "milestone": "v2.1",
+                      "links": [
+                        {
+                          "url": "https://example.atlassian.net/browse/PAY-142",
+                          "type": "issue"
+                        }
+                      ],
+                      "related": [
+                        "/applications/checkout/adr/2026-11-12-use-outbox-for-events.md"
+                      ],
+                      "supersedes": [],
+                      "id": "01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a",
+                      "created": "2026-11-29",
+                      "updated": "2026-11-29T19:24:05Z",
+                      "revision": 1,
+                      "aliases": [],
+                      "prd": {
+                        "priority": "P1",
+                        "applications": [
+                          "applications/checkout"
+                        ],
+                        "infrastructure": [],
+                        "stakeholders": []
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The identifier is not a UUID, or the number of the version is not a whole number of 1 or more.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or credentials that are not recognised.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is valid, but is not allowed to use this route.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No document that is not deleted has this identifier, or it has no version with this number.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+              "examples": [
+                "01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a"
+              ]
+            },
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "n",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991,
+              "examples": [
+                1
+              ]
+            },
+            "required": true
+          }
+        ]
+      }
+    },
+    "/v1/documents/{id}/versions/{n}/content": {
+      "get": {
+        "operationId": "getV1DocumentsByIdVersionsByNContent",
+        "summary": "Read the content of a version",
+        "description": "The file of one version of a document, byte for byte as it is stored, with the headers of the content of the current revision: the type of the file, a download for a file that is not text, the ETag the document had at that revision. A service client needs the docs:read scope to call this.",
+        "tags": [
+          "Versions"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The file of the version. The example is the first revision of the document of the examples, as the service stored it.",
+            "content": {
+              "text/markdown": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "---\nschema_version: 1\ntitle: \"Checkout v2: asynchronous payment reconciliation\"\ntype: prd\nstatus: in-review\nstage: not-started\ncollection: applications/checkout\nsummary: >-\n  Reconcile the payments of a day against the ledger without blocking the checkout,\n  and report every difference.\nowners: [payments-platform]\ntags: [checkout, reconciliation]\nlabels:\n  team: payments\nmilestone: \"v2.1\"\nlinks:\n  - url: https://example.atlassian.net/browse/PAY-142\n    type: issue\nrelated:\n  - /applications/checkout/adr/2026-11-12-use-outbox-for-events.md\nprd:\n  priority: P1\n  applications: [applications/checkout]\nid: 01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a\ncreated: 2026-11-29\nupdated: 2026-11-29T19:24:05Z\nrevision: 1\n---\n\n# Checkout v2: asynchronous payment reconciliation\n\n## Problem\n\nThe checkout waits for the ledger when a payment is captured, and a slow ledger slows every capture.\n\n## Goals\n\n- Reconcile the payments of a day in a job, not in the request.\n- Report every difference to the payments team before the next business day.\n\n## Non-goals\n\n- Refunds. They keep their own flow."
+              }
+            }
+          },
+          "400": {
+            "description": "The identifier is not a UUID, or the number of the version is not a whole number of 1 or more.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or credentials that are not recognised.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is valid, but is not allowed to use this route.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No document that is not deleted has this identifier, or it has no version with this number.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+              "examples": [
+                "01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a"
+              ]
+            },
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "n",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991,
+              "examples": [
+                1
+              ]
+            },
+            "required": true
+          }
+        ]
+      }
+    },
+    "/v1/documents/{id}/revert": {
+      "post": {
+        "operationId": "postV1DocumentsByIdRevert",
+        "summary": "Revert a document to a version",
+        "description": "Writes an older version again as a new one (FR-V3): the new version has the file and the header of the version named, with the fields the service owns set anew, so history is never lost. The author of the new version is the caller, and the change note can say which version it goes back to. Reverting to the current version changes nothing. As for every write, only a person may make the document approved: a service client cannot revert to a version that says approved while the document is not. `If-Match` is honoured. A service client needs the docs:write scope to call this.",
+        "tags": [
+          "Versions"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "description": "The ETag of the revision the client read, `\"<id>-r<revision>\"`, or `*` for any revision. Without the header the write is unconditional. When the document moved on to another revision, the write is a 412.",
+            "schema": {
+              "type": "string",
+              "examples": [
+                "\"01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a-r3\""
+              ]
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+              "examples": [
+                "01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a"
+              ]
+            },
+            "required": true
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "The version to write again, and why.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RevertDocumentRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The document after the revert, at a new revision whose file is the one of the version named, unless that is the current version. Its ETag names the revision.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WrittenDocument"
+                },
+                "example": {
+                  "document": {
+                    "id": "01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a",
+                    "path": "applications/checkout/prd/checkout-v2.md",
+                    "collection": "applications/checkout",
+                    "media_type": "text/markdown",
+                    "sha256": "c38b7453f3bcecceb6b50b29fe661366ade5873070512f854eea93d8fd6eaeac",
+                    "size_bytes": 1081,
+                    "revision": 4,
+                    "index_status": "pending",
+                    "indexed_revision": null,
+                    "aliases": [],
+                    "created_at": "2026-11-29T19:24:05.000Z",
+                    "updated_at": "2026-11-29T19:52:40.000Z",
+                    "header": {
+                      "schema_version": 1,
+                      "title": "Checkout v2: asynchronous payment reconciliation",
+                      "type": "prd",
+                      "collection": "applications/checkout",
+                      "summary": "Reconcile the payments of a day against the ledger without blocking the checkout, and report every difference.",
+                      "status": "in-review",
+                      "stage": "not-started",
+                      "owners": [
+                        "payments-platform"
+                      ],
+                      "authors": [
+                        "my-pipeline"
+                      ],
+                      "reviewers": [],
+                      "tags": [
+                        "checkout",
+                        "reconciliation"
+                      ],
+                      "labels": {
+                        "team": "payments"
+                      },
+                      "classification": "confidential",
+                      "language": "en",
+                      "milestone": "v2.1",
+                      "links": [
+                        {
+                          "url": "https://example.atlassian.net/browse/PAY-142",
+                          "type": "issue"
+                        }
+                      ],
+                      "related": [
+                        "/applications/checkout/adr/2026-11-12-use-outbox-for-events.md"
+                      ],
+                      "supersedes": [],
+                      "id": "01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a",
+                      "created": "2026-11-29",
+                      "updated": "2026-11-29T19:52:40Z",
+                      "revision": 4,
+                      "aliases": [],
+                      "prd": {
+                        "priority": "P1",
+                        "applications": [
+                          "applications/checkout"
+                        ],
+                        "infrastructure": [],
+                        "stakeholders": []
+                      }
+                    }
+                  },
+                  "warnings": [
+                    {
+                      "path": "related.0",
+                      "message": "names a document that does not exist: /applications/checkout/adr/2026-11-12-use-outbox-for-events.md",
+                      "line": 20,
+                      "column": 5
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The path, the query or the body does not match the schema.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or credentials that are not recognised.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is valid, but is not allowed to use this route; or it is a service client and the header sets the status to approved, which only a person can do.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No document that is not deleted has this identifier, or it has no version with this number.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "If-Match does not hold the ETag of the current revision: another write landed after the client read the document. The detail names the current revision.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body was not sent as JSON.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The header is refused, with one issue per field and its place in the file when it is in a file; or the bytes of the file are not those of its type.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/v1/resolve": {
@@ -4123,8 +7114,8 @@
                     "path": "applications/checkout/prd/checkout-v2.md",
                     "collection": "applications/checkout",
                     "media_type": "text/markdown",
-                    "size_bytes": 1081,
                     "sha256": "392449d3da4d429faf4d2aa3c1bc7c1536e97b61bc2a0310a2156a52f3cfdd7e",
+                    "size_bytes": 1081,
                     "revision": 1,
                     "index_status": "pending",
                     "indexed_revision": null,
