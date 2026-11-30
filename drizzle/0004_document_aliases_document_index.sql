@@ -1,0 +1,1 @@
+CREATE INDEX "document_aliases_document_idx" ON "document_aliases" USING btree ("document_id");

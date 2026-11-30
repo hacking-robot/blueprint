@@ -1,8 +1,10 @@
 import { describe, expect, test } from 'bun:test'
 import {
   collectionOf,
+  createDocumentRequest,
   type DocumentView,
   documentPath,
+  documentReference,
   etagOf,
   faultsOfNewDocument,
   fileExtensions,
@@ -225,6 +227,29 @@ describe('the limits of a request', () => {
   })
 })
 
+describe('the file sent as text', () => {
+  test('may hold any character, a whole pair included, and a null character, which is a byte like any other', () => {
+    for (const content of ['Run 💶 the job.\n', 'a\u0000b\n', '']) {
+      expect(
+        createDocumentRequest.safeParse({ path: 'applications/checkout/x.md', content }).success,
+        JSON.stringify(content),
+      ).toBe(true)
+    }
+  })
+
+  test('is refused with half of a surrogate pair in it, since the bytes made of it would hold another character', () => {
+    // Found in the review of R1.4: TextEncoder writes U+FFFD for half of a pair, so the document was stored changed.
+    const parsed = createDocumentRequest.safeParse({
+      path: 'applications/checkout/x.md',
+      content: '---\ntitle: "a\ud800b"\n',
+    })
+    expect(parsed.success).toBe(false)
+    expect(parsed.error?.issues.map((issue) => [issue.path.join('.'), issue.message])).toEqual([
+      ['content', 'is not text the service can keep as it was sent: a character is half of a pair'],
+    ])
+  })
+})
+
 describe('a reference to a document', () => {
   test('is an id when it is written as one, and otherwise a path without its leading slash', () => {
     expect(referenceIn('0193f3a0-6c1e-7c52-9b2e-3f6a9d0b2222')).toEqual({
@@ -240,6 +265,32 @@ describe('a reference to a document', () => {
       path: 'applications/checkout/architecture.md',
     })
     expect(referenceIn('//x')).toEqual({ path: '/x' })
+  })
+
+  test('leaves a fragment out, since it names a part of the document and not another document', () => {
+    expect(referenceIn('/applications/checkout/architecture.md#goals')).toEqual({
+      path: 'applications/checkout/architecture.md',
+    })
+    expect(referenceIn('0193f3a0-6c1e-7c52-9b2e-3f6a9d0b2222#goals')).toEqual({
+      id: '0193f3a0-6c1e-7c52-9b2e-3f6a9d0b2222',
+    })
+    // A reference that is only a fragment names nothing.
+    expect(referenceIn('#goals')).toEqual({ path: '' })
+  })
+
+  test('is refused when it holds text the store cannot compare it with, which no path or id holds', () => {
+    for (const [reference, message] of [
+      ['applications/checkout/\u0000.md', 'contains a null character, which cannot be stored'],
+      [
+        'applications/checkout/a\ud800b.md',
+        'is not text the service can keep as it was sent: a character is half of a pair',
+      ],
+    ] as const) {
+      const parsed = documentReference.safeParse(reference)
+      expect(parsed.success, JSON.stringify(reference)).toBe(false)
+      expect(parsed.error?.issues[0]?.message, JSON.stringify(reference)).toBe(message)
+    }
+    expect(documentReference.safeParse('applications/checkout/💶.md').success).toBe(true)
   })
 
   test('gives a revision its ETag', () => {

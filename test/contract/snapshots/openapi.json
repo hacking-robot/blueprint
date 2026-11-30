@@ -4097,7 +4097,7 @@
       "get": {
         "operationId": "getV1Resolve",
         "summary": "Resolve a reference to a document",
-        "description": "Finds the document a reference names. A reference is the id of a document, its path, or a path it had before a move or a rename; a path may start with a slash, as a header writes it. The answer says which of the three it was. A document that is deleted is not found. A service client needs the docs:read scope to call this.",
+        "description": "Finds the document a reference names. A reference is the id of a document, its path, or a path it had before a move or a rename; a path may start with a slash, as a header writes it. Anything from a # on is left out, since it names a part of the document. The answer says which of the three it was. A document that is deleted is not found. A service client needs the docs:read scope to call this.",
         "tags": [
           "Documents"
         ],
@@ -4187,7 +4187,7 @@
             }
           },
           "400": {
-            "description": "The reference is empty, or a parameter is not one the route reads.",
+            "description": "The reference is empty, holds a null character or half of a surrogate pair, or a parameter is not one the route reads.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4250,7 +4250,7 @@
               ]
             },
             "required": true,
-            "description": "A document id, its path, or a former path of it. A path may start with a slash, as a header writes it."
+            "description": "A document id, its path, or a former path of it. A path may start with a slash, as a header writes it, and anything from a # on is left out: it names a part of the document."
           }
         ]
       }

@@ -284,6 +284,7 @@ async function validate(value: unknown, origin: Origin): Promise<HeaderResult<un
 
   // ---- The rules that span fields ----
   checkExtensions(submitted, refuse)
+  checkTexts(submitted, refuse)
   if (submitted.status === 'superseded' && submitted.superseded_by === undefined) {
     refuse(
       ['superseded_by'],
@@ -658,6 +659,59 @@ function checkExtensions(header: SubmittedHeader, refuse: Refuse): void {
         if (key === '__proto__') {
           refuse(path, 'has the key "__proto__", which is not allowed')
           continue
+        }
+        pending.push({ value: child, path: [...path, key] })
+      }
+    }
+  }
+}
+
+const LONE_SURROGATE = /[\uD800-\uDFFF]/u
+
+/**
+ * A text the service cannot store and give back as it was, wherever a header
+ * holds one: in a field, in the title of a link, in a reference, under `x_`,
+ * and as a key. PostgreSQL refuses a null character in a column and in JSON,
+ * which made the write fail (found in the review of R1.4), and half of a
+ * surrogate pair is not a character: it would come back changed. A whole pair,
+ * such as an emoji, is text like any other.
+ *
+ * Walked without recursion and no deeper than a value may be nested, like
+ * `__proto__`, with each object taken once.
+ */
+function checkTexts(header: SubmittedHeader, refuse: Refuse): void {
+  interface Place {
+    value: unknown
+    path: PropertyKey[]
+  }
+  const pending: Place[] = [{ value: header, path: [] }]
+  const seen = new Set<object>()
+  for (let index = 0; index < pending.length; index++) {
+    const { value, path } = pending[index] as Place
+    // Deeper than this is refused as too deeply nested; a text there is not looked at.
+    if (path.length > MAX_DEPTH) continue
+    if (typeof value === 'string') {
+      if (value.includes('\u0000')) {
+        refuse(path, 'has a null character, which cannot be stored')
+      } else if (LONE_SURROGATE.test(value)) {
+        refuse(
+          path,
+          'is not text the service can keep as it was sent: a character is half of a pair',
+        )
+      }
+    } else if (Array.isArray(value)) {
+      value.forEach((item, itemIndex) => {
+        pending.push({ value: item, path: [...path, itemIndex] })
+      })
+    } else if (isRecord(value)) {
+      if (seen.has(value)) continue
+      seen.add(value)
+      for (const [key, child] of Object.entries(value)) {
+        if (key.includes('\u0000') || LONE_SURROGATE.test(key)) {
+          refuse(
+            path,
+            'has a key with a null character or half of a surrogate pair, which cannot be stored',
+          )
         }
         pending.push({ value: child, path: [...path, key] })
       }

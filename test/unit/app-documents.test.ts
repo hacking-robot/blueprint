@@ -285,6 +285,31 @@ describe('creating a document as JSON', () => {
     expect(documents.calls.create).toHaveLength(0)
   })
 
+  test('refuses a file sent with half of a surrogate pair in it, before anything could store it changed', async () => {
+    // Found in the review of R1.4. JSON carries half of a pair, and the bytes made of it held another character in its place: the document was stored, changed, and answered with a 201.
+    const { app, documents } = createTestApp()
+    // In the body of the file.
+    const body = await post(app, {
+      path: PATH,
+      content: FILE.replace('Run the pipeline', 'Run \ud800the pipeline'),
+    })
+    expect(body.status).toBe(400)
+    expect(await errorsOf(body)).toEqual([
+      [
+        'body.content',
+        'is not text the service can keep as it was sent: a character is half of a pair',
+      ],
+    ])
+    // A whole pair is text like any other, and a null character is a byte like any other in a file.
+    const fine = await post(app, {
+      path: PATH,
+      content: FILE.replace('Run the pipeline', 'Run \u0000💶 the pipeline'),
+    })
+    expect(fine.status).toBe(201)
+    expect(new TextDecoder().decode(documents.calls.create[0]?.input.content)).toContain('\u0000💶')
+    expect(documents.calls.create).toHaveLength(1)
+  })
+
   test('refuses a body that does not match the schema, field by field', async () => {
     const { app, documents } = createTestApp()
     const cases: [unknown, string][] = [
@@ -723,6 +748,56 @@ describe('creating a document as multipart', () => {
     })
     expect(noBoundary.status).toBe(400)
   })
+
+  test('reads the media type whatever its case is, as the names of media types are case-insensitive', async () => {
+    // Found in the review of R1.4. RFC 9110, section 8.3.1: `Multipart/Form-Data` is `multipart/form-data`. Both were answered with a 415.
+    const { app, documents } = createTestApp()
+    const response = await rawMultipart(
+      app,
+      [
+        '--BOUNDARY',
+        'Content-Disposition: form-data; name="path"',
+        '',
+        'applications/checkout/runbooks/report.csv',
+        '--BOUNDARY',
+        'Content-Disposition: form-data; name="header"',
+        '',
+        JSON.stringify(HEADER),
+        '--BOUNDARY',
+        'Content-Disposition: form-data; name="file"',
+        'Content-Type: text/csv',
+        '',
+        'day,amount',
+        '--BOUNDARY--',
+        '',
+      ].join('\n'),
+      '\r\n',
+      { 'Content-Type': 'Multipart/Form-Data; boundary=BOUNDARY', ...asAlice() },
+    )
+    expect(response.status).toBe(201)
+    const json = await app.request('/v1/documents', {
+      method: 'POST',
+      headers: { 'Content-Type': 'Application/JSON', ...asAlice() },
+      body: JSON.stringify({ path: PATH, content: FILE }),
+    })
+    expect(json.status).toBe(201)
+    // The routes of the clients and of the collections read one media type, without regard to its case too.
+    const collection = await app.request('/v1/collections', {
+      method: 'POST',
+      headers: { 'Content-Type': 'Application/JSON', ...asAlice() },
+      body: '{}',
+    })
+    expect(collection.status).toBe(400)
+    expect((await errorsOf(collection)).map(([path]) => path)).toContain('body.kind')
+    // A media type that is not read is still refused, whatever its case.
+    const text = await app.request('/v1/documents', {
+      method: 'POST',
+      headers: { 'Content-Type': 'Text/Plain', ...asAlice() },
+      body: FILE,
+    })
+    expect(text.status).toBe(415)
+    expect(documents.calls.create).toHaveLength(2)
+  })
 })
 
 describe('the limit of a request body', () => {
@@ -963,6 +1038,41 @@ describe('resolving a reference', () => {
       expect(found.etag).toBe(`"${ID}-r1"`)
     }
     expect(documents.calls.resolve.at(-1)).toBe('applications/checkout/prd/v1.md')
+  })
+
+  test('leaves a fragment out of the reference, since it names a part of the document', async () => {
+    // Found in the review of R1.4. A header may refer to a document as `<path>#goals`, and the module found it; the route answered 404 for the same reference.
+    const { app, documents } = createTestApp()
+    documents.add(aDocument())
+    for (const [reference, by] of [
+      [`${ID}#goals`, 'id'],
+      ['/applications/checkout/prd/checkout-v2.md#goals', 'path'],
+    ] as const) {
+      const response = await app.request(`/v1/resolve?reference=${encodeURIComponent(reference)}`, {
+        headers: asAlice(),
+      })
+      expect(response.status, reference).toBe(200)
+      expect(((await response.json()) as { resolved_by: string }).resolved_by, reference).toBe(by)
+    }
+    // A reference that is only a fragment names a part of no document in particular.
+    const only = await app.request('/v1/resolve?reference=%23goals', { headers: asAlice() })
+    expect(only.status).toBe(404)
+  })
+
+  test('refuses a reference with a null character, before the service is asked', async () => {
+    // Found in the review of R1.4. PostgreSQL refuses a null character in a comparison, and the answer was a 500.
+    // Half of a surrogate pair cannot travel in a URL, so it is refused by the schema alone (test/unit/documents.test.ts).
+    const { app, documents } = createTestApp()
+    documents.add(aDocument())
+    const response = await app.request(
+      '/v1/resolve?reference=applications%2Fcheckout%2Fprd%2F%00.md',
+      { headers: asAlice() },
+    )
+    expect(response.status).toBe(400)
+    expect(await errorsOf(response)).toEqual([
+      ['query.reference', 'contains a null character, which cannot be stored'],
+    ])
+    expect(documents.calls.resolve).toEqual([])
   })
 
   test('a path names the document that has it before the one that had it', async () => {

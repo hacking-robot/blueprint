@@ -5,6 +5,7 @@ import {
   effectiveHeaderSchemas,
 } from '../markdown/header/schema'
 import type { ProblemIssue } from './problems'
+import { storable, wholeCharacters } from './text'
 
 /**
  * What a document is, for the API and for the store (prd.md, section 6 and
@@ -362,9 +363,10 @@ export type CreatedDocument = { document: DocumentView; warnings: readonly Heade
 export const createDocumentRequest = z
   .strictObject({
     path: documentPath,
-    content: z
-      .string()
-      .describe('The file, as text. A Markdown document is the whole file, its header included.'),
+    // Text that becomes the bytes of a file: half of a surrogate pair would be stored as another character (found in the review of R1.4).
+    content: wholeCharacters(z.string()).describe(
+      'The file, as text. A Markdown document is the whole file, its header included.',
+    ),
     header: z
       .unknown()
       .optional()
@@ -374,14 +376,19 @@ export const createDocumentRequest = z
   })
   .meta({ ref: 'CreateDocumentRequest' })
 
-/** The one thing a document is resolved by (FR-D8): its id, its path, or one of its former paths. */
-export const documentReference = z
-  .string()
-  .min(1, 'is empty')
-  .max(MAX_PATH_LENGTH + 1)
-  .describe(
-    'A document id, its path, or a former path of it. A path may start with a slash, as a header writes it.',
-  )
+/**
+ * The one thing a document is resolved by (FR-D8): its id, its path, or one of
+ * its former paths. A text the store could not compare it with is refused
+ * before it is asked for.
+ */
+export const documentReference = storable(
+  z
+    .string()
+    .min(1, 'is empty')
+    .max(MAX_PATH_LENGTH + 1),
+).describe(
+  'A document id, its path, or a former path of it. A path may start with a slash, as a header writes it, and anything from a # on is left out: it names a part of the document.',
+)
 
 /** How a reference was resolved. */
 export const resolvedBy = ['id', 'path', 'alias'] as const
@@ -402,10 +409,12 @@ export const resolvedDocumentSchema = z
 /** The answer of a resolution. */
 export type ResolvedDocument = { document: DocumentView; resolved_by: ResolvedBy }
 
-/** A reference a client sends, for the service: its id when it is written as one, and otherwise a path without its leading slash. */
+/** A reference a client sends, for the service: its id when it is written as one, and otherwise a path without its leading slash. A `#fragment` names a part of the document and is left out. */
 export function referenceIn(reference: string): { id: string } | { path: string } {
-  if (UUID.test(reference)) return { id: reference.toLowerCase() }
-  return { path: reference.startsWith('/') ? reference.slice(1) : reference }
+  const fragment = reference.indexOf('#')
+  const target = fragment === -1 ? reference : reference.slice(0, fragment)
+  if (UUID.test(target)) return { id: target.toLowerCase() }
+  return { path: target.startsWith('/') ? target.slice(1) : target }
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i

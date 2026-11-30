@@ -114,11 +114,19 @@ export const documentVersions = pgTable(
  *
  * An alias names one document. What becomes of the alias of a document when
  * another takes the path it once had is decided in R1.6, which writes them.
+ *
+ * The document is indexed: every read of a document asks for its former paths
+ * by its id, and without the index that read scanned the whole table, however
+ * few aliases the document had (found in the review of R1.4).
  */
-export const documentAliases = pgTable('document_aliases', {
-  alias: text('alias').primaryKey(),
-  documentId: uuid('document_id')
-    .notNull()
-    .references(() => documents.id),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
-})
+export const documentAliases = pgTable(
+  'document_aliases',
+  {
+    alias: text('alias').primaryKey(),
+    documentId: uuid('document_id')
+      .notNull()
+      .references(() => documents.id),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+  },
+  (table) => [index('document_aliases_document_idx').on(table.documentId)],
+)

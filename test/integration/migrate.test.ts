@@ -22,7 +22,7 @@ describe('database migrations', () => {
         { extname: 'vector', extversion: '0.8.7' },
       ])
 
-      // The second migration creates the tables of the principals, the third that of the collections, and the fourth those of the documents and of the queue.
+      // The second migration creates the tables of the principals, the third that of the collections, and the fourth those of the documents and of the queue. The fifth adds an index.
       const tables = await pool.query(
         "select table_name from information_schema.tables where table_schema = 'public' order by table_name",
       )
@@ -127,6 +127,16 @@ describe('database migrations', () => {
         "select conname from pg_constraint where conrelid = 'document_versions'::regclass and contype = 'p'",
       )
       expect(versionKey.rows).toEqual([{ conname: 'document_versions_document_id_revision_pk' }])
+      // The former paths of a document are found by its id without scanning the table. The fifth migration adds the index.
+      const aliasIndexes = await pool.query(
+        "select indexname, indexdef from pg_indexes where tablename = 'document_aliases' order by indexname",
+      )
+      expect(
+        aliasIndexes.rows.map((row) => [row.indexname, /\(document_id\)/i.test(row.indexdef)]),
+      ).toEqual([
+        ['document_aliases_document_idx', true],
+        ['document_aliases_pkey', false],
+      ])
       // A worker asks for the pending jobs whose time has come.
       const jobIndexes = await pool.query(
         "select indexname, indexdef from pg_indexes where tablename = 'jobs' order by indexname",
@@ -153,9 +163,9 @@ describe('database migrations', () => {
 
       const applied = () =>
         pool.query('select hash from drizzle.__drizzle_migrations order by id').then((r) => r.rows)
-      expect(await applied()).toHaveLength(4)
+      expect(await applied()).toHaveLength(5)
       await runMigrations(pool)
-      expect(await applied()).toHaveLength(4)
+      expect(await applied()).toHaveLength(5)
     } finally {
       await pool.end()
       await container.stop()

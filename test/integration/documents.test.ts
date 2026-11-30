@@ -3,7 +3,7 @@ import { PostgreSqlContainer, type StartedPostgreSqlContainer } from '@testconta
 import { pino } from 'pino'
 import { createApp } from '../../src/app'
 import type { Principal } from '../../src/domain/auth/principal'
-import { etagOf } from '../../src/domain/documents'
+import { etagOf, type NewDocument } from '../../src/domain/documents'
 import { Problem } from '../../src/domain/problems'
 import { type AuthService, createAuthService } from '../../src/services/auth/service'
 import {
@@ -802,6 +802,106 @@ describe('documents against PostgreSQL and the object store', () => {
     expect(event.detail).toMatchObject({ approved_by: 'alice' })
   })
 
+  test('text the store cannot keep is refused with a 422 or a 400, and nothing reaches the store', async () => {
+    // Found in the review of R1.4. The header module accepted a null character and half of a surrogate pair. PostgreSQL refuses the first in a column and in JSON, so each of these writes was a 500.
+    const HALF = 'is not text the service can keep as it was sent: a character is half of a pair'
+    const NULL = 'has a null character, which cannot be stored'
+    const before = await documentEvents()
+    const refused = async (input: NewDocument) => {
+      let thrown: unknown
+      try {
+        await documents.create(input, alice, nextRequest())
+      } catch (error) {
+        thrown = error
+      }
+      expect(thrown).toBeInstanceOf(Problem)
+      expect(thrown).toMatchObject({ status: 422 })
+      return (thrown as Problem).issues
+    }
+    // In a file: a null character in a field, written as an escape of YAML.
+    const inTitle = markdown('A runbook.').replace(
+      'title: "Reconcile payments"',
+      'title: "Reconcile \\0 payments"',
+    )
+    expect(await refused({ path: pathOf('null-title'), content: encode(inTitle) })).toEqual([
+      { path: 'title', message: NULL, line: 2, column: 1 },
+    ])
+    // In a reference of a file: the question the module asks of the store was what failed.
+    expect(
+      await refused({
+        path: pathOf('null-reference'),
+        content: encode(markdown('A runbook.', { header: 'related: ["a\\0b.md"]' })),
+      }),
+    ).toEqual([{ path: 'related.0', message: NULL, line: 7, column: 11 }])
+    // In a header sent as JSON: half of a pair in a field, and a null character under x_.
+    const csv = 'a,amount\n1,2\n'
+    expect(
+      await refused({
+        path: 'applications/checkout/runbooks/lone-title.csv',
+        content: encode(csv),
+        header: { ...headerOnly, title: 'a\ud800b' },
+      }),
+    ).toEqual([{ path: 'title', message: HALF }])
+    expect(
+      await refused({
+        path: 'applications/checkout/runbooks/lone-reference.csv',
+        content: encode(csv),
+        header: { ...headerOnly, related: ['a\ud800b.md'] },
+      }),
+    ).toEqual([{ path: 'related.0', message: HALF }])
+    expect(
+      await refused({
+        path: 'applications/checkout/runbooks/null-note.csv',
+        content: encode(csv),
+        header: { ...headerOnly, x_note: { k: 'a\u0000b' } },
+      }),
+    ).toEqual([{ path: 'x_note.k', message: NULL }])
+    expect(await documentEvents()).toBe(before)
+    const written = await database.pool.query(
+      "select count(*)::int as n from documents where path ~ '(null-|lone-)'",
+    )
+    expect(written.rows[0].n).toBe(0)
+
+    // A null character in the body of a file is a byte like any other, and a whole pair is a character like any other.
+    const text = await documents.create(
+      {
+        path: 'applications/checkout/runbooks/null-body.txt',
+        content: encode('a\u0000💶b\n'),
+        header: headerOnly,
+      },
+      alice,
+      nextRequest(),
+    )
+    expect(await storedBytes(text.document.sha256)).toEqual(copy(encode('a\u0000💶b\n')))
+    const inMarkdown = await documents.create(
+      { path: pathOf('null-body'), content: encode(markdown('Before \u0000 after. 💶')) },
+      alice,
+      nextRequest(),
+    )
+    expect(afterHeader(await storedBytes(inMarkdown.document.sha256))).toEqual(
+      afterHeader(encode(markdown('Before \u0000 after. 💶'))),
+    )
+
+    // Over HTTP. A file sent as JSON with half of a pair in it would be stored changed, and was.
+    const body = await post(app, {
+      path: pathOf('lone-body'),
+      content: markdown('Run \ud800the job.'),
+    })
+    expect(body.status).toBe(400)
+    expect((await problemOf(body)).errors).toEqual([{ path: 'body.content', message: HALF }])
+    // A reference with a null character made the comparison in the store fail.
+    const reference = await app.request(
+      '/v1/resolve?reference=applications%2Fcheckout%2Fprd%2F%00.md',
+      { headers: asAlice() },
+    )
+    expect(reference.status).toBe(400)
+    // The API names a fault of a request field in its own words, which are those of the collections since R1.3.
+    expect((await problemOf(reference)).errors).toEqual([
+      { path: 'query.reference', message: 'contains a null character, which cannot be stored' },
+    ])
+    expect(await documentEvents()).toBe(before + 2)
+  })
+
   // ---- Files that are not Markdown ----
 
   test('a text file takes the header sent as JSON and stores its bytes as they came', async () => {
@@ -912,6 +1012,12 @@ describe('documents against PostgreSQL and the object store', () => {
     expect(await documents.resolve(id.toUpperCase())).toMatchObject({ resolved_by: 'id' })
     expect(await documents.resolve(pathOf('moved'))).toMatchObject({ resolved_by: 'path' })
     expect(await documents.resolve(`/${pathOf('moved')}`)).toMatchObject({ resolved_by: 'path' })
+    // A fragment names a part of the document and is left out. Found in the review of R1.4: it was looked up as part of the path, and the document was not found.
+    expect(await documents.resolve(`${id}#goals`)).toMatchObject({ resolved_by: 'id' })
+    expect(await documents.resolve(`/${pathOf('moved')}#goals`)).toMatchObject({
+      resolved_by: 'path',
+    })
+    expect(await documents.resolve('#goals')).toBeUndefined()
     // R1.6 writes a document's former paths when it moves; until then the row is written as that slice will write it.
     await database.pool.query(
       'insert into document_aliases (alias, document_id, created_at) values ($1, $2, now())',
@@ -1175,9 +1281,50 @@ describe('documents against PostgreSQL and the object store', () => {
     expect(resolved.status).toBe(200)
     expect(((await resolved.json()) as { resolved_by: string }).resolved_by).toBe('path')
     expect(resolved.headers.get('Location')).toBe(`/v1/documents/${document.id}`)
+    // The same document by a reference with a fragment, as a header writes one.
+    const withFragment = await app.request(
+      `/v1/resolve?reference=${encodeURIComponent(`${document.id}#goals`)}`,
+      { headers: asAlice() },
+    )
+    expect(withFragment.status).toBe(200)
+    expect(((await withFragment.json()) as { resolved_by: string }).resolved_by).toBe('id')
 
     const missing = await app.request(`/v1/documents/${MISSING_ID}`, { headers: asAlice() })
     expect(missing.status).toBe(404)
+  })
+
+  test('a document is read whatever the case of the media type it is sent in', async () => {
+    // Found in the review of R1.4. RFC 9110, section 8.3.1: the names of media types are case-insensitive, and `Multipart/Form-Data` and `Application/JSON` were answered with a 415.
+    const file = markdown('A runbook.')
+    const boundary = '73532303241608'
+    const body = [
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="path"',
+      '',
+      pathOf('upper-multipart'),
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="file"',
+      'Content-Type: text/markdown',
+      '',
+      file,
+      `--${boundary}--`,
+      '',
+    ].join('\r\n')
+    const multipart = await app.request('/v1/documents', {
+      method: 'POST',
+      headers: { ...asAlice(), 'Content-Type': `Multipart/Form-Data; boundary=${boundary}` },
+      body,
+    })
+    expect(multipart.status).toBe(201)
+    const { document } = (await multipart.json()) as { document: { sha256: string } }
+    expect(afterHeader(await storedBytes(document.sha256))).toEqual(afterHeader(encode(file)))
+
+    const json = await app.request('/v1/documents', {
+      method: 'POST',
+      headers: { ...asAlice(), 'Content-Type': 'Application/JSON' },
+      body: JSON.stringify({ path: pathOf('upper-json'), content: file }),
+    })
+    expect(json.status).toBe(201)
   })
 
   test('a service client without docs:write is refused before the service is asked', async () => {

@@ -8,7 +8,7 @@ owners: [blueprint]
 authors: [david]
 created: 2026-11-29
 updated: 2026-11-29
-revision: 13
+revision: 14
 tags: [plan, releases, roadmap, blueprint]
 classification: internal
 summary: >-
@@ -32,7 +32,7 @@ Requirements are in [prd.md](prd.md), the design in [architecture.md](architectu
 | Release | State on 2026-11-29 |
 |---|---|
 | R0, the skeleton | Built, committed and pushed on 2026-11-29 (`77c8abd`). The CI workflow was green on its first run on GitHub |
-| R1, Store | Started on 2026-11-29. R1.1, principals, is built and pushed (`a09fad9`), and the CI workflow was green on it. R1.2, the header module, and R1.D1, the home of the documentation, are pushed as `8c14400`, and the CI workflow was green on it. R1.2 and R1.D1 were reviewed on 2026-11-29: the defects of R1.2 are fixed and pushed as `036657f`, and those of R1.D1 as `b572440`, each with a test for each and the CI workflow green. R1.3, collections, is pushed as `1265a16`, and the CI workflow was green on it. It was reviewed on 2026-11-29 as well, and the fixes of its review are pushed as `82863c4`, with the CI workflow green on it. R1.4, documents, is built on 2026-11-29 and not committed yet (tasks.md, Now). The other slices are open |
+| R1, Store | Started on 2026-11-29. R1.1, principals, is built and pushed (`a09fad9`), and the CI workflow was green on it. R1.2, the header module, and R1.D1, the home of the documentation, are pushed as `8c14400`, and the CI workflow was green on it. R1.2 and R1.D1 were reviewed on 2026-11-29: the defects of R1.2 are fixed and pushed as `036657f`, and those of R1.D1 as `b572440`, each with a test for each and the CI workflow green. R1.3, collections, is pushed as `1265a16`, and the CI workflow was green on it. It was reviewed on 2026-11-29 as well, and the fixes of its review are pushed as `82863c4`, with the CI workflow green on it. R1.4, documents, is pushed as `d8d301d`, with the CI workflow green on it. It was reviewed on 2026-11-29 against that commit: four defects and three smaller ones are fixed in the working tree, not committed (tasks.md, Now), and the fixes touch the header module of R1.2 and the middleware of the routes of R1.1, each said so in tasks.md. The other slices are open |
 | R2, Retrieve | Not started |
 | R3, Connect | Not started |
 

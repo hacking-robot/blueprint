@@ -945,6 +945,37 @@ describe('keys that start with x_', () => {
   })
 })
 
+describe('a text the service cannot store', () => {
+  const NULL = 'has a null character, which cannot be stored'
+  const HALF = 'is not text the service can keep as it was sent: a character is half of a pair'
+  const KEY = 'has a key with a null character or half of a surrogate pair, which cannot be stored'
+
+  test('is refused wherever a header sent as JSON holds one, by its field', async () => {
+    // Found in the review of R1.4. JSON carries both, and PostgreSQL refuses the first in a column and in JSON: the write was a 500.
+    const object: unknown = JSON.parse(
+      '{"title":"a\\u0000b","type":"runbook","collection":"applications/checkout","owners":["a"],"runbook":{},"summary":"a\\ud800b","milestone":"v\\ud83d","links":[{"url":"https://example.org","title":"a\\u0000b"}],"related":["a\\ud800b.md"],"x_n":{"k\\u0000ey":"a\\ud800b"}}',
+    )
+    expect(await refusals(object)).toEqual([
+      ['links.0.title', NULL],
+      ['milestone', HALF],
+      ['related.0', HALF],
+      ['summary', HALF],
+      ['title', NULL],
+      ['x_n', KEY],
+      ['x_n.k\u0000ey', HALF],
+    ])
+    // Like every rule that spans fields, this one runs once the schema has passed: a misspelt field is reported in its round, and these in the next.
+    expect(
+      (await refusals({ ...(object as Object), statu: 'draft' })).map(([path]) => path),
+    ).toEqual(['statu'])
+    // A whole pair, such as an emoji, is text like any other.
+    expect(await accepted({ ...SHORTEST.runbook, title: '💶', milestone: '💶' })).toMatchObject({
+      title: '💶',
+      milestone: '💶',
+    })
+  })
+})
+
 describe('the schema version', () => {
   test('is 1 when the header does not say', async () => {
     expect((await accepted(PRD)).schema_version).toBe(1)

@@ -602,6 +602,66 @@ describe('where an issue says it is', () => {
     expect(({} as { theTop?: unknown }).theTop).toBeUndefined()
   })
 
+  test('is the field that holds a text the service cannot store, wherever a header holds one', async () => {
+    // Found in the review of R1.4. The YAML reader keeps a null character and half of a surrogate pair, and nothing refused them: the first write then failed in the store, with a 500.
+    const HALF = 'is not text the service can keep as it was sent: a character is half of a pair'
+    const KEY =
+      'has a key with a null character or half of a surrogate pair, which cannot be stored'
+    const text = MINIMAL_DOCUMENT.replace(
+      'title: "Reconcile payments"',
+      'title: "Reconcile \\0 payments"',
+    ).replace(
+      'owners: [payments-platform]\n',
+      [
+        'owners: [payments-platform]',
+        'summary: "Half of a pair: \\ud800"',
+        'links:',
+        '  - url: https://example.org',
+        '    title: "a\\0b"',
+        'related: ["a\\ud800b.md"]',
+        'x_notes:',
+        '  "k\\0ey": "a\\ud800b"',
+        '',
+      ].join('\n'),
+    )
+    const issues = await refusals(text)
+    // In a field, in the title of a link, in a reference, under x_ as a value and as a key: all in one round, from the first line to the last.
+    expect(issues.map(({ path, message }) => [path, message])).toEqual([
+      ['title', 'has a null character, which cannot be stored'],
+      ['summary', HALF],
+      ['links.0.title', 'has a null character, which cannot be stored'],
+      ['related.0', HALF],
+      ['x_notes', KEY],
+      ['x_notes.k\u0000ey', HALF],
+    ])
+    expect(at(issues)).toEqual([
+      points(text, 'title:'),
+      points(text, 'summary:'),
+      points(text, 'title: "a'),
+      // An item of a list is where the item stands, and a key in double quotes where the quotes start.
+      points(text, '"a\\ud800b.md"'),
+      points(text, 'x_notes:'),
+      points(text, '"k\\0ey":'),
+    ])
+    // Like every rule that spans fields, this one runs once the schema has passed: a misspelt field is reported in its round, and these in the next.
+    expect(
+      (
+        await refusals(
+          text.replace('owners: [payments-platform]', 'owners: [payments-platform]\nstatu: draft'),
+        )
+      ).map(({ path }) => path),
+    ).toEqual(['statu'])
+    // A null character written as a byte in the file, not as an escape, is refused the same way.
+    expect(
+      fields(
+        await refusals(MINIMAL_DOCUMENT.replace('Reconcile payments', 'Reconcile \u0000 payments')),
+      ),
+    ).toEqual([['title', ...points(MINIMAL_DOCUMENT, 'title:')]])
+    // A whole pair, such as an emoji, is text like any other.
+    const emoji = MINIMAL_DOCUMENT.replace('Reconcile payments', 'Reconcile 💶 payments')
+    expect((await accepted(emoji)).header.title).toBe('Reconcile 💶 payments')
+  })
+
   test('is the first line of the file for a field that is missing', async () => {
     const noOwners = MINIMAL_DOCUMENT.replace('owners: [payments-platform]\n', '')
     expect(fields(await refusals(noOwners))).toEqual([['owners', 1, 1]])

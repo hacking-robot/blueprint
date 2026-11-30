@@ -260,6 +260,17 @@ describe('the document_aliases table', () => {
     expect(primaryKeyOf(documentAliases)).toEqual(['alias'])
     expect(foreignKeysOf(documentAliases)).toEqual([['document_id', 'documents', 'id']])
   })
+
+  test('is indexed by its document, which every read of a document asks by', () => {
+    // Found in the review of R1.4: the table had only the key of the alias, so the read scanned the whole table, however few aliases a document had.
+    const indexes = indexesOf(documentAliases)
+    expect(indexes).toHaveLength(1)
+    expect(indexes[0]?.name).toBe('document_aliases_document_idx')
+    expect(indexes[0]?.unique).toBe(false)
+    expect(indexes[0]?.columns.map((column) => (column as { name: string }).name)).toEqual([
+      'document_id',
+    ])
+  })
 })
 
 describe('the jobs table', () => {

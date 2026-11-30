@@ -38,8 +38,9 @@ export function onInvalid<T, P extends string, Target extends keyof ValidationTa
   }
 }
 
-const JSON_TYPE = /^application\/(?:[\w.+-]+\+)?json\b/
-const MULTIPART_TYPE = /^multipart\/form-data\b/
+// The names of media types are case-insensitive (RFC 9110, section 8.3.1): a client may send `Multipart/Form-Data` or `Application/JSON`.
+const JSON_TYPE = /^application\/(?:[\w.+-]+\+)?json\b/i
+const MULTIPART_TYPE = /^multipart\/form-data\b/i
 const WITHOUT_BODY = new Set(['GET', 'HEAD', 'OPTIONS'])
 
 /** For a route that reads a body: anything but JSON is refused before the body is parsed. */

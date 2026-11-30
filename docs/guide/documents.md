@@ -250,6 +250,28 @@ Content-Type: application/json
 
 `resolved_by` says what the reference was: `id`, `path` or `alias`. A reference that names no document gets a 404.
 
+A reference may end in a fragment, as a link in a document does. The fragment names a part of the document, so it is left out and the document is found:
+
+```http
+GET /v1/resolve?reference=/applications/checkout/runbooks/deploy.md#goals
+Authorization: Bearer <token>
+```
+
+```http
+200 OK
+Location: /v1/documents/<deploy.id>
+ETag: "<deploy.id>-r1"
+Content-Type: application/json
+
+{
+  "document": {
+    "id": "<deploy.id>",
+    "revision": 1
+  },
+  "resolved_by": "path"
+}
+```
+
 ## 6. A path names one document
 
 A second document at the path of the first is refused, and the first is not changed:
@@ -384,7 +406,41 @@ Content-Type: application/problem+json
 }
 ```
 
-Two more rules are checked against what exists. A header that names a collection that does not exist is refused, and a new document cannot be placed in an archived collection. Archiving the collection:
+Two more rules are checked against what exists. A header that names a collection that does not exist is refused, at the field that names it:
+
+```http
+POST /v1/documents
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{
+  "path": "applications/checkout-eu/runbooks/rollback.md",
+  "content": "---\ntitle: \"Roll back checkout in Europe\"\ntype: runbook\ncollection: applications/checkout-eu\nowners: [payments-platform]\nrunbook: {}\n---\n"
+}
+```
+
+```http
+422 Unprocessable Entity
+Content-Type: application/problem+json
+
+{
+  "type": "https://blueprint.example/problems/validation",
+  "title": "Header validation failed",
+  "status": 422,
+  "errors": [
+    {
+      "path": "collection",
+      "message": "names a collection that does not exist: applications/checkout-eu",
+      "line": 4,
+      "column": 1
+    }
+  ],
+  "instance": "/v1/documents",
+  "request_id": "<unknown-collection.request.id>"
+}
+```
+
+And a new document cannot be placed in an archived collection. Archiving the collection:
 
 ```http
 DELETE /v1/collections/applications/checkout

@@ -310,7 +310,7 @@ export function documentRoutes(deps: { documents: DocumentService }): Hono<AppEn
     '/v1/resolve',
     describeRoute({
       summary: 'Resolve a reference to a document',
-      description: `Finds the document a reference names. A reference is the id of a document, its path, or a path it had before a move or a rename; a path may start with a slash, as a header writes it. The answer says which of the three it was. A document that is deleted is not found. ${needsRead}`,
+      description: `Finds the document a reference names. A reference is the id of a document, its path, or a path it had before a move or a rename; a path may start with a slash, as a header writes it. Anything from a # on is left out, since it names a part of the document. The answer says which of the three it was. A document that is deleted is not found. ${needsRead}`,
       tags: ['Documents'],
       security: anyCredentials,
       responses: {
@@ -323,7 +323,7 @@ export function documentRoutes(deps: { documents: DocumentService }): Hono<AppEn
           }),
         },
         400: problemResponseDocument(
-          'The reference is empty, or a parameter is not one the route reads.',
+          'The reference is empty, holds a null character or half of a surrogate pair, or a parameter is not one the route reads.',
         ),
         404: problemResponseDocument(
           'No document that is not deleted has this id, this path, or had it.',

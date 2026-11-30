@@ -103,9 +103,8 @@ function facetsOf(header: EffectiveHeader) {
 
 /** What the header module asks about a document reference: its id, or its absolute path, with any `#fragment` left out. A reference that is only a fragment names the document being written. */
 function askedOf(reference: string): { id: string } | { path: string } | undefined {
-  const fragment = reference.indexOf('#')
-  const target = fragment === -1 ? reference : reference.slice(0, fragment)
-  return target === '' ? undefined : referenceIn(target)
+  const target = referenceIn(reference)
+  return 'path' in target && target.path === '' ? undefined : target
 }
 
 /**

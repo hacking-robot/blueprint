@@ -13,6 +13,7 @@ import {
   slug,
   uniqueList,
 } from '../markdown/header/schema'
+import { storable } from './text'
 
 /**
  * What a collection is, for the API and for the store (prd.md, section 6 and
@@ -36,32 +37,6 @@ export const MAX_COLLECTION_LABELS = 50
 export const collectionSegment = z
   .enum(Object.values(collectionSegments))
   .describe('A kind of collection as a URL writes it: its address segment.')
-
-/**
- * Half of a surrogate pair, which is not a character. With the `u` flag the
- * expression reads the text by its characters: a whole pair, such as an emoji,
- * is one character outside the range, and only a half is matched.
- */
-const LONE_SURROGATE = /[\uD800-\uDFFF]/u
-
-/** Text the store can hold and give back as it was sent. */
-const storable = (schema: z.ZodString) =>
-  schema.check((ctx) => {
-    const value = ctx.value
-    if (value.includes('\u0000')) {
-      ctx.issues.push({
-        code: 'custom',
-        input: value,
-        message: 'contains a null character, which cannot be stored',
-      })
-    } else if (LONE_SURROGATE.test(value)) {
-      ctx.issues.push({
-        code: 'custom',
-        input: value,
-        message: 'is not text the service can keep as it was sent: a character is half of a pair',
-      })
-    }
-  })
 
 const name = storable(
   z
