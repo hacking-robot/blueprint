@@ -41,8 +41,8 @@ and `bun run compose:down` removes the containers and keeps their volumes.
 - [The developer guide](docs/guide/index.md) is for those who build on the API
   or on MCP. It starts with the [quick start](docs/guide/quick-start.md), from
   an empty checkout to the first calls, and has pages on
-  [collections](docs/guide/collections.md), [documents](docs/guide/documents.md)
-  and [versions](docs/guide/versions.md).
+  [collections](docs/guide/collections.md), [documents](docs/guide/documents.md),
+  [versions](docs/guide/versions.md) and [listing](docs/guide/listing.md).
 - [The user manual](docs/manual/index.md) is for the people who use the portal.
   It is written with the portal, screen by screen.
 - The API reference describes every operation with an example of a request and

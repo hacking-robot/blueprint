@@ -1,4 +1,7 @@
 import { describe, expect, test } from 'bun:test'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { PostgreSqlContainer } from '@testcontainers/postgresql'
 import pg from 'pg'
 import { runMigrations } from '../../src/storage/db/migrate'
@@ -22,7 +25,7 @@ describe('database migrations', () => {
         { extname: 'vector', extversion: '0.8.7' },
       ])
 
-      // The second migration creates the tables of the principals, the third that of the collections, and the fourth those of the documents and of the queue. The fifth adds an index.
+      // The second migration creates the tables of the principals, the third that of the collections, and the fourth those of the documents and of the queue. The fifth adds an index, and the sixth gives a document its milestone as a column and the listing its indexes.
       const tables = await pool.query(
         "select table_name from information_schema.tables where table_schema = 'public' order by table_name",
       )
@@ -93,21 +96,32 @@ describe('database migrations', () => {
         { contype: 'f', conname: 'audit_events_document_id_documents_id_fk' },
       ])
 
-      // A path is unique among the documents that are not deleted: the index has a condition. The collection is indexed for listing.
+      // A path is unique among the documents that are not deleted: the index has a condition. The collection is indexed, and the listing (R1.7) reads through six indexes more, none partial: the listing of an administrator reads the documents that are deleted through the same indexes. Sorted here, not by the database.
       const documentIndexes = await pool.query(
-        "select indexname, indexdef from pg_indexes where tablename = 'documents' order by indexname",
+        "select indexname, indexdef from pg_indexes where tablename = 'documents'",
       )
       expect(
-        documentIndexes.rows.map((row) => [
-          row.indexname,
-          /create unique index/i.test(row.indexdef),
-          / where /i.test(row.indexdef),
-        ]),
+        documentIndexes.rows
+          .map((row) => [
+            row.indexname,
+            /create unique index/i.test(row.indexdef),
+            / where /i.test(row.indexdef),
+          ])
+          .sort(),
       ).toEqual([
         ['documents_collection_idx', false, false],
+        ['documents_collection_updated_idx', false, false],
+        ['documents_labels_idx', false, false],
         ['documents_live_path_key', true, true],
+        ['documents_owners_idx', false, false],
+        ['documents_path_idx', false, false],
         ['documents_pkey', true, false],
+        ['documents_tags_idx', false, false],
+        ['documents_updated_idx', false, false],
       ])
+      // A folder is a range of paths compared by bytes: the index on the path is under the collation "C", whatever the collation of the database.
+      const pathIndex = documentIndexes.rows.find((row) => row.indexname === 'documents_path_idx')
+      expect(pathIndex?.indexdef).toMatch(/collate "C"/i)
       // Every document is in a collection, every version is of a document, every alias is of a document, and a version names a client that exists.
       const documentConstraints = await pool.query(
         `select conrelid::regclass::text as table, conname from pg_constraint
@@ -163,10 +177,98 @@ describe('database migrations', () => {
 
       const applied = () =>
         pool.query('select hash from drizzle.__drizzle_migrations order by id').then((r) => r.rows)
-      expect(await applied()).toHaveLength(5)
+      expect(await applied()).toHaveLength(6)
       await runMigrations(pool)
-      expect(await applied()).toHaveLength(5)
+      expect(await applied()).toHaveLength(6)
     } finally {
+      await pool.end()
+      await container.stop()
+    }
+  }, 120_000)
+
+  test('the sixth migration gives the documents that exist their milestone from their header, and the listing its indexes', async () => {
+    const container = await new PostgreSqlContainer('pgvector/pgvector:0.8.7-pg18-trixie').start()
+    const pool = new pg.Pool({ connectionString: container.getConnectionUri(), max: 2 })
+    // The migrations as they were before the listing, in a folder of their own.
+    const earlier = mkdtempSync(join(tmpdir(), 'blueprint-migrations-'))
+    const migrations = new URL('../../drizzle/', import.meta.url)
+    try {
+      const journal = JSON.parse(
+        readFileSync(new URL('meta/_journal.json', migrations)).toString(),
+      ) as { entries: { tag: string; when: number }[] }
+      const tags = journal.entries
+        .map((entry) => entry.tag)
+        .filter((tag) => !tag.startsWith('0005_'))
+      expect(tags).toHaveLength(5)
+      mkdirSync(join(earlier, 'meta'))
+      for (const tag of tags)
+        copyFileSync(new URL(`${tag}.sql`, migrations), join(earlier, `${tag}.sql`))
+      writeFileSync(
+        join(earlier, 'meta', '_journal.json'),
+        JSON.stringify({
+          ...journal,
+          entries: journal.entries.filter((entry) => tags.includes(entry.tag)),
+        }),
+      )
+      await runMigrations(pool, earlier)
+
+      // A collection and two documents, as the service wrote them before the listing: one header names a milestone, and one does not.
+      await pool.query(
+        `insert into collections (id, kind, slug, name, owners) values ('00000000-0000-0000-0000-0000000000c1', 'application', 'checkout', 'Checkout', '{a}')`,
+      )
+      const document = (id: string, path: string, header: string) =>
+        pool.query(
+          `insert into documents (id, collection_id, path, title, type, status, owners, tags, labels, classification, language, header, media_type, current_revision, current_sha256, current_size_bytes, created_at, updated_at)
+           values ($1, '00000000-0000-0000-0000-0000000000c1', $2, 'A document', 'prd', 'draft', '{a}', '{}', '{}', 'internal', 'en', $3::jsonb, 'text/markdown', 1, $4, 0, now(), now())`,
+          [id, path, header, '0'.repeat(64)],
+        )
+      await document(
+        '00000000-0000-7000-8000-000000000001',
+        'applications/checkout/prd/with.md',
+        '{"title": "A document", "milestone": "v2.1"}',
+      )
+      await document(
+        '00000000-0000-7000-8000-000000000002',
+        'applications/checkout/prd/without.md',
+        '{"title": "A document"}',
+      )
+      await expect(pool.query('select milestone from documents')).rejects.toThrow(/column/)
+      const before = await pool.query(
+        `select column_name from information_schema.columns where table_name = 'documents' and column_name = 'milestone'`,
+      )
+      expect(before.rows).toEqual([])
+
+      await runMigrations(pool)
+
+      // The column is there, and every document that exists took its value from its header.
+      expect(
+        (await pool.query('select path, milestone from documents order by path')).rows,
+      ).toEqual([
+        { path: 'applications/checkout/prd/with.md', milestone: 'v2.1' },
+        { path: 'applications/checkout/prd/without.md', milestone: null },
+      ])
+      const indexes = await pool.query(
+        "select indexname from pg_indexes where tablename = 'documents'",
+      )
+      expect(indexes.rows.map((row) => row.indexname).sort()).toEqual([
+        'documents_collection_idx',
+        'documents_collection_updated_idx',
+        'documents_labels_idx',
+        'documents_live_path_key',
+        'documents_owners_idx',
+        'documents_path_idx',
+        'documents_pkey',
+        'documents_tags_idx',
+        'documents_updated_idx',
+      ])
+      // Once more, nothing happens.
+      const applied = () =>
+        pool.query('select hash from drizzle.__drizzle_migrations order by id').then((r) => r.rows)
+      expect(await applied()).toHaveLength(6)
+      await runMigrations(pool)
+      expect(await applied()).toHaveLength(6)
+    } finally {
+      rmSync(earlier, { recursive: true, force: true })
       await pool.end()
       await container.stop()
     }

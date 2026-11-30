@@ -53,16 +53,8 @@ export const documentPath = z
       )
     }
     for (const segment of segments) {
-      if (segment.length > MAX_SEGMENT_LENGTH) {
-        return refuse(
-          `has a segment longer than ${MAX_SEGMENT_LENGTH} characters: "${segment.slice(0, 40)}…"`,
-        )
-      }
-      if (!SEGMENT.test(segment)) {
-        return refuse(
-          `has a segment that is not a name the service can keep: "${segment}". Use letters, digits, ".", "_" and "-", starting with a letter or a digit`,
-        )
-      }
+      const fault = segmentFault(segment)
+      if (fault !== undefined) return refuse(fault)
     }
     if (collectionAddressIn(segments.slice(0, 2).join('/')) === undefined) {
       return refuse(
@@ -85,6 +77,54 @@ export const documentPath = z
   .describe(
     'Where the document lives, without a leading slash: the address of its collection, then folders and the file, as applications/checkout/prd/checkout-v2.md. Unique among the documents that are not deleted.',
   )
+
+/** What is wrong with one segment of a path; `undefined` when a document can be kept under it. */
+function segmentFault(segment: string): string | undefined {
+  if (segment.length > MAX_SEGMENT_LENGTH) {
+    return `has a segment longer than ${MAX_SEGMENT_LENGTH} characters: "${segment.slice(0, 40)}…"`
+  }
+  if (!SEGMENT.test(segment)) {
+    return `has a segment that is not a name the service can keep: "${segment}". Use letters, digits, ".", "_" and "-", starting with a letter or a digit`
+  }
+  return undefined
+}
+
+/**
+ * The prefix of the path of a documents: what a folder is named by (FR-L1,
+ * FR-L7). The address of a collection (`applications/checkout`), a folder
+ * under it (`applications/checkout/prd`), or a folder deeper down. One segment
+ * alone names every collection of a kind (`applications`). A document is under
+ * a prefix when its path starts with the prefix and a slash, so that
+ * `applications/checkout` does not match `applications/checkout-v2`.
+ *
+ * A slash at the start and one at the end are tolerated, as a header writes a
+ * path, and mean nothing.
+ */
+export const pathPrefix = storable(
+  z.string().max(MAX_PATH_LENGTH, `is longer than ${MAX_PATH_LENGTH} characters`),
+)
+  .check((ctx) => {
+    const trimmed = ctx.value.replace(/^\//, '').replace(/\/$/, '')
+    if (trimmed === '') {
+      ctx.issues.push({ code: 'custom', input: ctx.value, message: 'is empty' })
+      return
+    }
+    for (const segment of trimmed.split('/')) {
+      const fault = segmentFault(segment)
+      if (fault !== undefined) {
+        ctx.issues.push({ code: 'custom', input: ctx.value, message: fault })
+        return
+      }
+    }
+  })
+  .describe(
+    'A folder, as the path of a document writes it, without the file: the address of a collection, applications/checkout, or a folder under it, applications/checkout/prd. A document is under a folder when its path starts with the folder, and those of every folder below are under it too.',
+  )
+
+/** The prefix as the service compares it: without the slash at either end. */
+export function prefixIn(path: string): string {
+  return path.replace(/^\//, '').replace(/\/$/, '')
+}
 
 // ---- The file ----
 

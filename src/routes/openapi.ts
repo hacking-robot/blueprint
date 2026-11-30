@@ -1,7 +1,11 @@
 import { resolver } from 'hono-openapi'
 import { z } from 'zod'
 import { cursorOf } from '../domain/cursor'
+import { checkedAgainst, requestExample } from '../domain/reference'
 import { withHeaderFields } from '../markdown/header'
+
+// For the routes, which give their parameters and bodies their examples.
+export { requestExample }
 
 const issueSchema = z.object({
   path: z.string(),
@@ -39,27 +43,6 @@ export function jsonContent(schema: z.ZodType, example?: unknown) {
       schema: resolver(schema),
       ...(example === undefined ? {} : { example }),
     },
-  }
-}
-
-/**
- * An example of a request: its body, or one of its parameters. It travels with
- * the schema, as JSON Schema `examples`, which is where the reference page
- * shows it from: the validator of a route describes the body again, and its
- * description replaces what `jsonContent` would say about that media type.
- */
-export function requestExample<T extends z.ZodType>(schema: T, example: unknown): T {
-  checkedAgainst(schema, example)
-  return schema.meta({ examples: [example] })
-}
-
-/** Stops the service when an example of the reference does not match its schema. */
-function checkedAgainst(schema: z.ZodType, example: unknown): void {
-  const checked = schema.safeParse(example)
-  if (!checked.success) {
-    throw new Error(
-      `An example in the reference does not match its schema: ${checked.error.message}`,
-    )
   }
 }
 
@@ -263,6 +246,36 @@ function documentAt(
   }
 }
 
+/** The document of the examples at its first revision: the one its read answers, and its page in the listing. */
+const DOCUMENT_FIRST = documentAt(
+  { revision: 1, written: CREATED_AT, updated: '2026-11-29T19:24:05Z' },
+  DOCUMENT_CONTENT,
+)
+
+/**
+ * The filters of the examples of the listing: what the table of the portal
+ * sends for the collection of the examples, the three statuses of its chip of
+ * active documents included. In the examples they leave the document of the
+ * examples alone.
+ */
+const LISTING_FILTERS = {
+  collection: 'applications/checkout',
+  path: 'applications/checkout',
+  type: ['prd', 'runbook'],
+  status: ['draft', 'in-review', 'approved'],
+  stage: 'not-started',
+  owner: 'payments-platform',
+  tag: 'checkout',
+  label: 'team=payments',
+  classification: 'confidential',
+  milestone: 'v2.1',
+  updated_after: '2026-11-01',
+  updated_before: '2026-12-01',
+  q: 'reconciliation',
+  include_deleted: 'false',
+  only_deleted: 'false',
+} as const
+
 /** A version of the document of the examples, as a list shows it. */
 function versionSummary(
   version: { revision: number; created_at: string },
@@ -352,10 +365,7 @@ export const EXAMPLES = {
    * examples, created by the client of the examples, at its first revision.
    * Its id is a UUIDv7, which carries the time of its creation.
    */
-  document: documentAt(
-    { revision: 1, written: CREATED_AT, updated: '2026-11-29T19:24:05Z' },
-    DOCUMENT_CONTENT,
-  ),
+  document: DOCUMENT_FIRST,
   /** The file of the first revision of the document of the examples, as the service stored it: what was sent, with the service fields stamped into its header. */
   documentContent: DOCUMENT_CONTENT,
   /** What creates the document of the examples, in the two ways a document can be sent. */
@@ -474,6 +484,43 @@ export const EXAMPLES = {
   },
   /** A reference to the document of the examples, as a header writes a path. */
   reference: '/applications/checkout/prd/checkout-v2.md',
+  /**
+   * A page of the listing: every filter the table of the portal sends, the
+   * count, and ten documents a page. The cursor is the one a page ends with
+   * that held a document updated after the document of the examples, so the
+   * page it asks for starts with that document. In the examples the filters
+   * leave that document alone, so the page holds it and the count is one.
+   */
+  listing: {
+    request: {
+      ...LISTING_FILTERS,
+      sort: 'updated:desc',
+      limit: 10,
+      cursor: cursorOf({
+        sort: 'updated:desc',
+        key: '2026-11-29T20:00:00.000Z',
+        id: 'ffffffff-7e41-9a6b-8f2d-ffffffffffff',
+      }),
+      count: 'true',
+    },
+    answer: {
+      documents: [{ ...DOCUMENT_FIRST, deleted_at: null }],
+      next_cursor: null,
+      count: 1,
+    },
+  },
+  /**
+   * The folders of the collection of the examples, under the filters of the
+   * listing: one, the folder of the document of the examples, since the
+   * filters leave that document alone.
+   */
+  folders: {
+    request: LISTING_FILTERS,
+    answer: {
+      path: 'applications/checkout',
+      folders: [{ path: 'applications/checkout/prd', count: 1 }],
+    },
+  },
 } as const
 
 export function problemContent() {

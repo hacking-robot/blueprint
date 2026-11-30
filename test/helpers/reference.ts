@@ -83,7 +83,8 @@ export function exampleOf(holder: WithExample, document: Json): Json | undefined
  * parameter replaced by what `standIns` holds for it and otherwise by its
  * example, followed by the examples of its query parameters. A test gives a
  * stand-in where an invented value would find nothing, such as the
- * identifier of a row.
+ * identifier of a row. A query parameter whose example is a list is sent once
+ * for each value, which is how a parameter that may repeat is written.
  */
 export function addressOf(
   operation: Operation,
@@ -103,7 +104,9 @@ export function addressOf(
         standIns[name] ?? encodeURIComponent(String(example)),
       )
     } else if (parameter.in === 'query') {
-      query.append(name, String(example))
+      for (const value of Array.isArray(example) ? example : [example]) {
+        query.append(name, String(value))
+      }
     }
   }
   const search = query.toString()

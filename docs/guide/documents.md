@@ -487,4 +487,4 @@ Content-Type: application/problem+json
 
 ## Where to go from here
 
-Replacing the content, changing the header and the history of versions are in [Versions](versions.md). Renaming, moving, deleting and restoring a document are in [Move, rename, delete and restore](lifecycle.md). The [collections](collections.md) page says what an archive means. The reference of the API describes every operation with an example: it is at `/docs` of the running service, <http://localhost:3000/docs>. The [guide](index.md) has the other pages as they are written.
+Replacing the content, changing the header and the history of versions are in [Versions](versions.md). Renaming, moving, deleting and restoring a document are in [Move, rename, delete and restore](lifecycle.md), and asking for the documents that meet filters is in [Listing](listing.md). The [collections](collections.md) page says what an archive means. The reference of the API describes every operation with an example: it is at `/docs` of the running service, <http://localhost:3000/docs>. The [guide](index.md) has the other pages as they are written.

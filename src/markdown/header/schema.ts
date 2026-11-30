@@ -137,8 +137,8 @@ export const collectionSlug = z
     'must be lowercase letters, digits and hyphens, starting with a letter or a digit, 63 characters at most',
   )
 
-/** A tag (prd.md, section 7.3): a letter or a digit first, then lowercase letters, digits, ":", "+", "#" or "-", in 63 characters at most. */
-const tag = z
+/** A tag (prd.md, section 7.3): a letter or a digit first, then lowercase letters, digits, ":", "+", "#" or "-", in 63 characters at most. Exported for the filter of the listing (R1.7), so that a tag the API accepts can be on a document. */
+export const tag = z
   .string()
   .regex(
     TAG,

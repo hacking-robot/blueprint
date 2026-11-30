@@ -26,6 +26,21 @@ import {
   type WrittenDocument,
 } from '../../domain/documents'
 import { newId } from '../../domain/ids'
+import {
+  cursorAfter,
+  type FolderList,
+  folderIn,
+  type ListDocumentsQuery,
+  type ListedDocument,
+  type ListedDocuments,
+  type ListFoldersQuery,
+  type ListingSort,
+  listingFilterIn,
+  NOT_A_CURSOR,
+  positionIn,
+  type SortableDocument,
+  sortIn,
+} from '../../domain/listing'
 import { type Problem, problems } from '../../domain/problems'
 import {
   type CollectionState,
@@ -70,6 +85,14 @@ import {
 import { isUniqueViolation } from '../../storage/db/errors'
 import type { Database, Executor } from '../../storage/db/index'
 import { enqueue } from '../../storage/db/jobs'
+import {
+  aliasesOf,
+  collectionIdsIn,
+  countDocuments,
+  type ListingWhere,
+  listDocuments,
+  listFolders,
+} from '../../storage/db/listing'
 import type { AuditDetail } from '../../storage/db/schema'
 
 export interface DocumentService {
@@ -85,6 +108,16 @@ export interface DocumentService {
   content(id: string): Promise<DocumentContent | undefined>
   /** The document a reference names: its id, its path, or a former path (FR-D8). */
   resolve(reference: string): Promise<ResolvedDocument | undefined>
+  /**
+   * One page of the listing (FR-L1, L3, L4, FR-L6): the documents that meet
+   * the filters, in the order asked for, from where the cursor says. The page,
+   * the former paths of its documents and the count are one reading of the
+   * store. A cursor that is none of this service, or one made for another
+   * order, is a 400.
+   */
+  list(query: ListDocumentsQuery): Promise<ListedDocuments>
+  /** The folders directly under a collection, or under one of its folders, each with the number of documents under it that meet the filters (FR-L7). */
+  folders(query: ListFoldersQuery): Promise<FolderList>
   /**
    * Replaces the file of a document, which makes a new version unless nothing
    * its author wrote differs from the current one (FR-D3, FR-V4).
@@ -170,6 +203,9 @@ export interface DocumentDependencies {
 /** A day, in milliseconds: the retention of a deleted document is counted in days. */
 const DAY_MS = 24 * 60 * 60 * 1000
 
+/** How a page of the listing reads the store: one snapshot for the page, for the former paths of its documents and for the count, so that a write landing in between is in none of them or in all. */
+const ONE_READING = { isolationLevel: 'repeatable read', accessMode: 'read only' } as const
+
 /** The file types whose file is not text, so that its bytes say what it is. */
 const KNOWN_BY_BYTES: ReadonlySet<string> = new Set(['pdf', 'docx', 'pptx', 'xlsx'])
 
@@ -215,6 +251,36 @@ function toView(record: DocumentRecord, aliases: readonly string[]): DocumentVie
   }
 }
 
+/** A document as a list shows it: the document, and when it was deleted. */
+function toListed(record: DocumentRecord, aliases: readonly string[]): ListedDocument {
+  return { ...toView(record, aliases), deleted_at: record.deletedAt?.toISOString() ?? null }
+}
+
+/**
+ * What the order of a listing reads in a document, from the columns the store
+ * compared it by. They are copied from the header on every write, so a cursor
+ * names the value the store holds and not one read from the JSON.
+ */
+function sortableOf(record: DocumentRecord): SortableDocument {
+  return {
+    path: record.path,
+    created_at: record.createdAt.toISOString(),
+    updated_at: record.updatedAt.toISOString(),
+    header: {
+      title: record.title,
+      type: record.type,
+      status: record.status,
+      stage: record.stage ?? null,
+      milestone: record.milestone ?? null,
+    },
+  }
+}
+
+/** A folder before another by the bytes of its name, as the store compares paths. */
+function byName(left: { name: string }, right: { name: string }): number {
+  return left.name < right.name ? -1 : left.name > right.name ? 1 : 0
+}
+
 function toVersionView(record: DocumentVersionRecord): VersionView {
   return {
     revision: record.revision,
@@ -236,6 +302,7 @@ function facetsOf(header: EffectiveHeader) {
     status: header.status,
     stage: header.stage ?? null,
     summary: header.summary ?? null,
+    milestone: header.milestone ?? null,
     owners: [...header.owners],
     tags: [...header.tags],
     labels: { ...header.labels },
@@ -1076,6 +1143,66 @@ export function createDocumentService(deps: DocumentDependencies): DocumentServi
       if (record === undefined) return undefined
       const resolved_by = 'id' in target ? 'id' : record.path === target.path ? 'path' : 'alias'
       return { document: await viewOf(db, record), resolved_by }
+    },
+
+    async list(query) {
+      const sort = sortIn(query.sort) as ListingSort
+      // The route has refused a sort it does not know; this reads it again only to know it.
+      const position = query.cursor === undefined ? undefined : positionIn(query.cursor, sort)
+      if (query.cursor !== undefined && position === undefined) {
+        // A cursor is the client's to send back, so it is read as anything a client could write: a value the store could not compare would be a 500.
+        throw problems.requestValidation([{ path: 'query.cursor', message: NOT_A_CURSOR }])
+      }
+      const filter = listingFilterIn(query)
+      const limit = query.limit ?? DEFAULT_PAGE_SIZE
+      const count = query.count === 'true'
+      return db.transaction(async (tx) => {
+        const where: ListingWhere = {
+          filter,
+          collectionIds:
+            filter.collections === undefined
+              ? undefined
+              : await collectionIdsIn(tx, filter.collections),
+        }
+        // One document more than the page holds says whether a page follows.
+        const rows = await listDocuments(tx, { where, sort, position, limit: limit + 1 })
+        const shown = rows.slice(0, limit)
+        const aliases = await aliasesOf(
+          tx,
+          shown.map((record) => record.id),
+        )
+        const last = shown.at(-1)
+        return {
+          documents: shown.map((record) => toListed(record, aliases.get(record.id) ?? [])),
+          next_cursor:
+            rows.length > limit && last !== undefined
+              ? cursorAfter(sort, sortableOf(last), last.id)
+              : null,
+          count: count ? await countDocuments(tx, where) : null,
+        }
+      }, ONE_READING)
+    },
+
+    async folders(query) {
+      const prefix = folderIn(query)
+      // The path of this query names the folder; the documents counted under it are those which meet the other filters.
+      const { path: _path, ...filter } = listingFilterIn(query)
+      return db.transaction(async (tx) => {
+        const where: ListingWhere = {
+          filter,
+          collectionIds:
+            filter.collections === undefined
+              ? undefined
+              : await collectionIdsIn(tx, filter.collections),
+        }
+        const rows = await listFolders(tx, prefix, where)
+        return {
+          path: prefix,
+          folders: rows
+            .sort(byName)
+            .map((row) => ({ path: `${prefix}/${row.name}`, count: row.count })),
+        }
+      }, ONE_READING)
     },
 
     async replace(id, replacement, by, requestId, ifMatch) {

@@ -2,6 +2,7 @@ import type { Principal } from '../../src/domain/auth/principal'
 import { cursorOf, valueInCursor } from '../../src/domain/cursor'
 import {
   collectionOf,
+  DEFAULT_PAGE_SIZE,
   type DocumentChanges,
   type DocumentView,
   etagOf,
@@ -19,6 +20,20 @@ import {
   type VersionView,
   type WrittenDocument,
 } from '../../src/domain/documents'
+import {
+  comesAfter,
+  compareUnder,
+  cursorAfter,
+  folderIn,
+  type ListDocumentsQuery,
+  type ListFoldersQuery,
+  type ListingFilter,
+  type ListingSort,
+  listingFilterIn,
+  NOT_A_CURSOR,
+  positionIn,
+  sortIn,
+} from '../../src/domain/listing'
 import { problems } from '../../src/domain/problems'
 import {
   type CollectionState,
@@ -55,6 +70,9 @@ export interface FakeDocumentCalls {
   versions: { id: string; page: { limit?: number; cursor?: string } | undefined }[]
   /** Every version asked for, by identifier and number, and whether its content was asked for. */
   version: [id: string, revision: number, content: boolean][]
+  /** Every query of the listing, and every query of the folders, as the route passed it. */
+  list: ListDocumentsQuery[]
+  folders: ListFoldersQuery[]
 }
 
 /** A version the stand-in holds: what its list answers, the header it had, and its file. */
@@ -103,6 +121,8 @@ export function fakeDocumentService(initial: readonly FakeDocument[] = []) {
   const rows = new Map<string, FakeDocument>()
   /** The documents that are deleted, by id. One of them is not found, as in the service. */
   const deleted = new Set<string>()
+  /** When each deleted document was deleted, for the listing of an administrator. */
+  const deletedAt = new Map<string, string>()
   const calls: FakeDocumentCalls = {
     create: [],
     get: [],
@@ -115,6 +135,8 @@ export function fakeDocumentService(initial: readonly FakeDocument[] = []) {
     restore: [],
     versions: [],
     version: [],
+    list: [],
+    folders: [],
   }
   const index: FakeIndex = { missing: new Set(), archived: new Set(), missingDocuments: new Set() }
   let counter = 0
@@ -123,11 +145,86 @@ export function fakeDocumentService(initial: readonly FakeDocument[] = []) {
   const add = (document: FakeDocument): FakeDocument => {
     rows.set(document.view.id, document)
     deleted.delete(document.view.id)
+    deletedAt.delete(document.view.id)
     return document
   }
   for (const document of initial) add(document)
 
   const live = (document: FakeDocument): boolean => !deleted.has(document.view.id)
+
+  /** Whether a document meets the filters of a listing, by the rules the store applies: any of the values of a filter sent more than once, and every label named. */
+  const meets = (document: FakeDocument, filter: ListingFilter): boolean => {
+    const { view } = document
+    const { header } = view
+    const isDeleted = deleted.has(view.id)
+    if (filter.deleted === 'exclude' && isDeleted) return false
+    if (filter.deleted === 'only' && !isDeleted) return false
+    if (
+      filter.collections !== undefined &&
+      !filter.collections.some(
+        (address) => !index.missing.has(address) && address === collectionOf(view.path),
+      )
+    ) {
+      return false
+    }
+    if (filter.path !== undefined && !view.path.startsWith(`${filter.path}/`)) return false
+    if (filter.types !== undefined && !filter.types.includes(header.type)) return false
+    if (filter.statuses !== undefined && !filter.statuses.includes(header.status)) return false
+    if (
+      filter.stages !== undefined &&
+      !(header.stage !== undefined && filter.stages.includes(header.stage))
+    ) {
+      return false
+    }
+    if (
+      filter.owners !== undefined &&
+      !filter.owners.some((owner) => header.owners.includes(owner))
+    )
+      return false
+    if (filter.tags !== undefined && !filter.tags.some((tag) => header.tags.includes(tag)))
+      return false
+    if (
+      filter.labels !== undefined &&
+      !filter.labels.every((label) =>
+        Object.entries(label).every(([key, value]) => header.labels[key] === value),
+      )
+    ) {
+      return false
+    }
+    if (
+      filter.classifications !== undefined &&
+      !filter.classifications.includes(header.classification)
+    ) {
+      return false
+    }
+    if (
+      filter.milestones !== undefined &&
+      !(header.milestone !== undefined && filter.milestones.includes(header.milestone))
+    ) {
+      return false
+    }
+    if (
+      filter.updatedAfter !== undefined &&
+      Date.parse(view.updated_at) < filter.updatedAfter.getTime()
+    )
+      return false
+    if (
+      filter.updatedBefore !== undefined &&
+      Date.parse(view.updated_at) >= filter.updatedBefore.getTime()
+    ) {
+      return false
+    }
+    if (filter.text !== undefined) {
+      const text = filter.text.toLowerCase()
+      if (
+        !header.title.toLowerCase().includes(text) &&
+        !(header.summary ?? '').toLowerCase().includes(text)
+      ) {
+        return false
+      }
+    }
+    return true
+  }
   const byPath = (path: string) =>
     [...rows.values()].find((document) => live(document) && document.view.path === path)
   const byAlias = (alias: string) =>
@@ -520,6 +617,7 @@ export function fakeDocumentService(initial: readonly FakeDocument[] = []) {
         )
       }
       deleted.add(id)
+      deletedAt.set(id, new Date().toISOString())
       return 'deleted'
     },
 
@@ -559,7 +657,66 @@ export function fakeDocumentService(initial: readonly FakeDocument[] = []) {
         found.view = { ...found.view, path }
       }
       deleted.delete(id)
+      deletedAt.delete(id)
       return { document: found.view }
+    },
+
+    async list(query) {
+      calls.list.push(query)
+      const sort = sortIn(query.sort) as ListingSort
+      const position = query.cursor === undefined ? undefined : positionIn(query.cursor, sort)
+      if (query.cursor !== undefined && position === undefined) {
+        throw problems.requestValidation([{ path: 'query.cursor', message: NOT_A_CURSOR }])
+      }
+      const matching = [...rows.values()].filter((document) =>
+        meets(document, listingFilterIn(query)),
+      )
+      const ordered = matching.sort((left, right) =>
+        compareUnder(sort, left.view, left.view.id, right.view, right.view.id),
+      )
+      const after =
+        position === undefined
+          ? ordered
+          : ordered.filter((document) =>
+              comesAfter(sort, document.view, document.view.id, position),
+            )
+      const limit = query.limit ?? DEFAULT_PAGE_SIZE
+      const shown = after.slice(0, limit)
+      const last = shown.at(-1)
+      return {
+        documents: shown.map((document) => ({
+          ...document.view,
+          deleted_at: deletedAt.get(document.view.id) ?? null,
+        })),
+        next_cursor:
+          after.length > limit && last !== undefined
+            ? cursorAfter(sort, last.view, last.view.id)
+            : null,
+        count: query.count === 'true' ? matching.length : null,
+      }
+    },
+
+    async folders(query) {
+      calls.folders.push(query)
+      const prefix = folderIn(query)
+      // The path of this query names the folder, and is no filter of the documents counted under it.
+      const { path: _path, ...filter } = listingFilterIn(query)
+      const counts = new Map<string, number>()
+      for (const document of rows.values()) {
+        if (!meets(document, filter) || !document.view.path.startsWith(`${prefix}/`)) continue
+        // A document in the folder itself has only its file name after the prefix, and makes no folder.
+        const rest = document.view.path.slice(prefix.length + 1)
+        if (!rest.includes('/')) continue
+        const name = rest.split('/')[0] as string
+        counts.set(name, (counts.get(name) ?? 0) + 1)
+      }
+      const byName = [...counts].sort(([left], [right]) =>
+        left < right ? -1 : left > right ? 1 : 0,
+      )
+      return {
+        path: prefix,
+        folders: byName.map(([name, count]) => ({ path: `${prefix}/${name}`, count })),
+      }
     },
   }
 

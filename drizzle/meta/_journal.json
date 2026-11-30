@@ -36,6 +36,13 @@
       "when": 1795999788028,
       "tag": "0004_document_aliases_document_index",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796046317382,
+      "tag": "0005_listing",
+      "breakpoints": true
     }
   ]
 }

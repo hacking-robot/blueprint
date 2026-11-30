@@ -185,15 +185,17 @@ describe('the reference', () => {
         { name: 'kind', in: 'path', example: 'prd' },
         { $ref: '#/components/parameters/Limit' },
         { name: 'q', in: 'query', schema: { examples: ['two words'] } },
+        // A parameter that may repeat has a list for its example, and is sent once per value.
+        { name: 'status', in: 'query', schema: { examples: [['draft', 'in-review']] } },
         // Without an example, a parameter adds nothing: the check of the reference names it first.
         { name: 'sort', in: 'query' },
       ],
     }
     expect(addressOf(list, '/v1/documents/{kind}', document)).toBe(
-      '/v1/documents/prd?limit=50&q=two+words',
+      '/v1/documents/prd?limit=50&q=two+words&status=draft&status=in-review',
     )
     expect(addressOf(list, '/v1/documents/{kind}', document, { kind: 'adr' })).toBe(
-      '/v1/documents/adr?limit=50&q=two+words',
+      '/v1/documents/adr?limit=50&q=two+words&status=draft&status=in-review',
     )
   })
 
@@ -267,7 +269,7 @@ describe('the reference', () => {
       }
     }
     // Every operation with an example of its answer: a 204 is its own example and adds none.
-    expect(checked).toBe(21)
+    expect(checked).toBe(23)
   })
 
   test('answers the multipart example with the shape of the answer when it is sent as multipart', async () => {

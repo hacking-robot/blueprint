@@ -163,6 +163,7 @@ describe('the documents table', () => {
       'status',
       'stage',
       'summary',
+      'milestone',
       'owners',
       'tags',
       'labels',
@@ -194,7 +195,44 @@ describe('the documents table', () => {
     expect(collection?.columns.map((column) => (column as { name: string }).name)).toEqual([
       'collection_id',
     ])
-    expect(indexes).toHaveLength(2)
+    expect(indexes).toHaveLength(8)
+  })
+
+  test('indexes what the listing reads: a range of paths by bytes, the newest first everywhere and in one collection, and the three lists a filter names', () => {
+    const byName: Record<string, (typeof indexes)[number] | undefined> = Object.fromEntries(
+      indexes.map((index) => [index?.name, index]),
+    )
+    const columns = (name: string) =>
+      (byName[name]?.columns ?? []).map((column) => (column as { name?: string }).name)
+    // The path is indexed under the collation "C", as an expression, since a folder is a range of paths compared by bytes. The migration test reads what PostgreSQL made of it.
+    expect(byName.documents_path_idx?.columns[0]).toHaveProperty('queryChunks')
+    expect(columns('documents_path_idx')).toEqual([undefined, 'id'])
+    // The id behind each field makes the order stable, and the cursor of a page a condition of the index.
+    expect(columns('documents_updated_idx')).toEqual(['updated_at', 'id'])
+    expect(columns('documents_collection_updated_idx')).toEqual([
+      'collection_id',
+      'updated_at',
+      'id',
+    ])
+    expect(columns('documents_tags_idx')).toEqual(['tags'])
+    expect(columns('documents_owners_idx')).toEqual(['owners'])
+    // The labels are indexed for containment alone, as an expression.
+    expect(byName.documents_labels_idx?.columns[0]).toHaveProperty('queryChunks')
+    // None is unique, and none is partial: the listing of an administrator reads the documents that are deleted through the same indexes.
+    expect(
+      indexes.map((index) => [index?.unique, index?.where === undefined, index?.name]),
+    ).toEqual([
+      [true, false, 'documents_live_path_key'],
+      ...[
+        'documents_collection_idx',
+        'documents_path_idx',
+        'documents_updated_idx',
+        'documents_collection_updated_idx',
+        'documents_tags_idx',
+        'documents_owners_idx',
+        'documents_labels_idx',
+      ].map((name) => [false, true, name]),
+    ])
   })
 
   test(`takes the vocabularies of its header from the header module, and its index states from the domain`, () => {

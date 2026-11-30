@@ -434,4 +434,4 @@ The routes that write a document are on the page [Documents](documents.md), whic
 
 ## Where to go from here
 
-The [quick start](quick-start.md) makes the first token and an account. The reference of the API describes every operation with an example: it is at `/docs` of the running service, <http://localhost:3000/docs>. The [guide](index.md) has the other pages as they are written.
+The [quick start](quick-start.md) makes the first token and an account. The [listing](listing.md) page lists the folders of a collection one level at a time. The reference of the API describes every operation with an example: it is at `/docs` of the running service, <http://localhost:3000/docs>. The [guide](index.md) has the other pages as they are written.

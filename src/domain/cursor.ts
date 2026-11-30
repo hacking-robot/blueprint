@@ -5,7 +5,8 @@
  * names can change without a client noticing.
  */
 
-export type CursorValue = Record<string, string | number>
+/** What a cursor names. `null` is a value a field of a list may not have, such as the milestone of a document that has none. */
+export type CursorValue = Record<string, string | number | null>
 
 /** The cursor that names what a page ended with. */
 export function cursorOf(value: CursorValue): string {

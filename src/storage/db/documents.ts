@@ -20,6 +20,8 @@ export interface DocumentRecord {
   status: Status
   stage: Stage | null
   summary: string | null
+  /** The milestone of the header. Null when it names none. */
+  milestone: string | null
   owners: string[]
   tags: string[]
   labels: Record<string, string>
@@ -49,7 +51,8 @@ export type NewDocumentRecord = Omit<
   'indexStatus' | 'indexedRevision' | 'deletedAt'
 >
 
-function toRecord(row: DocumentRow): DocumentRecord {
+/** A row as the service reads it. The listing reads its rows through it too. */
+export function toDocumentRecord(row: DocumentRow): DocumentRecord {
   return {
     id: row.id,
     collectionId: row.collectionId,
@@ -59,6 +62,7 @@ function toRecord(row: DocumentRow): DocumentRecord {
     status: row.status,
     stage: row.stage,
     summary: row.summary,
+    milestone: row.milestone,
     owners: row.owners,
     tags: row.tags,
     labels: row.labels,
@@ -188,6 +192,7 @@ export type DocumentRecordChanges = Pick<
   | 'status'
   | 'stage'
   | 'summary'
+  | 'milestone'
   | 'owners'
   | 'tags'
   | 'labels'
@@ -223,7 +228,7 @@ export async function updateDocument(
     .returning()
   const updated = rows[0]
   if (updated === undefined) throw new Error(`Updating the document ${id} returned no row`)
-  return toRecord(updated)
+  return toDocumentRecord(updated)
 }
 
 /**
@@ -247,7 +252,7 @@ export async function moveDocument(
     .returning()
   const moved = rows[0]
   if (moved === undefined) throw new Error(`Moving the document ${id} returned no row`)
-  return toRecord(moved)
+  return toDocumentRecord(moved)
 }
 
 /** Deletes a document that is live: its row stays, with the time of the deletion. One deleted before is left as it is. */
@@ -278,7 +283,7 @@ export async function restoreDocument(
     .set({ ...changes, deletedAt: null, indexStatus: 'pending' })
     .where(and(eq(documents.id, id), isNotNull(documents.deletedAt)))
     .returning()
-  return rows[0] === undefined ? undefined : toRecord(rows[0])
+  return rows[0] === undefined ? undefined : toDocumentRecord(rows[0])
 }
 
 /** Inserts a document. A document that is not deleted and has the path makes PostgreSQL raise its unique-violation error. */
@@ -289,7 +294,7 @@ export async function insertDocument(
   const rows = await db.insert(documents).values(record).returning()
   const inserted = rows[0]
   if (inserted === undefined) throw new Error('Inserting a document returned no row')
-  return toRecord(inserted)
+  return toDocumentRecord(inserted)
 }
 
 /**
@@ -308,7 +313,7 @@ export async function findDocument(
     .where('id' in where ? eq(documents.id, where.id) : eq(documents.path, where.path))
     .limit(1)
   const rows = await (options.lock === undefined ? found : found.for('update'))
-  return rows[0] === undefined ? undefined : toRecord(rows[0])
+  return rows[0] === undefined ? undefined : toDocumentRecord(rows[0])
 }
 
 /**
@@ -332,7 +337,7 @@ export async function findLiveDocument(
     )
     .limit(1)
   const rows = await (options.lock === undefined ? found : found.for('update'))
-  return rows[0] === undefined ? undefined : toRecord(rows[0])
+  return rows[0] === undefined ? undefined : toDocumentRecord(rows[0])
 }
 
 /** The document that is not deleted and had the path. It does not have it any more, since a path is unique among the documents that are not deleted. */
@@ -347,7 +352,7 @@ export async function findDocumentByAlias(
     .where(and(eq(documentAliases.alias, alias), isNull(documents.deletedAt)))
     .limit(1)
   const found = rows[0]?.document
-  return found === undefined ? undefined : toRecord(found)
+  return found === undefined ? undefined : toDocumentRecord(found)
 }
 
 /**

@@ -2452,6 +2452,114 @@
           }
         ]
       },
+      "ListedDocument": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Document"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "deleted_at": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the document was deleted. Null while it is not."
+              }
+            },
+            "required": [
+              "deleted_at"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "DocumentList": {
+        "type": "object",
+        "properties": {
+          "documents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ListedDocument"
+            },
+            "description": "The documents of this page, in the order asked for."
+          },
+          "next_cursor": {
+            "description": "What to send as cursor for the page after, when more documents follow. Null after the last.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "count": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many documents the filters match, on this page and all the others. Null unless count=true was sent."
+          }
+        },
+        "required": [
+          "documents",
+          "next_cursor",
+          "count"
+        ],
+        "additionalProperties": false
+      },
+      "ListedFolder": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The folder, as the path of a document writes it: applications/checkout/prd."
+          },
+          "count": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991,
+            "description": "How many documents are under the folder, those in the folders below included."
+          }
+        },
+        "required": [
+          "path",
+          "count"
+        ],
+        "additionalProperties": false
+      },
+      "FolderList": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The folder whose subfolders are listed: the path asked for, or the collection."
+          },
+          "folders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ListedFolder"
+            },
+            "description": "The folders directly under it, ordered by their bytes. A folder with no document under it is not listed."
+          }
+        },
+        "required": [
+          "path",
+          "folders"
+        ],
+        "additionalProperties": false
+      },
       "SingleDocument": {
         "type": "object",
         "properties": {
@@ -5735,6 +5843,1038 @@
             }
           }
         }
+      },
+      "get": {
+        "operationId": "getV1Documents",
+        "summary": "List documents",
+        "description": "The documents that meet the filters, one page of them, in the order asked for (FR-L1, FR-L3, FR-L4, FR-L6). A filter sent more than once matches a document that meets any of its values, and a document must meet every filter, with every label it names. A page holds 50 documents unless `limit` says otherwise, 200 at most. With `count=true`, the answer says how many documents the filters match. When more follow, `next_cursor` is what to send as `cursor` for the page after, in the same order: the page starts after the last document of this one, so that a walk neither repeats nor skips a document that is not written meanwhile. A document is shown as its read shows it, with its effective header. The documents that are deleted are left out, unless a caller with the docs:delete scope sends `include_deleted=true`: each of them then says when it was deleted in `deleted_at`, and `only_deleted=true` keeps them alone. A service client needs the docs:read scope to call this.",
+        "tags": [
+          "Documents"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of documents, with the count when it was asked for. The example holds the document of the examples, as a list shows it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentList"
+                },
+                "example": {
+                  "documents": [
+                    {
+                      "id": "01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a",
+                      "path": "applications/checkout/prd/checkout-v2.md",
+                      "collection": "applications/checkout",
+                      "media_type": "text/markdown",
+                      "sha256": "392449d3da4d429faf4d2aa3c1bc7c1536e97b61bc2a0310a2156a52f3cfdd7e",
+                      "size_bytes": 1081,
+                      "revision": 1,
+                      "index_status": "pending",
+                      "indexed_revision": null,
+                      "aliases": [],
+                      "created_at": "2026-11-29T19:24:05.000Z",
+                      "updated_at": "2026-11-29T19:24:05.000Z",
+                      "header": {
+                        "schema_version": 1,
+                        "title": "Checkout v2: asynchronous payment reconciliation",
+                        "type": "prd",
+                        "collection": "applications/checkout",
+                        "summary": "Reconcile the payments of a day against the ledger without blocking the checkout, and report every difference.",
+                        "status": "in-review",
+                        "stage": "not-started",
+                        "owners": [
+                          "payments-platform"
+                        ],
+                        "authors": [
+                          "my-pipeline"
+                        ],
+                        "reviewers": [],
+                        "tags": [
+                          "checkout",
+                          "reconciliation"
+                        ],
+                        "labels": {
+                          "team": "payments"
+                        },
+                        "classification": "confidential",
+                        "language": "en",
+                        "milestone": "v2.1",
+                        "links": [
+                          {
+                            "url": "https://example.atlassian.net/browse/PAY-142",
+                            "type": "issue"
+                          }
+                        ],
+                        "related": [
+                          "/applications/checkout/adr/2026-11-12-use-outbox-for-events.md"
+                        ],
+                        "supersedes": [],
+                        "id": "01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a",
+                        "created": "2026-11-29",
+                        "updated": "2026-11-29T19:24:05Z",
+                        "revision": 1,
+                        "aliases": [],
+                        "prd": {
+                          "priority": "P1",
+                          "applications": [
+                            "applications/checkout"
+                          ],
+                          "infrastructure": [],
+                          "stakeholders": []
+                        }
+                      },
+                      "deleted_at": null
+                    }
+                  ],
+                  "next_cursor": null,
+                  "count": 1
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A query parameter does not match the schema, two filters disagree, or the cursor is not one the service gave for this order.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or credentials that are not recognised.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is valid, but is not allowed to use this route.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "in": "query",
+            "name": "collection",
+            "schema": {
+              "examples": [
+                "applications/checkout"
+              ],
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^(initiatives|applications|infrastructure)\\/([a-z0-9][a-z0-9-]{0,62})$"
+                },
+                {
+                  "minItems": 1,
+                  "maxItems": 50,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^(initiatives|applications|infrastructure)\\/([a-z0-9][a-z0-9-]{0,62})$"
+                  }
+                }
+              ]
+            },
+            "description": "The address of a collection the document lives in, as applications/checkout. Sent more than once, any of them."
+          },
+          {
+            "in": "query",
+            "name": "path",
+            "schema": {
+              "examples": [
+                "applications/checkout"
+              ],
+              "type": "string",
+              "maxLength": 1024
+            },
+            "description": "A folder the document is under: its path starts with this. The documents of the folders below are listed too."
+          },
+          {
+            "in": "query",
+            "name": "type",
+            "schema": {
+              "examples": [
+                [
+                  "prd",
+                  "runbook"
+                ]
+              ],
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "prd",
+                    "architecture",
+                    "adr",
+                    "rfc",
+                    "runbook",
+                    "guide"
+                  ]
+                },
+                {
+                  "minItems": 1,
+                  "maxItems": 50,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "prd",
+                      "architecture",
+                      "adr",
+                      "rfc",
+                      "runbook",
+                      "guide"
+                    ]
+                  }
+                }
+              ]
+            },
+            "description": "The type of the document, as its header names it. Sent more than once, any of them."
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "examples": [
+                [
+                  "draft",
+                  "in-review",
+                  "approved"
+                ]
+              ],
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "draft",
+                    "in-review",
+                    "approved",
+                    "rejected",
+                    "withdrawn",
+                    "superseded",
+                    "deprecated"
+                  ]
+                },
+                {
+                  "minItems": 1,
+                  "maxItems": 50,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "draft",
+                      "in-review",
+                      "approved",
+                      "rejected",
+                      "withdrawn",
+                      "superseded",
+                      "deprecated"
+                    ]
+                  }
+                }
+              ]
+            },
+            "description": "The status of the document. Sent more than once, any of them."
+          },
+          {
+            "in": "query",
+            "name": "stage",
+            "schema": {
+              "examples": [
+                "not-started"
+              ],
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "not-started",
+                    "in-progress",
+                    "implemented",
+                    "deferred",
+                    "abandoned"
+                  ]
+                },
+                {
+                  "minItems": 1,
+                  "maxItems": 50,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "not-started",
+                      "in-progress",
+                      "implemented",
+                      "deferred",
+                      "abandoned"
+                    ]
+                  }
+                }
+              ]
+            },
+            "description": "The stage of the document. Sent more than once, any of them. A document that has no stage is listed under none."
+          },
+          {
+            "in": "query",
+            "name": "owner",
+            "schema": {
+              "examples": [
+                "payments-platform"
+              ],
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+                },
+                {
+                  "minItems": 1,
+                  "maxItems": 50,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+                  }
+                }
+              ]
+            },
+            "description": "An owner of the document. Sent more than once, any of them."
+          },
+          {
+            "in": "query",
+            "name": "tag",
+            "schema": {
+              "examples": [
+                "checkout"
+              ],
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 63,
+                  "pattern": "^[a-z0-9][a-z0-9:+#-]*$"
+                },
+                {
+                  "minItems": 1,
+                  "maxItems": 50,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 63,
+                    "pattern": "^[a-z0-9][a-z0-9:+#-]*$"
+                  }
+                }
+              ]
+            },
+            "description": "A tag of the document. Sent more than once, a document with any of them."
+          },
+          {
+            "in": "query",
+            "name": "label",
+            "schema": {
+              "examples": [
+                "team=payments"
+              ],
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 400
+                },
+                {
+                  "minItems": 1,
+                  "maxItems": 50,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 400
+                  }
+                }
+              ]
+            },
+            "description": "A label the document has, as key=value: team=payments. Sent more than once, a document with every one of them."
+          },
+          {
+            "in": "query",
+            "name": "classification",
+            "schema": {
+              "examples": [
+                "confidential"
+              ],
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "public",
+                    "internal",
+                    "confidential",
+                    "restricted"
+                  ]
+                },
+                {
+                  "minItems": 1,
+                  "maxItems": 50,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "public",
+                      "internal",
+                      "confidential",
+                      "restricted"
+                    ]
+                  }
+                }
+              ]
+            },
+            "description": "The classification of the document. Sent more than once, any of them."
+          },
+          {
+            "in": "query",
+            "name": "milestone",
+            "schema": {
+              "examples": [
+                "v2.1"
+              ],
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                },
+                {
+                  "minItems": 1,
+                  "maxItems": 50,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 100
+                  }
+                }
+              ]
+            },
+            "description": "The milestone of the document, as its header writes it. Sent more than once, any of them."
+          },
+          {
+            "in": "query",
+            "name": "updated_after",
+            "schema": {
+              "examples": [
+                "2026-11-01"
+              ],
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date",
+                  "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                },
+                {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                }
+              ]
+            },
+            "description": "The document was updated at this time or after it. A day counts from its midnight in UTC."
+          },
+          {
+            "in": "query",
+            "name": "updated_before",
+            "schema": {
+              "examples": [
+                "2026-12-01"
+              ],
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date",
+                  "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                },
+                {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                }
+              ]
+            },
+            "description": "The document was updated before this time. A day stops at its midnight in UTC."
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "examples": [
+                "reconciliation"
+              ],
+              "type": "string",
+              "maxLength": 200
+            },
+            "description": "Text that appears in the title or the summary of the document, whatever the case."
+          },
+          {
+            "in": "query",
+            "name": "include_deleted",
+            "schema": {
+              "examples": [
+                "false"
+              ],
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            },
+            "description": "true to list the documents that are deleted too, with the time of their deletion. A caller needs the docs:delete scope."
+          },
+          {
+            "in": "query",
+            "name": "only_deleted",
+            "schema": {
+              "examples": [
+                "false"
+              ],
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            },
+            "description": "true to list only the documents that are deleted. It needs include_deleted=true."
+          },
+          {
+            "in": "query",
+            "name": "sort",
+            "schema": {
+              "examples": [
+                "updated:desc"
+              ],
+              "type": "string"
+            },
+            "description": "The field to sort by and its direction, as updated:desc or title:asc. The fields are updated, created, title, milestone, path, type, status, stage. Without a direction, the newest first for updated and created, and ascending for the rest; updated:desc when the parameter is left out. Documents that are equal are ordered by their id."
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "examples": [
+                10
+              ],
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            },
+            "description": "How many documents to return. 50 when left out; 200 at most."
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "examples": [
+                "eyJzb3J0IjoidXBkYXRlZDpkZXNjIiwia2V5IjoiMjAyNi0xMS0yOVQyMDowMDowMC4wMDBaIiwiaWQiOiJmZmZmZmZmZi03ZTQxLTlhNmItOGYyZC1mZmZmZmZmZmZmZmYifQ"
+              ],
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            "description": "Where a page ended, as the answer gave it in next_cursor. The next page starts after the last document of that one, in the same order. A first page sends none."
+          },
+          {
+            "in": "query",
+            "name": "count",
+            "schema": {
+              "examples": [
+                "true"
+              ],
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            },
+            "description": "true for the answer to say how many documents the filters match, on this page and all the others."
+          }
+        ]
+      }
+    },
+    "/v1/documents/folders": {
+      "get": {
+        "operationId": "getV1DocumentsFolders",
+        "summary": "List the folders of a collection",
+        "description": "The folders directly under a collection, or under one of its folders, each with the number of documents under it that meet the filters, those in the folders below included (FR-L7). A folder tree is loaded one level at a time from it. Without `path`, these are the folders of the collection; with it, those under that folder, which must be the collection or a folder under it. A folder with no document under it is not listed, and the folders are ordered by their bytes. The filters are those of the listing; a document that is deleted is not counted unless a caller with the docs:delete scope sends `include_deleted=true`. A service client needs the docs:read scope to call this.",
+        "tags": [
+          "Documents"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The folders under the path asked for, or under the collection. The example holds the one folder of the collection of the examples that the filters leave a document in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FolderList"
+                },
+                "example": {
+                  "path": "applications/checkout",
+                  "folders": [
+                    {
+                      "path": "applications/checkout/prd",
+                      "count": 1
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A query parameter does not match the schema, two filters disagree, or neither a collection nor a path is sent, or the path is not inside the collection.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or credentials that are not recognised.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is valid, but is not allowed to use this route.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "in": "query",
+            "name": "collection",
+            "schema": {
+              "examples": [
+                "applications/checkout"
+              ],
+              "type": "string",
+              "pattern": "^(initiatives|applications|infrastructure)\\/([a-z0-9][a-z0-9-]{0,62})$"
+            },
+            "description": "The collection whose folders are listed: the address of a collection, as applications/checkout."
+          },
+          {
+            "in": "query",
+            "name": "path",
+            "schema": {
+              "examples": [
+                "applications/checkout"
+              ],
+              "type": "string",
+              "maxLength": 1024
+            },
+            "description": "The folder whose subfolders are listed. It must be the collection, or a folder under it: applications/checkout, or applications/checkout/prd."
+          },
+          {
+            "in": "query",
+            "name": "type",
+            "schema": {
+              "examples": [
+                [
+                  "prd",
+                  "runbook"
+                ]
+              ],
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "prd",
+                    "architecture",
+                    "adr",
+                    "rfc",
+                    "runbook",
+                    "guide"
+                  ]
+                },
+                {
+                  "minItems": 1,
+                  "maxItems": 50,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "prd",
+                      "architecture",
+                      "adr",
+                      "rfc",
+                      "runbook",
+                      "guide"
+                    ]
+                  }
+                }
+              ]
+            },
+            "description": "The type of the document, as its header names it. Sent more than once, any of them."
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "examples": [
+                [
+                  "draft",
+                  "in-review",
+                  "approved"
+                ]
+              ],
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "draft",
+                    "in-review",
+                    "approved",
+                    "rejected",
+                    "withdrawn",
+                    "superseded",
+                    "deprecated"
+                  ]
+                },
+                {
+                  "minItems": 1,
+                  "maxItems": 50,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "draft",
+                      "in-review",
+                      "approved",
+                      "rejected",
+                      "withdrawn",
+                      "superseded",
+                      "deprecated"
+                    ]
+                  }
+                }
+              ]
+            },
+            "description": "The status of the document. Sent more than once, any of them."
+          },
+          {
+            "in": "query",
+            "name": "stage",
+            "schema": {
+              "examples": [
+                "not-started"
+              ],
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "not-started",
+                    "in-progress",
+                    "implemented",
+                    "deferred",
+                    "abandoned"
+                  ]
+                },
+                {
+                  "minItems": 1,
+                  "maxItems": 50,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "not-started",
+                      "in-progress",
+                      "implemented",
+                      "deferred",
+                      "abandoned"
+                    ]
+                  }
+                }
+              ]
+            },
+            "description": "The stage of the document. Sent more than once, any of them. A document that has no stage is listed under none."
+          },
+          {
+            "in": "query",
+            "name": "owner",
+            "schema": {
+              "examples": [
+                "payments-platform"
+              ],
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+                },
+                {
+                  "minItems": 1,
+                  "maxItems": 50,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+                  }
+                }
+              ]
+            },
+            "description": "An owner of the document. Sent more than once, any of them."
+          },
+          {
+            "in": "query",
+            "name": "tag",
+            "schema": {
+              "examples": [
+                "checkout"
+              ],
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 63,
+                  "pattern": "^[a-z0-9][a-z0-9:+#-]*$"
+                },
+                {
+                  "minItems": 1,
+                  "maxItems": 50,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 63,
+                    "pattern": "^[a-z0-9][a-z0-9:+#-]*$"
+                  }
+                }
+              ]
+            },
+            "description": "A tag of the document. Sent more than once, a document with any of them."
+          },
+          {
+            "in": "query",
+            "name": "label",
+            "schema": {
+              "examples": [
+                "team=payments"
+              ],
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 400
+                },
+                {
+                  "minItems": 1,
+                  "maxItems": 50,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 400
+                  }
+                }
+              ]
+            },
+            "description": "A label the document has, as key=value: team=payments. Sent more than once, a document with every one of them."
+          },
+          {
+            "in": "query",
+            "name": "classification",
+            "schema": {
+              "examples": [
+                "confidential"
+              ],
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "public",
+                    "internal",
+                    "confidential",
+                    "restricted"
+                  ]
+                },
+                {
+                  "minItems": 1,
+                  "maxItems": 50,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "public",
+                      "internal",
+                      "confidential",
+                      "restricted"
+                    ]
+                  }
+                }
+              ]
+            },
+            "description": "The classification of the document. Sent more than once, any of them."
+          },
+          {
+            "in": "query",
+            "name": "milestone",
+            "schema": {
+              "examples": [
+                "v2.1"
+              ],
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                },
+                {
+                  "minItems": 1,
+                  "maxItems": 50,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 100
+                  }
+                }
+              ]
+            },
+            "description": "The milestone of the document, as its header writes it. Sent more than once, any of them."
+          },
+          {
+            "in": "query",
+            "name": "updated_after",
+            "schema": {
+              "examples": [
+                "2026-11-01"
+              ],
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date",
+                  "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                },
+                {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                }
+              ]
+            },
+            "description": "The document was updated at this time or after it. A day counts from its midnight in UTC."
+          },
+          {
+            "in": "query",
+            "name": "updated_before",
+            "schema": {
+              "examples": [
+                "2026-12-01"
+              ],
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date",
+                  "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                },
+                {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                }
+              ]
+            },
+            "description": "The document was updated before this time. A day stops at its midnight in UTC."
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "examples": [
+                "reconciliation"
+              ],
+              "type": "string",
+              "maxLength": 200
+            },
+            "description": "Text that appears in the title or the summary of the document, whatever the case."
+          },
+          {
+            "in": "query",
+            "name": "include_deleted",
+            "schema": {
+              "examples": [
+                "false"
+              ],
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            },
+            "description": "true to list the documents that are deleted too, with the time of their deletion. A caller needs the docs:delete scope."
+          },
+          {
+            "in": "query",
+            "name": "only_deleted",
+            "schema": {
+              "examples": [
+                "false"
+              ],
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            },
+            "description": "true to list only the documents that are deleted. It needs include_deleted=true."
+          }
+        ]
       }
     },
     "/v1/documents/{id}": {

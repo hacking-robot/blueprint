@@ -966,11 +966,8 @@ describe('reading a document', () => {
     })
     expect(missing.status).toBe(404)
     expect((await problemOf(missing)).type).toBe(problemType(problemTypes.notFound))
-    for (const path of [
-      '/v1/documents/folders',
-      '/v1/documents/not-a-uuid',
-      '/v1/documents/folders/content',
-    ]) {
+    // Not "/v1/documents/folders": since the listing, that is a route of its own and no identifier.
+    for (const path of ['/v1/documents/not-a-uuid', '/v1/documents/folders/content']) {
       const response = await app.request(path, { headers: asAlice() })
       expect(response.status, path).toBe(400)
       expect((await errorsOf(response))[0]?.[0], path).toBe('param.id')

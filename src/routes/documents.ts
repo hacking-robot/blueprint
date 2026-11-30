@@ -1,6 +1,7 @@
-import { type Context, Hono } from 'hono'
+import { type Context, Hono, type MiddlewareHandler } from 'hono'
 import { type ContentWithResolver, describeRoute, validator } from 'hono-openapi'
 import { z } from 'zod'
+import { hasScope, type Principal } from '../domain/auth/principal'
 import {
   changeNote,
   createDocumentRequest,
@@ -24,6 +25,14 @@ import {
   writtenDocumentSchema,
 } from '../domain/documents'
 import type { AppEnv } from '../domain/http'
+import {
+  documentListSchema,
+  folderListSchema,
+  foldersMayRepeat,
+  listDocumentsQueryShowing,
+  listFoldersQueryShowing,
+  listingMayRepeat,
+} from '../domain/listing'
 import { problems } from '../domain/problems'
 import type { DocumentService } from '../services/document/service'
 import { requireScope } from './auth'
@@ -37,7 +46,7 @@ import {
   problemResponseDocument,
   requestExample,
 } from './openapi'
-import { isMultipart, jsonOnly, jsonOrMultipart, onInvalid } from './validation'
+import { isMultipart, jsonOnly, jsonOrMultipart, onInvalid, sentOnce } from './validation'
 
 const singleDocumentSchema = z.object({ document: documentSchema }).meta({ ref: 'SingleDocument' })
 const singleVersionSchema = z.object({ version: versionSchema }).meta({ ref: 'SingleVersion' })
@@ -57,6 +66,9 @@ const versionsQuery = z.strictObject({
   limit: requestExample(listVersionsQuery.shape.limit, EXAMPLES.versions.request.limit),
   cursor: requestExample(listVersionsQuery.shape.cursor, EXAMPLES.versions.request.cursor),
 })
+// The listing and the folders take the example of every parameter from the query the domain defines, so that neither can drift from it.
+const listQuery = listDocumentsQueryShowing(EXAMPLES.listing.request)
+const foldersQuery = listFoldersQueryShowing(EXAMPLES.folders.request)
 // The examples of the requests travel with their schemas too (D-02).
 const createBody = requestExample(createDocumentRequest, EXAMPLES.createDocument.request)
 const replaceBody = requestExample(replaceContentRequest, EXAMPLES.replaceContent.request)
@@ -145,6 +157,23 @@ const refusedChange = problemResponseDocument(
 )
 
 const encode = (text: string): Uint8Array => new TextEncoder().encode(text)
+
+/**
+ * The documents that are deleted are listed only to a caller who may delete
+ * (FR-L6): who may bring one back must be able to find it. The parameter is
+ * read from the URL before the query is validated, so that a caller without
+ * the scope is answered about the scope, whatever else is wrong with the query.
+ */
+const maySeeDeleted: MiddlewareHandler<AppEnv> = async (c, next) => {
+  if (!new URL(c.req.url).searchParams.getAll('include_deleted').includes('true')) {
+    return await next()
+  }
+  const principal: Principal = c.get('principal')
+  if (!hasScope(principal, 'docs:delete')) {
+    throw problems.forbidden('docs:delete', principal.kind === 'human' ? [] : principal.scopes)
+  }
+  await next()
+}
 
 /** The parts of a multipart body. One the parser cannot read is a fault of the request, not of the service. */
 async function multipartFormOf(request: Request) {
@@ -430,6 +459,64 @@ export function documentRoutes(deps: { documents: DocumentService }): Hono<AppEn
       )
       return created(c, document)
     },
+  )
+
+  // Both come before /v1/documents/:id. Hono gives a request to the first of the two that was registered when one has a path and the other a parameter: registered after, "folders" was read as an id (seen on 4.13.23).
+  routes.get(
+    '/v1/documents',
+    describeRoute({
+      summary: 'List documents',
+      description: `The documents that meet the filters, one page of them, in the order asked for (FR-L1, FR-L3, FR-L4, FR-L6). A filter sent more than once matches a document that meets any of its values, and a document must meet every filter, with every label it names. A page holds 50 documents unless \`limit\` says otherwise, 200 at most. With \`count=true\`, the answer says how many documents the filters match. When more follow, \`next_cursor\` is what to send as \`cursor\` for the page after, in the same order: the page starts after the last document of this one, so that a walk neither repeats nor skips a document that is not written meanwhile. A document is shown as its read shows it, with its effective header. The documents that are deleted are left out, unless a caller with the docs:delete scope sends \`include_deleted=true\`: each of them then says when it was deleted in \`deleted_at\`, and \`only_deleted=true\` keeps them alone. ${needsRead}`,
+      tags: ['Documents'],
+      security: anyCredentials,
+      responses: {
+        200: {
+          description:
+            'One page of documents, with the count when it was asked for. The example holds the document of the examples, as a list shows it.',
+          content: jsonContent(documentListSchema, EXAMPLES.listing.answer),
+        },
+        400: problemResponseDocument(
+          'A query parameter does not match the schema, two filters disagree, or the cursor is not one the service gave for this order.',
+        ),
+        ...authenticationProblems,
+        500: internalProblem,
+      },
+    }),
+    reading,
+    maySeeDeleted,
+    sentOnce(listingMayRepeat),
+    validator('query', listQuery, onInvalid('query')),
+    async (c) =>
+      c.json(await deps.documents.list(c.req.valid('query')), 200, {
+        'Cache-Control': CACHE_CONTROL,
+      }),
+  )
+
+  routes.get(
+    '/v1/documents/folders',
+    describeRoute({
+      summary: 'List the folders of a collection',
+      description: `The folders directly under a collection, or under one of its folders, each with the number of documents under it that meet the filters, those in the folders below included (FR-L7). A folder tree is loaded one level at a time from it. Without \`path\`, these are the folders of the collection; with it, those under that folder, which must be the collection or a folder under it. A folder with no document under it is not listed, and the folders are ordered by their bytes. The filters are those of the listing; a document that is deleted is not counted unless a caller with the docs:delete scope sends \`include_deleted=true\`. ${needsRead}`,
+      tags: ['Documents'],
+      security: anyCredentials,
+      responses: {
+        200: {
+          description:
+            'The folders under the path asked for, or under the collection. The example holds the one folder of the collection of the examples that the filters leave a document in.',
+          content: jsonContent(folderListSchema, EXAMPLES.folders.answer),
+        },
+        400: problemResponseDocument(
+          'A query parameter does not match the schema, two filters disagree, or neither a collection nor a path is sent, or the path is not inside the collection.',
+        ),
+        ...authenticationProblems,
+        500: internalProblem,
+      },
+    }),
+    reading,
+    maySeeDeleted,
+    sentOnce(foldersMayRepeat),
+    validator('query', foldersQuery, onInvalid('query')),
+    async (c) => c.json(await deps.documents.folders(c.req.valid('query')), 200),
   )
 
   routes.get(

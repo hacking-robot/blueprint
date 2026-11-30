@@ -38,6 +38,33 @@ export function onInvalid<T, P extends string, Target extends keyof ValidationTa
   }
 }
 
+export const SENT_TOO_OFTEN = 'was sent more than once. Send it once'
+
+/**
+ * For a route whose query has parameters that may be sent more than once,
+ * which `mayRepeat` names: every other parameter is read once, and one that
+ * was sent more than once is refused in so many words. Read from the URL
+ * before the query is validated, since Hono hands such a parameter over as an
+ * array, which a schema that reads one value can only report as a value of
+ * the wrong kind.
+ */
+export function sentOnce(mayRepeat: readonly string[]): MiddlewareHandler<AppEnv> {
+  const repeatable = new Set(mayRepeat)
+  return async (c, next) => {
+    const sent = new Map<string, number>()
+    for (const name of new URL(c.req.url).searchParams.keys()) {
+      sent.set(name, (sent.get(name) ?? 0) + 1)
+    }
+    const twice = [...sent].filter(([name, times]) => times > 1 && !repeatable.has(name))
+    if (twice.length > 0) {
+      throw problems.requestValidation(
+        twice.map(([name]) => ({ path: `query.${name}`, message: SENT_TOO_OFTEN })),
+      )
+    }
+    await next()
+  }
+}
+
 // The names of media types are case-insensitive (RFC 9110, section 8.3.1): a client may send `Multipart/Form-Data` or `Application/JSON`.
 const JSON_TYPE = /^application\/(?:[\w.+-]+\+)?json\b/i
 const MULTIPART_TYPE = /^multipart\/form-data\b/i

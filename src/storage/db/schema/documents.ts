@@ -50,6 +50,8 @@ export const documents = pgTable(
     status: text('status', { enum: statuses }).notNull(),
     stage: text('stage', { enum: stages }),
     summary: text('summary'),
+    /** The milestone of the header, which a list filters on and sorts by (FR-L1, FR-L3). Copied from the header like the columns above, since R1.7. Null when the header names none. */
+    milestone: text('milestone'),
     owners: text('owners').array().notNull(),
     tags: text('tags').array().notNull(),
     labels: jsonb('labels').$type<Record<string, string>>().notNull(),
@@ -76,6 +78,13 @@ export const documents = pgTable(
     // Among the documents that are not deleted: a deleted one keeps its path until it is purged, and nothing takes it meanwhile.
     uniqueIndex('documents_live_path_key').on(table.path).where(sql`${table.deletedAt} is null`),
     index('documents_collection_idx').on(table.collectionId),
+    // The listing (R1.7; architecture.md, section 5.1). A folder is a range of paths compared by bytes, which needs a collation of "C": under another collation the same range matched nothing (measured on 100,000 documents, section 14). The id behind each field keeps the order stable, and makes the cursor of a page an index condition.
+    index('documents_path_idx').on(sql`${table.path} collate "C"`, table.id),
+    index('documents_updated_idx').on(table.updatedAt, table.id),
+    index('documents_collection_updated_idx').on(table.collectionId, table.updatedAt, table.id),
+    index('documents_tags_idx').using('gin', table.tags),
+    index('documents_owners_idx').using('gin', table.owners),
+    index('documents_labels_idx').using('gin', sql`${table.labels} jsonb_path_ops`),
   ],
 )
 
