@@ -550,6 +550,33 @@ The referrer reconciles nothing itself.
     ])
   })
 
+  test('the words on both sides of a line break tag are words of the text, and so of the vector', async () => {
+    const breaks = (
+      await documents.create(
+        {
+          path: 'applications/checkout/runbooks/breaks.md',
+          content: encode(
+            `${header({ title: 'Line breaks', summary: 'A document with tags that end a line.' })}| Key | Value |\n|---|---|\n| harbor<br>gasket | rotation |\n\nLoosen the <hr> pulley wrench.\n`,
+          ),
+        },
+        alice,
+        nextRequest(),
+      )
+    ).document.id
+    expect(await index(breaks)).toBe('written')
+    // Until the review of R1.8 the tag was nothing, and the words on its two sides were one word: `harborgasket` and `thepulley`.
+    expect((await listChunks(database.db, breaks))[0]?.text).toBe(
+      'Key | Value\nharbor gasket | rotation\n\nLoosen the\npulley wrench.',
+    )
+    for (const word of ['harbor', 'gasket', 'loosen', 'pulley']) {
+      expect(
+        (await search(word)).map((row) => row.title),
+        word,
+      ).toEqual(['Line breaks'])
+    }
+    expect(await search('harborgasket')).toEqual([])
+  })
+
   test('a document in another language is indexed word for word, and found with the same configuration', async () => {
     const german = (
       await documents.create(

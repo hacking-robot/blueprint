@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
+import type { Heading } from 'mdast'
 import { parseDocument } from '../../src/markdown/parse'
-import { headingText, inlineText, textBlocksIn } from '../../src/markdown/text'
+import { anchorText, headingText, inlineText, textBlocksIn } from '../../src/markdown/text'
 
 /**
  * The text of a document as a reader sees it (architecture.md, section 6.3):
@@ -53,6 +54,18 @@ describe('the text of a paragraph', () => {
     expect(firstBlock('Line one\\\nline two\n\nnext')).toBe('Line one\nline two')
   })
 
+  test('a br or an hr tag inside a paragraph is a line break, whatever its case and its attributes', () => {
+    expect(firstBlock('Line one<br>line two\n\nnext')).toBe('Line one\nline two')
+    expect(firstBlock('Line one<BR CLASS="x"/>line two\n\nnext')).toBe('Line one\nline two')
+    expect(firstBlock('Before<hr>after\n\nnext')).toBe('Before\nafter')
+    // In a cell of a table, where a line break is a space.
+    expect(textBlocksIn(parseDocument('| a |\n|---|\n| one<br>two |\n').tree)[0]?.text).toBe(
+      'a\none two',
+    )
+    // Any other raw HTML between two words joins them, as a browser shows them; a comment with a space on each side keeps them.
+    expect(firstBlock('a<b>b</b>c and a <!-- comment -->c.')).toBe('abc and a c.')
+  })
+
   test('is one trimmed line, however the source is spaced', () => {
     expect(firstBlock('   Padded   text   here.   ')).toBe('Padded text here.')
   })
@@ -77,6 +90,16 @@ describe('the text of a heading', () => {
 
   test('collapses the whitespace of the source', () => {
     expect(firstHeading('#  Spaced   out\t heading  ')).toBe('Spaced out heading')
+  })
+
+  test('reads a line break tag as a space', () => {
+    expect(firstHeading('# A<br>B\n')).toBe('A B')
+  })
+
+  test('is read for its anchor as it stands: every space kept, an image and raw HTML nothing', () => {
+    const heading = parseDocument('# A `code` *em* [link](/x) ![img](i.png) <b>html</b>\n').tree
+      .children[0]
+    expect(heading !== undefined && anchorText(heading as Heading)).toBe('A code em link  html')
   })
 })
 

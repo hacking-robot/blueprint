@@ -1,8 +1,10 @@
+import type { Heading } from 'mdast'
 import remarkFrontmatter from 'remark-frontmatter'
 import remarkGfm from 'remark-gfm'
 import remarkParse from 'remark-parse'
 import { unified } from 'unified'
 import { headingSlugger } from '../../src/markdown/anchors'
+import { anchorText } from '../../src/markdown/text'
 
 /**
  * Every link of a Markdown file must resolve (FR-G5): a relative link names a
@@ -107,7 +109,7 @@ function readPage(text: string): Page {
       definitions.set(node.identifier ?? '', { target: node.url ?? '', line })
     } else if (node.type === 'heading') {
       // A heading that repeats an earlier one gets a number after it.
-      anchors.add(slugOf(plainText(node)))
+      anchors.add(slugOf(anchorText(node as Heading)))
     }
     for (const child of node.children ?? []) visit(child)
   }
@@ -124,12 +126,6 @@ function readPage(text: string): Page {
     }
   }
   return { links, anchors }
-}
-
-/** The text of a heading as a reader sees it: code and the text of a link included, an image left out. */
-function plainText(node: Node): string {
-  if (node.type === 'text' || node.type === 'inlineCode') return node.value ?? ''
-  return (node.children ?? []).map(plainText).join('')
 }
 
 /** Where a relative link leads, from the file that holds it. */

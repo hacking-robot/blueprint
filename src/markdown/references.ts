@@ -161,9 +161,11 @@ const NAME_WINDOW = 256
 /**
  * The `src` and `href` of the tags of a piece of raw HTML, and the place of
  * each value. What is not a tag is not read: a comment, and the content of a
- * `script` or a `style` element, whose quotes may hold anything. The five
- * entities of XML and the numeric ones are decoded; the other named entities
- * need a table the service does not keep, and stay as they are written.
+ * `script` or a `style` element, in capitals as in lower case, since HTML
+ * reads the name of a tag without regard to its case and its quotes may hold
+ * anything. The five entities of XML and the numeric ones are decoded; the
+ * other named entities need a table the service does not keep, and stay as
+ * they are written.
  *
  * The text cannot make this loop for ever: every step moves on by at least
  * one character, to a marker found ahead, or to the end. Nor can it make the
@@ -199,10 +201,12 @@ export function attributesIn(html: string): HtmlAttribute[] {
       continue
     }
     const tag = readTag(html, nameStart + name.length, found)
-    if (next !== '/' && !tag.selfClosing && (name === 'script' || name === 'style')) {
+    // HTML reads the name of a tag without regard to its case, as it reads the name of an attribute.
+    const element = name.toLowerCase()
+    if (next !== '/' && !tag.selfClosing && (element === 'script' || element === 'style')) {
       // Nothing inside the element is markup, until its end tag. The text in lower case is made once, on the first such tag.
       lower ??= html.toLowerCase()
-      const end = lower.indexOf(`</${name}`, tag.end)
+      const end = lower.indexOf(`</${element}`, tag.end)
       at = end === -1 ? length : end
       continue
     }

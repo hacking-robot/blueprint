@@ -127,12 +127,19 @@ export const MAX_HEADING_PATH_LENGTH = 512
 /** What stands between two headings of a path. */
 export const HEADING_SEPARATOR = ' › '
 
+/** What stands before the innermost headings of a path that was cut, to say that others stand before them. */
+const ELLIPSIS = `…${HEADING_SEPARATOR}`
+
 /** The path of the headings above a chunk: `Install › Configuration`, outermost first. */
 export function headingPath(headings: readonly string[]): string {
   const path = headings.join(HEADING_SEPARATOR)
   if (path.length <= MAX_HEADING_PATH_LENGTH) return path
   // The innermost headings stay, and an ellipsis says that others stand before them.
-  return `…${HEADING_SEPARATOR}${path.slice(-(MAX_HEADING_PATH_LENGTH - 4))}`
+  let kept = MAX_HEADING_PATH_LENGTH - ELLIPSIS.length
+  // The cut falls inside a character outside the Basic Multilingual Plane: the character is left out whole, since half of one is no character the store can keep.
+  const first = path.charCodeAt(path.length - kept)
+  if (first >= 0xdc00 && first <= 0xdfff) kept -= 1
+  return ELLIPSIS + path.slice(-kept)
 }
 
 /** The id of a chunk (architecture.md, section 5.2): the same on every index of the same revision, so that a vector can name it. */

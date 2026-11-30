@@ -124,12 +124,23 @@ describe('splitting a text to fit a chunk', () => {
   })
 
   test('counts a long run of letters or of symbols in no time, whatever its length', () => {
-    // Before runs were cut: 20,000 letters of one kind took 13 s, and the 500,000 here never ended.
+    // Before runs were cut: 20,000 letters of one kind took 13 s, and the 500,000 here never ended. Before a piece read once was remembered, each piece was a call of the tokenizer: the three counts took 2 s on the development laptop and 5.1 s on the runner of GitHub, over the bound and over the five seconds that Bun gives a test, which made the CI of `6dc16df` fail.
     const started = performance.now()
-    expect(tokensIn('x'.repeat(500_000))).toBeGreaterThan(0)
-    expect(tokensIn('+'.repeat(500_000))).toBeGreaterThan(0)
-    expect(tokensIn('😀'.repeat(250_000))).toBeGreaterThan(0)
-    expect(performance.now() - started).toBeLessThan(5000)
+    expect(tokensIn('x'.repeat(2 * 1024 * 1024))).toBe(262_144)
+    expect(tokensIn('+'.repeat(500_000))).toBe(31_250)
+    expect(tokensIn('😀'.repeat(250_000))).toBe(500_000)
+    // A run whose pieces are not all the same is counted a piece at a time, each as the tokenizer counts it.
+    const dna = Array.from(
+      { length: 200_000 },
+      (_, at) => 'acgt'[(at * 7 + ((at * at) % 13)) % 4],
+    ).join('')
+    const byPieces = Array.from(
+      { length: dna.length / RUN },
+      (_, at) => tokensIn(dna.slice(at * RUN, (at + 1) * RUN)) ?? 0,
+    ).reduce((sum, tokens) => sum + tokens, 0)
+    expect(tokensIn(dna)).toBe(byPieces)
+    // A bound far under the five seconds of Bun: a bound at them fails a slow runner twice.
+    expect(performance.now() - started).toBeLessThan(2000)
     // A run at the limit of a word is read whole by the tokenizer, with the merges inside it: sixteen letters of one kind are two tokens. A run of digits is split by the tokenizer itself.
     expect(tokensIn('x'.repeat(RUN))).toBe(2)
     expect(tokensIn('x'.repeat(RUN + 1))).toBe(3)

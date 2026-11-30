@@ -81,12 +81,13 @@ describe('a Markdown file', () => {
   test('gives its outline, each section where its heading stands in the file', async () => {
     const bytes = crafted()
     const { sections } = await deriveFile({ bytes, file: MARKDOWN })
+    // The anchor of a heading that ends with an emoji keeps the hyphen of the space before it, as on GitHub; so the second `Goals` is the first of its name.
     expect(
       sections.map((section) => [section.ord, section.depth, section.headingText, section.slug]),
     ).toEqual([
-      [1, 2, 'Goals 😀', 'goals'],
+      [1, 2, 'Goals 😀', 'goals-'],
       [2, 3, 'Non-goals', 'non-goals'],
-      [3, 2, 'Goals', 'goals-1'],
+      [3, 2, 'Goals', 'goals'],
     ])
     const goals = at(bytes, '## Goals 😀')
     const nonGoals = at(bytes, '### Non-goals')
@@ -221,6 +222,15 @@ describe('a Markdown file', () => {
     })
     expect(chunks[0]?.headingPath.length).toBe(MAX_HEADING_PATH_LENGTH)
     expect(chunks[0]?.headingPath.endsWith('b'.repeat(300))).toBe(true)
+  })
+
+  test('keeps a heading path to its limit without cutting inside a character outside the plane', async () => {
+    const { chunks } = await deriveFile({
+      bytes: encode(`${HEADER}## ${'😀'.repeat(200)}\n\n### ${'b'.repeat(300)}\n\ntext\n`),
+      file: MARKDOWN,
+    })
+    // The emoji the cut fell inside is left out whole, so the path is one unit shorter.
+    expect(chunks[0]?.headingPath).toBe(`… › ${'😀'.repeat(102)} › ${'b'.repeat(300)}`)
   })
 
   test('gives no null character to the store, wherever the file holds one', async () => {

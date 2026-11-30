@@ -1,7 +1,7 @@
 import type { Root } from 'mdast'
 import { visit } from 'unist-util-visit'
 import { headingSlugger } from './anchors'
-import { headingText } from './text'
+import { anchorText, headingText } from './text'
 
 /**
  * The outline of a document (architecture.md, sections 5.1 and 6.3): every
@@ -43,7 +43,8 @@ export function outlineIn(tree: Root, endOfText: number): OutlineHeading[] {
     const start = node.position?.start.offset
     if (start === undefined) return
     const text = headingText(node)
-    headings.push({ depth: node.depth, text, slug: slugOf(text), start })
+    // The anchor is made from the text as GitHub reads it, not from the text in one line.
+    headings.push({ depth: node.depth, text, slug: slugOf(anchorText(node)), start })
   })
   const ends: number[] = headings.map(() => endOfText)
   const ancestors: number[][] = headings.map(() => [])

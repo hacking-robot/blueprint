@@ -44,6 +44,13 @@ describe('what the domain fixes for the derived rows', () => {
     expect(headingPath(['ab'.repeat(129), 'cd'.repeat(129)]).length).toBe(MAX_HEADING_PATH_LENGTH)
   })
 
+  test('never cuts inside a character outside the plane, which half of is no character the store can keep', () => {
+    const path = headingPath(['😀'.repeat(200), 'b'.repeat(300)])
+    expect(path).toBe(`… › ${'😀'.repeat(102)} › ${'b'.repeat(300)}`)
+    // One unit under the limit, since the cut fell inside an emoji and it is left out whole.
+    expect(path.length).toBe(MAX_HEADING_PATH_LENGTH - 1)
+  })
+
   test('the path a link names is absolute, without a leading slash, a fragment or a query', () => {
     const document = 'applications/checkout/prd/architecture.md'
     expect(pathTargetIn('/applications/checkout/prd/checkout-v2.md', document)).toBe(

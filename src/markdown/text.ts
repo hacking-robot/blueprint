@@ -6,8 +6,11 @@ import type { Heading, Nodes, Root } from 'mdast'
  * chunk holds, and what a search shows a snippet of.
  */
 
-/** A line break written in the markup: two spaces or a backslash at the end of a line. */
+/** A line break written in the markup: two spaces or a backslash at the end of a line, or a `br` or an `hr` tag inside a paragraph. */
 const HARD_BREAK = '\n'
+
+/** The tags of raw HTML that a browser shows as a line break or as a rule, whatever their case and their attributes. */
+const BREAK_TAG = /^<\/?(?:br|hr)[\t\n\f\r />]/i
 
 /**
  * The text of inline content. An image is read by its alternative text, or
@@ -26,6 +29,8 @@ function textOf(node: Nodes, imageAlt: boolean): string {
     case 'break':
       return HARD_BREAK
     case 'html':
+      // A `br` or an `hr` inside a paragraph breaks the line for a reader. Any other raw HTML is nothing, as `<b>` between two words is.
+      return BREAK_TAG.test(node.value) ? HARD_BREAK : ''
     case 'footnoteReference':
       return ''
     default:
@@ -59,6 +64,31 @@ function inlineLine(node: Nodes): string {
  */
 export function headingText(node: Heading): string {
   return textOf(node, false).replace(/\s+/g, ' ').trim()
+}
+
+/**
+ * The text the anchor of a heading is made from, as GitHub reads it: the
+ * text and the code as the tree gives them, a link by its label, an image and
+ * raw HTML as nothing. Unlike `headingText` it trims nothing and keeps every
+ * space, because each space of a heading is a hyphen of its anchor (see
+ * `anchors.ts`). A line break inside a heading is no space, by the rule of
+ * `github-slugger`, the reference of the rule: the two lines of a heading are
+ * read as one word.
+ */
+export function anchorText(node: Heading): string {
+  return anchorSource(node)
+}
+
+function anchorSource(node: Nodes): string {
+  switch (node.type) {
+    case 'text':
+    case 'inlineCode':
+      return node.value
+    case 'html':
+      return ''
+    default:
+      return 'children' in node ? node.children.map(anchorSource).join('') : ''
+  }
 }
 
 /** A block of the document that carries text, and the index of the text where it starts. */

@@ -144,12 +144,14 @@ describe('the check of the links', () => {
     const files = {
       'b.md':
         'Title\n=====\n\n  ## Deep  thought\n\n## Use `code` and [a link](x.md) & <img src="y.png" alt="pic">!\n\n### R&D\n',
-      'a.md': '[t](b.md#title) [d](b.md#deep--thought) [c](b.md#use-code-and-a-link) [r](b.md#rd)',
+      // The anchor keeps each space as a hyphen and trims nothing, as GitHub does: two spaces make two, and the two around a dropped `&` make the two the anchor ends with.
+      'a.md':
+        '[t](b.md#title) [d](b.md#deep--thought) [c](b.md#use-code-and-a-link--) [r](b.md#rd)',
     }
     expect(brokenLinksIn([{ name: 'a.md', text: files['a.md'] ?? '' }], read(files))).toEqual([])
-    const wrong = '[c](b.md#use-code-and-a-link--)'
+    const wrong = '[c](b.md#use-code-and-a-link)'
     expect(brokenLinksIn([{ name: 'a.md', text: wrong }], read(files))).toEqual([
-      'a.md:1: b.md#use-code-and-a-link--: there is no such heading in b.md',
+      'a.md:1: b.md#use-code-and-a-link: there is no such heading in b.md',
     ])
   })
 

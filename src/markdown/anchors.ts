@@ -1,8 +1,15 @@
 /**
  * The anchor GitHub gives a heading, which a fragment of a link names
  * (prd.md, FR-K4). GitHub's rule, as `github-slugger` writes it: the text of
- * the heading in lower case without punctuation, each space a hyphen; a
- * heading that repeats an earlier one gets a number after it.
+ * the heading in lower case, every character that is not a letter, a number,
+ * a combining mark, `_` or `-` dropped, and each space a hyphen; a heading
+ * that repeats an earlier one gets a number after it.
+ *
+ * Nothing is trimmed and no two spaces are made one, because GitHub trims
+ * nothing either (seen on GitHub itself on 2026-11-30, on headings of four
+ * public READMEs): a character dropped at the start or at the end of a
+ * heading leaves the hyphen of the space beside it, so `🚀 Project Structure`
+ * is `-project-structure` and `Installation 🚀` is `installation-` there.
  */
 
 /** The anchor of a heading's text, before repeats are numbered. */
@@ -10,7 +17,6 @@ export function anchorOf(text: string): string {
   return text
     .toLowerCase()
     .replace(/[^ \p{L}\p{N}\p{M}_-]/gu, '')
-    .trim()
     .replace(/ /g, '-')
 }
 

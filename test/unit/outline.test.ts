@@ -21,8 +21,18 @@ describe('the anchor of a heading', () => {
   test('is the text in lower case without punctuation, each space a hyphen', () => {
     expect(anchorOf('Goals and Non-goals')).toBe('goals-and-non-goals')
     expect(anchorOf('What is `MDocument`? (R1.8)')).toBe('what-is-mdocument-r18')
-    expect(anchorOf('  Padded  ')).toBe('padded')
     expect(anchorOf('İstanbul, straße and 文件')).toBe('i̇stanbul-straße-and-文件')
+  })
+
+  test('trims nothing and makes no two spaces one, as GitHub does: the hyphen of a space stays beside a character that was dropped', () => {
+    // The first five anchors were read on GitHub itself on 2026-11-30, in two public READMEs. A variation selector is a mark, and stays.
+    expect(anchorOf('🚀 Project Structure')).toBe('-project-structure')
+    expect(anchorOf('Installation 🚀')).toBe('installation-')
+    expect(anchorOf('Prebuilt APK (Recommended) 📦')).toBe('prebuilt-apk-recommended-')
+    expect(anchorOf('Setting Up the Soulseek Indexer:')).toBe('setting-up-the-soulseek-indexer')
+    expect(anchorOf('YouTube Bot Detection ⚠️')).toBe('youtube-bot-detection-\ufe0f')
+    expect(anchorOf('  Padded  ')).toBe('--padded--')
+    expect(anchorOf('Getting  started')).toBe('getting--started')
   })
 
   test('keeps the letters of every language, the digits, the marks, the underscore and the hyphen', () => {
@@ -99,5 +109,33 @@ describe('the outline of a document', () => {
   test('has no section for a document without a heading', () => {
     expect(outline('Just text.\n\nAnd more.\n')).toEqual([])
     expect(outline('')).toEqual([])
+  })
+
+  test('gives each heading the anchor of the text as GitHub reads it, not of the text in one line', () => {
+    // An image leaves its alternative text out and its space in, so the anchor begins with a hyphen, and an emoji at the end leaves the hyphen of the space before it: both read on GitHub itself on 2026-11-30, with the number of the repeat. A line break inside a heading is no space, by the rule of the reference slugger.
+    const text = [
+      '#### ![logo](../resources/course_logo.png) [NLP Course For You](https://example.org)',
+      '',
+      '#### ![logo](../resources/course_logo.png) [NLP Course For You](https://example.org)',
+      '',
+      'Goals 😀',
+      '===',
+      '',
+      'Two',
+      'lines',
+      '-----',
+      '',
+    ].join('\n')
+    expect(
+      outlineIn(parseDocument(text).tree, text.length).map((heading) => [
+        heading.text,
+        heading.slug,
+      ]),
+    ).toEqual([
+      ['NLP Course For You', '-nlp-course-for-you'],
+      ['NLP Course For You', '-nlp-course-for-you-1'],
+      ['Goals 😀', 'goals-'],
+      ['Two lines', 'twolines'],
+    ])
   })
 })

@@ -57,12 +57,27 @@ export function tokensIn(text: string): number {
   return total + count(text.slice(at))
 }
 
-/** The tokens of a long run, a piece of `RUN` characters at a time. */
+/**
+ * The tokens of a long run, a piece of `RUN` characters at a time. A piece
+ * read before is not read again: a file of one letter, or of one emoji, is
+ * counted in the time of one piece, where each piece was a call of the
+ * tokenizer before the review of R1.8, and 2 MiB of one letter took 1.3 s to
+ * count and 250,000 emoji 1.6 s. A run of nothing but distinct pieces, as DNA,
+ * keeps the count of each: at most 131,072 pieces in a file of the limit of
+ * 2 MiB.
+ */
 function countRun(run: string): number {
   let total = 0
+  const counted = new Map<string, number>()
   const characters = Array.from(run)
   for (let at = 0; at < characters.length; at += RUN) {
-    total += count(characters.slice(at, at + RUN).join(''))
+    const piece = characters.slice(at, at + RUN).join('')
+    let tokens = counted.get(piece)
+    if (tokens === undefined) {
+      tokens = count(piece)
+      counted.set(piece, tokens)
+    }
+    total += tokens
   }
   return total
 }

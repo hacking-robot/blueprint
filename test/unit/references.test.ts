@@ -195,6 +195,14 @@ describe('raw HTML', () => {
     ).toEqual(['[html /read]'])
   })
 
+  test('in no script or style element written in capitals, since HTML reads the name of a tag without regard to its case', () => {
+    expect(
+      found(
+        '<SCRIPT>\nvar a = "<a href=\'/not-read\'>";\n</SCRIPT>\n\n<Style Type="text/css">\na[href="/not-read-either"] {}\n</STYLE>\n\n<SCRIPT SRC="/read.js"></SCRIPT>\n',
+      ),
+    ).toEqual(['[html /read.js]'])
+  })
+
   test('none inside code fences', () => {
     expect(found('```\n<a href="/in-code">\n```\n')).toEqual([])
   })
