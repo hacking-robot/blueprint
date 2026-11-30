@@ -52,9 +52,18 @@ const LF = 0x0a
 const CR = 0x0d
 const BYTE_ORDER_MARK = [0xef, 0xbb, 0xbf]
 
+/**
+ * Where the text of a file begins: after a byte order mark, when the file
+ * starts with one. The parser skips the mark without counting it, so a text
+ * is given to it without the mark, or never.
+ */
+export function textStartOf(bytes: Uint8Array): number {
+  return startsWith(bytes, BYTE_ORDER_MARK, 0) ? BYTE_ORDER_MARK.length : 0
+}
+
 /** Finds the header of a file, or says why it has none. */
 export function findHeader(bytes: Uint8Array): HeaderLocation {
-  const start = startsWith(bytes, BYTE_ORDER_MARK, 0) ? BYTE_ORDER_MARK.length : 0
+  const start = textStartOf(bytes)
   if (!startsWith(bytes, [DASH, DASH, DASH], start)) return { problem: 'missing' }
 
   let index = start + 3

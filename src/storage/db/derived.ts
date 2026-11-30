@@ -40,7 +40,7 @@ export interface DerivedRevision {
   readonly derived: DerivedDocument
 }
 
-/** How many rows a statement writes at most. PostgreSQL takes 65,535 parameters in a statement, and a chunk takes fourteen. */
+/** How many rows a statement writes at most, and how many values one lookup names at most. PostgreSQL takes 65,535 parameters in a statement, and a chunk takes fourteen. */
 const ROWS_A_STATEMENT = 1000
 
 /**
@@ -127,7 +127,15 @@ function searchVector(config: string, title: string, summary: string | null, chu
 
 /**
  * Looks up what each link names. Every id is asked for once and every path
- * once, whatever the number of links that name them.
+ * once, whatever the number of links that name them, and in batches, as the
+ * rows are written: a document may name more targets than a statement takes
+ * parameters, a file of 66,000 links to as many documents being under the
+ * limit of 2 MiB.
+ *
+ * A path that holds a null character once its percent-encoding is decoded, as
+ * one written `%00` does, is not asked for: no document can have such a path,
+ * and the store refuses the character in a parameter. The link resolves to
+ * nothing.
  */
 async function resolveLinks(
   db: Executor,
@@ -138,32 +146,34 @@ async function resolveLinks(
   const paths = new Set<string>()
   for (const link of links) {
     if (link.targetKind === 'id') ids.add(link.target.split('#', 1)[0]?.toLowerCase() ?? '')
-    else if (link.targetKind === 'path') paths.add(pathTargetIn(link.target, documentPath))
+    else if (link.targetKind === 'path') {
+      const path = pathTargetIn(link.target, documentPath)
+      if (!path.includes('\u0000')) paths.add(path)
+    }
   }
   const byId = new Set<string>()
   const byPath = new Map<string, string>()
-  if (ids.size > 0) {
+  for (const batch of batches([...ids])) {
     const rows = await db
       .select({ id: documents.id })
       .from(documents)
-      .where(and(isNull(documents.deletedAt), inArray(documents.id, [...ids])))
+      .where(and(isNull(documents.deletedAt), inArray(documents.id, batch)))
     for (const row of rows) byId.add(row.id)
   }
-  if (paths.size > 0) {
-    const wanted = [...paths]
+  // A path that no live document has may be one a live document had.
+  for (const batch of batches([...paths])) {
     const current = await db
       .select({ id: documents.id, path: documents.path })
       .from(documents)
-      .where(and(isNull(documents.deletedAt), inArray(documents.path, wanted)))
+      .where(and(isNull(documents.deletedAt), inArray(documents.path, batch)))
     for (const row of current) byPath.set(row.path, row.id)
-    // A path that no live document has may be one a live document had.
     const former = await db
       .select({ alias: documentAliases.alias, id: documents.id })
       .from(documentAliases)
       .innerJoin(documents, eq(documentAliases.documentId, documents.id))
-      .where(and(isNull(documents.deletedAt), inArray(documentAliases.alias, wanted)))
+      .where(and(isNull(documents.deletedAt), inArray(documentAliases.alias, batch)))
+    // The document that has the path wins over one that had it, as a read of a document resolves.
     for (const row of former) {
-      // The document that has the path wins over one that had it, as a read of a document resolves.
       if (!byPath.has(row.alias)) byPath.set(row.alias, row.id)
     }
   }
@@ -179,7 +189,7 @@ async function resolveLinks(
   })
 }
 
-/** The rows of a document, in batches a statement can take. */
+/** The rows of a document, in batches a statement can take; and the values of one lookup in the same batches, a value being a parameter too. */
 function* batches<T>(rows: readonly T[]): Generator<readonly T[]> {
   for (let at = 0; at < rows.length; at += ROWS_A_STATEMENT)
     yield rows.slice(at, at + ROWS_A_STATEMENT)

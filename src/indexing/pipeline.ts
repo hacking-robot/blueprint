@@ -1,6 +1,6 @@
 import { type ChunkRow, type DerivedDocument, headingPath } from '../domain/derived'
 import type { DocumentFile } from '../domain/documents'
-import { findHeader } from '../markdown/header/frontmatter'
+import { findHeader, textStartOf } from '../markdown/header/frontmatter'
 import { type OutlineHeading, outlineIn } from '../markdown/outline'
 import { parseDocument } from '../markdown/parse'
 import { classifyTarget, linksIn } from '../markdown/references'
@@ -32,7 +32,9 @@ export async function deriveFile(input: {
   if (file.kind === 'binary') return NOTHING
   // A Markdown file starts with its header. It is indexed from the columns of the document, and is left out here.
   const header = file.kind === 'markdown' ? findHeader(bytes) : { problem: 'missing' as const }
-  const start = 'block' in header ? header.block.bodyStart : 0
+  // A Markdown file without a header is read whole, from after a byte order mark: the parser skips the mark without counting it, so every offset would be short by it.
+  const start =
+    'block' in header ? header.block.bodyStart : file.kind === 'markdown' ? textStartOf(bytes) : 0
   const source = sourceFrom(bytes.subarray(start), {
     base: start,
     startLine: lineEndingsIn(bytes, start) + 1,
@@ -42,7 +44,8 @@ export async function deriveFile(input: {
   if (file.kind === 'text')
     return { sections: [], links: [], chunks: await chunksOf(source.text, '') }
 
-  const document = parseDocument(source.text)
+  // The body begins after its header, so no frontmatter is read in it: a first line of dashes is a thematic break, and not a second header.
+  const document = parseDocument(source.text, { frontmatter: !('block' in header) })
   const outline = outlineIn(document.tree, source.text.length)
   return {
     sections: outline.map((heading, index) => ({
@@ -53,16 +56,20 @@ export async function deriveFile(input: {
       startOffset: source.byteOffset(heading.start),
       endOffset: source.byteOffset(heading.end),
     })),
-    links: linksIn(document, source).map((link) => ({
-      kind: link.kind,
-      rawTarget: storable(link.rawTarget),
-      target: storable(link.target),
-      ...classifyTarget(link.target),
-      startOffset: source.byteOffset(link.start),
-      endOffset: source.byteOffset(link.end),
-      line: link.line,
-      column: link.column,
-    })),
+    links: linksIn(document, source).map((link) => {
+      // The target is made storable before the fragment is cut from it: a wiki link and an attribute of raw HTML hold a null character of the file as it is written.
+      const target = storable(link.target)
+      return {
+        kind: link.kind,
+        rawTarget: storable(link.rawTarget),
+        target,
+        ...classifyTarget(target),
+        startOffset: source.byteOffset(link.start),
+        endOffset: source.byteOffset(link.end),
+        line: link.line,
+        column: link.column,
+      }
+    }),
     chunks: await chunksUnder(textBlocksIn(document.tree), outline),
   }
 }

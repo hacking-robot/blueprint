@@ -3,7 +3,7 @@ import { PostgreSqlContainer, type StartedPostgreSqlContainer } from '@testconta
 import { eq } from 'drizzle-orm'
 import { pino } from 'pino'
 import type { Principal } from '../../src/domain/auth/principal'
-import type { DerivedDocument } from '../../src/domain/derived'
+import type { DerivedDocument, LinkRow } from '../../src/domain/derived'
 import { type DocumentFile, fileOf } from '../../src/domain/documents'
 import { deriveFile } from '../../src/indexing/pipeline'
 import type { CollectionService } from '../../src/services/collection/service'
@@ -735,6 +735,107 @@ The referrer reconciles nothing itself.
     expect(written).toBe('written')
     expect((await listChunks(database.db, document))[0]?.text).toBe('a\uFFFDb')
   })
+
+  test('a null character in the file is indexed, from a wiki link and from raw HTML too, and a path written %00 resolves to nothing', async () => {
+    const document = (
+      await documents.create(
+        {
+          path: 'applications/checkout/runbooks/wiki.md',
+          content: encode(
+            `${header({ title: 'Wiki', summary: 'A document with links of every kind.' })}See [[../prd/target.md#go\u0000als]] and <a href="../prd/target.md#go\u0000als">in HTML</a> and [a path with a null](../prd/target%00.md) and [the target](../prd/target.md).\n`,
+          ),
+        },
+        alice,
+        nextRequest(),
+      )
+    ).document.id
+    expect(await index(document)).toBe('written')
+    const links = await listLinks(database.db, document)
+    // The fragment is stored as the replacement character, and still names the target; the path that decodes to a null character names no document.
+    expect(
+      links.map((link) => [link.kind, link.fragment, link.resolvedDocumentId === target]),
+    ).toEqual([
+      ['wiki', 'go\uFFFDals', true],
+      ['html', 'go\uFFFDals', true],
+      ['link', null, false],
+      ['link', null, true],
+    ])
+    // A link that is only a query names the document itself, as one that is only a fragment does.
+    const query = (
+      await documents.create(
+        {
+          path: 'applications/checkout/runbooks/query.md',
+          content: encode(
+            `${header({ title: 'Query', summary: 'A document with a link to its own second page.' })}See [page 2](?page=2), [the top](?from=list#top) and [the folder](./).\n`,
+          ),
+        },
+        alice,
+        nextRequest(),
+      )
+    ).document.id
+    expect(await index(query)).toBe('written')
+    expect(
+      (await listLinks(database.db, query)).map((link) => [
+        link.rawTarget,
+        link.targetKind,
+        link.fragment,
+        link.resolvedDocumentId,
+      ]),
+    ).toEqual([
+      ['?page=2', 'fragment', null, null],
+      ['?from=list#top', 'fragment', 'top', null],
+      ['./', 'path', null, null],
+    ])
+  })
+
+  test('looks up every target of a document that names more than a statement takes parameters, in batches as it writes', async () => {
+    const document = (
+      await documents.create(
+        {
+          path: 'applications/checkout/runbooks/many.md',
+          content: encode(
+            `${header({ title: 'Many targets', summary: 'A document that names a target for every one of its rows.' })}An index of everything.\n`,
+          ),
+        },
+        alice,
+        nextRequest(),
+      )
+    ).document.id
+    // One more than the parameters a statement takes, each one distinct, with the target among them.
+    const count = 65_536
+    const link = (target: string): LinkRow => ({
+      kind: 'link',
+      rawTarget: target,
+      target,
+      targetKind: 'path',
+      fragment: null,
+      startOffset: 0,
+      endOffset: target.length,
+      line: 1,
+      column: 1,
+    })
+    const byPath = Array.from({ length: count }, (_, at) =>
+      link(at === 7 ? '/applications/checkout/prd/target.md' : `/x/p${at}`),
+    )
+    expect(await write(document, 1, { sections: [], links: byPath, chunks: [] })).toBe('written')
+    const paths = await listLinks(database.db, document)
+    expect(paths).toHaveLength(count)
+    expect(paths.at(-1)?.ord).toBe(count)
+    expect(
+      paths.filter((row) => row.resolvedDocumentId !== null).map((row) => row.rawTarget),
+    ).toEqual(['/applications/checkout/prd/target.md'])
+
+    const byId = Array.from({ length: count }, (_, at) => ({
+      ...link(at === 7 ? target : `01a228b1-0000-7000-8000-${at.toString(16).padStart(12, '0')}`),
+      targetKind: 'id' as const,
+    }))
+    expect(await write(document, 1, { sections: [], links: byId, chunks: [] })).toBe('written')
+    const ids = await listLinks(database.db, document)
+    expect(ids).toHaveLength(count)
+    expect(
+      ids.filter((row) => row.resolvedDocumentId !== null).map((row) => row.rawTarget),
+    ).toEqual([target])
+  }, 60_000)
 
   test('a document whose file is not text, or whose text is empty, has one chunk: its title and its summary', async () => {
     const pdf = (

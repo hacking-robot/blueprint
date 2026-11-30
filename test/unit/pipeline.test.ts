@@ -7,7 +7,7 @@ import { MAX_HEADING_PATH_LENGTH } from '../../src/domain/derived'
 import { type DocumentFile, fileOf } from '../../src/domain/documents'
 import { CHUNK_TOKENS, tokensIn } from '../../src/indexing/chunker'
 import { deriveFile } from '../../src/indexing/pipeline'
-import { findHeader } from '../../src/markdown/header/frontmatter'
+import { findHeader, textStartOf } from '../../src/markdown/header/frontmatter'
 import { parseDocument } from '../../src/markdown/parse'
 
 /**
@@ -235,12 +235,22 @@ describe('a Markdown file', () => {
 
   test('gives no null character to the store, wherever the file holds one', async () => {
     const bytes = encode(
-      `${HEADER}# A heading\u0000 here\n\nText with a \u0000 null.\n\n\`\`\`\ncode \u0000 here\n\`\`\`\n\n<a href="/x\u0000y">\n\n![alt](i\u0000.png)\n`,
+      `${HEADER}# A heading\u0000 here\n\nText with a \u0000 null.\n\n\`\`\`\ncode \u0000 here\n\`\`\`\n\nSee [[other.md#part\u0000two]] and <a href="/x\u0000y#an\u0000chor">in HTML</a> and [a path](other%00.md).\n\n<div href="/x\u0000y">\n\n![alt](i\u0000.png)\n`,
     )
     const derived = await deriveFile({ bytes, file: MARKDOWN })
     const written = JSON.stringify([derived.sections, derived.links, derived.chunks])
     expect(written).not.toContain('\\u0000')
     expect(written).toContain('\uFFFD')
+    // The fragment of a wiki link and of an attribute of raw HTML is cut from the target as the file writes it, where the null character still is.
+    expect(derived.links.map((link) => [link.kind, link.target, link.fragment])).toEqual([
+      ['wiki', 'other.md#part\uFFFDtwo', 'part\uFFFDtwo'],
+      ['html', '/x\uFFFDy#an\uFFFDchor', 'an\uFFFDchor'],
+      ['link', 'other%00.md', null],
+      ['html', '/x\uFFFDy', null],
+      ['image', 'i\uFFFD.png', null],
+    ])
+    // A null character written as `%00` is not decoded here: the target is as the parser reads it.
+    expect(derived.links[2]?.targetKind).toBe('path')
   })
 
   test('whose bytes are not UTF-8 is not read at all: its offsets could not be trusted', async () => {
@@ -254,6 +264,43 @@ describe('a Markdown file', () => {
     const derived = await deriveFile({ bytes: encode('# Title\n\ntext\n'), file: MARKDOWN })
     expect(derived.sections.map((section) => section.headingText)).toEqual(['Title'])
     expect(derived.chunks.map((chunk) => chunk.text)).toEqual(['text'])
+  })
+
+  test('without a header, and with a byte order mark, is read whole with the offsets of the file', async () => {
+    const text = '# Title 😀\n\ntext [and](b.md) a link.\n'
+    const bytes = new Uint8Array([...[0xef, 0xbb, 0xbf], ...encode(text)])
+    const derived = await deriveFile({ bytes, file: MARKDOWN })
+    // The parser skips the mark without counting it, so the text it is given starts after the mark.
+    expect(derived.sections[0]?.startOffset).toBe(at(bytes, '# Title'))
+    expect(derived.links[0]).toMatchObject({
+      rawTarget: 'b.md',
+      startOffset: at(bytes, 'b.md'),
+      endOffset: at(bytes, 'b.md') + 4,
+    })
+  })
+
+  test('whose body begins with a line of dashes keeps what stands down to the next one: the body is not read as a second header', async () => {
+    const body =
+      '---\nIntro paragraph, with [a link](other.md) and www.example.org.\n\nSecond paragraph.\n\n---\n\n## Section\n\ntext\n'
+    const bytes = encode(`${HEADER}${body}`)
+    const derived = await deriveFile({ bytes, file: MARKDOWN })
+    expect(derived.chunks.map((chunk) => [chunk.sectionOrd, chunk.text])).toEqual([
+      [null, 'Intro paragraph, with a link and www.example.org.\n\nSecond paragraph.'],
+      [1, 'text'],
+    ])
+    expect(derived.links.map((link) => [link.kind, link.rawTarget])).toEqual([
+      ['link', 'other.md'],
+      ['autolink', 'www.example.org'],
+    ])
+    expect(derived.sections.map((section) => section.headingText)).toEqual(['Section'])
+
+    // A title underlined with dashes closes the same text for a reader as a heading of its own.
+    const setext = encode(`${HEADER}---\nIntroduction\n---\n\nText of the introduction.\n`)
+    const read = await deriveFile({ bytes: setext, file: MARKDOWN })
+    expect(read.sections.map((section) => [section.depth, section.headingText])).toEqual([
+      [2, 'Introduction'],
+    ])
+    expect(read.chunks.map((chunk) => chunk.text)).toEqual(['Text of the introduction.'])
   })
 })
 
@@ -347,8 +394,10 @@ describe("the repository's own documents", () => {
       }
       // Every link, image and definition of the tree is found, with the target the parser read.
       const located = findHeader(bytes)
+      // The text the pipeline parses, and read as it reads it: the body after the header, with no frontmatter in it.
       const { tree } = parseDocument(
-        decode(bytes.subarray('block' in located ? located.block.bodyStart : 0)),
+        decode(bytes.subarray('block' in located ? located.block.bodyStart : textStartOf(bytes))),
+        { frontmatter: !('block' in located) },
       )
       const inTree: string[] = []
       visit(tree, (node: Nodes) => {

@@ -136,8 +136,8 @@ export function classifyTarget(target: string): Pick<LinkRow, 'targetKind' | 'fr
   const hash = target.indexOf('#')
   const fragment = hash === -1 ? null : target.slice(hash + 1)
   const rest = hash === -1 ? target : target.slice(0, hash)
-  // The document itself, or a part of it.
-  if (rest === '') return { targetKind: 'fragment', fragment }
+  // The document itself, or a part of it: nothing stands before the first `#`, or only a query, as in `[page 2](?page=2)`.
+  if (rest === '' || rest.startsWith('?')) return { targetKind: 'fragment', fragment }
   // A scheme of its own, as `https:` or `mailto:`, or a protocol-relative address.
   if (SCHEME.test(rest) || rest.startsWith('//')) return { targetKind: 'external', fragment }
   if (UUID.test(rest)) return { targetKind: 'id', fragment }

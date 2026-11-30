@@ -124,6 +124,7 @@ function extensionsOf(processor: Processor): unknown[] {
   return extensions
 }
 
+/** The tree of a whole Markdown document, a header at its start included. */
 const documentProcessor = unified()
   .use(remarkParse)
   .use(remarkFrontmatter, ['yaml'])
@@ -132,13 +133,31 @@ const documentProcessor = unified()
   .freeze()
 
 /**
+ * The tree of the body of a document whose header was cut away. No frontmatter
+ * is read: a first line of dashes is a thematic break, as a reader sees it.
+ * With the frontmatter read, the text down to the next line of dashes was
+ * taken for a header, and gave no chunk, no heading and no link.
+ */
+const noFrontmatterProcessor = unified()
+  .use(remarkParse)
+  .use(remarkGfm)
+  .use(destinationListener)
+  .freeze()
+
+/** `frontmatter` says whether the text may begin with a header, which is read as one `yaml` node that carries nothing. It does, unless the caller has cut the header away. */
+export interface ParseOptions {
+  readonly frontmatter?: boolean
+}
+
+/**
  * The syntax tree of a Markdown document, and the place of the target of each
  * of its links (FR-K2). The indices are into `text`: the parser counts
  * UTF-16 units from the first character of the text it is given.
  */
-export function parseDocument(text: string): ParsedDocument {
+export function parseDocument(text: string, options: ParseOptions = {}): ParsedDocument {
   ranges = new WeakMap()
-  const tree = documentProcessor.parse(text)
+  const processor = options.frontmatter === false ? noFrontmatterProcessor : documentProcessor
+  const tree = processor.parse(text)
   const found = ranges
   return { tree, destinationOf: (node) => found.get(node) }
 }
