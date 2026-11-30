@@ -25,7 +25,7 @@ describe('database migrations', () => {
         { extname: 'vector', extversion: '0.8.7' },
       ])
 
-      // The second migration creates the tables of the principals, the third that of the collections, and the fourth those of the documents and of the queue. The fifth adds an index, and the sixth gives a document its milestone as a column and the listing its indexes.
+      // The second migration creates the tables of the principals, the third that of the collections, and the fourth those of the documents and of the queue. The fifth adds an index, the sixth gives a document its milestone as a column and the listing its indexes, and the seventh creates the tables of what the indexer derives.
       const tables = await pool.query(
         "select table_name from information_schema.tables where table_schema = 'public' order by table_name",
       )
@@ -34,6 +34,9 @@ describe('database migrations', () => {
         'clients',
         'collections',
         'document_aliases',
+        'document_chunks',
+        'document_links',
+        'document_sections',
         'document_versions',
         'documents',
         'jobs',
@@ -175,11 +178,58 @@ describe('database migrations', () => {
       )
       expect(found.rows).toEqual([{ id: 1 }])
 
+      // The tables of what the indexer derives (R1.8): a chunk is found by the words of its search vector through a GIN index, and no other index serves them, since every other read is by the document, through the primary key. Their rows exist only because their document does, and a link stops naming a document that is gone.
+      const derivedIndexes = await pool.query(
+        "select tablename, indexname, indexdef from pg_indexes where tablename in ('document_chunks', 'document_links', 'document_sections') order by tablename, indexname",
+      )
+      expect(
+        derivedIndexes.rows.map((row) => [
+          row.tablename,
+          row.indexname,
+          /unique/i.test(row.indexdef),
+          /using gin/i.test(row.indexdef),
+          /\(search_vector\)/i.test(row.indexdef),
+        ]),
+      ).toEqual([
+        ['document_chunks', 'document_chunks_document_id_ord_pk', true, false, false],
+        ['document_chunks', 'document_chunks_id_key', true, false, false],
+        ['document_chunks', 'document_chunks_search_idx', false, true, true],
+        ['document_links', 'document_links_document_id_ord_pk', true, false, false],
+        ['document_sections', 'document_sections_document_id_ord_pk', true, false, false],
+      ])
+      const derivedKeys = await pool.query(
+        `select conrelid::regclass::text as on_table, conname, confdeltype from pg_constraint
+         where contype = 'f' and conrelid::regclass::text in ('document_chunks', 'document_links', 'document_sections')
+         order by conrelid::regclass::text, conname`,
+      )
+      expect(derivedKeys.rows).toEqual([
+        {
+          on_table: 'document_chunks',
+          conname: 'document_chunks_document_id_documents_id_fk',
+          confdeltype: 'c',
+        },
+        {
+          on_table: 'document_links',
+          conname: 'document_links_document_id_documents_id_fk',
+          confdeltype: 'c',
+        },
+        {
+          on_table: 'document_links',
+          conname: 'document_links_resolved_document_id_documents_id_fk',
+          confdeltype: 'n',
+        },
+        {
+          on_table: 'document_sections',
+          conname: 'document_sections_document_id_documents_id_fk',
+          confdeltype: 'c',
+        },
+      ])
+
       const applied = () =>
         pool.query('select hash from drizzle.__drizzle_migrations order by id').then((r) => r.rows)
-      expect(await applied()).toHaveLength(6)
+      expect(await applied()).toHaveLength(7)
       await runMigrations(pool)
-      expect(await applied()).toHaveLength(6)
+      expect(await applied()).toHaveLength(7)
     } finally {
       await pool.end()
       await container.stop()
@@ -196,9 +246,10 @@ describe('database migrations', () => {
       const journal = JSON.parse(
         readFileSync(new URL('meta/_journal.json', migrations)).toString(),
       ) as { entries: { tag: string; when: number }[] }
+      // The migrations after the listing, from the derived tables on, are left out with it.
       const tags = journal.entries
         .map((entry) => entry.tag)
-        .filter((tag) => !tag.startsWith('0005_'))
+        .filter((tag) => !tag.startsWith('0005_') && !tag.startsWith('0006_'))
       expect(tags).toHaveLength(5)
       mkdirSync(join(earlier, 'meta'))
       for (const tag of tags)
@@ -264,9 +315,9 @@ describe('database migrations', () => {
       // Once more, nothing happens.
       const applied = () =>
         pool.query('select hash from drizzle.__drizzle_migrations order by id').then((r) => r.rows)
-      expect(await applied()).toHaveLength(6)
+      expect(await applied()).toHaveLength(7)
       await runMigrations(pool)
-      expect(await applied()).toHaveLength(6)
+      expect(await applied()).toHaveLength(7)
     } finally {
       rmSync(earlier, { recursive: true, force: true })
       await pool.end()

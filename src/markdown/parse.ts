@@ -1,9 +1,9 @@
-import type { Root } from 'mdast'
+import type { Nodes, Root } from 'mdast'
 import { toString as nodeText } from 'mdast-util-to-string'
 import remarkFrontmatter from 'remark-frontmatter'
 import remarkGfm from 'remark-gfm'
 import remarkParse from 'remark-parse'
-import { unified } from 'unified'
+import { type Processor, unified } from 'unified'
 
 /**
  * The Markdown parser (D-04): remark with frontmatter and GitHub-flavoured
@@ -27,6 +27,120 @@ const processor = unified()
 /** The syntax tree of a Markdown document. */
 export function parseMarkdown(text: string): Root {
   return processor.parse(text)
+}
+
+// ---- Where the target of a link stands ----
+
+/**
+ * The tokens of the parser between which the target of a link is written:
+ * the destination of a link, of an image or of a definition, and the address
+ * of an autolink. The tree does not say where a destination starts inside
+ * `[text](destination)`, and the text before it may hold brackets,
+ * parentheses and code of its own; the parser knows, because it found the
+ * destination itself.
+ */
+const destinationTokens: ReadonlySet<string> = new Set([
+  'resourceDestinationString',
+  'definitionDestinationString',
+  'autolinkProtocol',
+  'autolinkEmail',
+])
+
+/** The autolinks: a link whose address the parser found as a token of its own, written in angle brackets. */
+const autolinkTokens: ReadonlySet<string> = new Set(['autolinkProtocol', 'autolinkEmail'])
+
+/** Where the target of a link, an image, a definition or an autolink stands in the text that was parsed. */
+export interface DestinationRange {
+  /** The index of the first character of the target in the text. */
+  readonly start: number
+  /** One past the index of its last character. */
+  readonly end: number
+  readonly line: number
+  readonly column: number
+  /** Whether it is an autolink, as `<https://…>` is. */
+  readonly autolink: boolean
+}
+
+/** The tree of a document, with the place of the target of each of its links. */
+export interface ParsedDocument {
+  readonly tree: Root
+  /** Where the target of a link, an image, a definition or an autolink stands; `undefined` for any other node, and for a link written with no target, as `[text]()`. */
+  readonly destinationOf: (node: Nodes) => DestinationRange | undefined
+}
+
+interface ListenerContext {
+  /** The nodes and fragments being built. The last of them is the node whose token just closed. */
+  readonly stack: readonly unknown[]
+}
+
+interface ListenerToken {
+  readonly type: string
+  readonly start: { readonly offset?: number; readonly line?: number; readonly column?: number }
+  readonly end: { readonly offset?: number }
+}
+
+/**
+ * The ranges of the document being parsed. The parser runs in one piece,
+ * from its first token to its last, so one place to write them in is enough.
+ */
+let ranges = new WeakMap<object, DestinationRange>()
+
+/**
+ * A listener on the parser (`mdast-util-from-markdown`, `Extension.afterExit`):
+ * it is told of every token once the parser is done with it, and does not
+ * change what the parser builds. When the token is a destination, the node
+ * it belongs to is the last on the parser's stack, as the parser's own
+ * handling of the destination relies on too.
+ */
+function destinationListener(this: Processor) {
+  const extensions = extensionsOf(this)
+  extensions.push({
+    afterExit(this: ListenerContext, token: ListenerToken) {
+      if (!destinationTokens.has(token.type)) return
+      const node = this.stack[this.stack.length - 1]
+      if (node === null || typeof node !== 'object') return
+      const { start, end } = token
+      if (start.offset === undefined || end.offset === undefined) return
+      ranges.set(node, {
+        start: start.offset,
+        end: end.offset,
+        line: start.line ?? 1,
+        column: start.column ?? 1,
+        autolink: autolinkTokens.has(token.type),
+      })
+    },
+  })
+}
+
+/**
+ * The extensions the parser is given when it builds the tree. They are kept
+ * on the processor's data, where every plugin that reads the tree adds its
+ * own; unified types them as unknown, so they are read and written as a list.
+ */
+function extensionsOf(processor: Processor): unknown[] {
+  const held = processor.data('fromMarkdownExtensions')
+  const extensions = Array.isArray(held) ? held : held === undefined ? [] : [held]
+  processor.data('fromMarkdownExtensions', extensions)
+  return extensions
+}
+
+const documentProcessor = unified()
+  .use(remarkParse)
+  .use(remarkFrontmatter, ['yaml'])
+  .use(remarkGfm)
+  .use(destinationListener)
+  .freeze()
+
+/**
+ * The syntax tree of a Markdown document, and the place of the target of each
+ * of its links (FR-K2). The indices are into `text`: the parser counts
+ * UTF-16 units from the first character of the text it is given.
+ */
+export function parseDocument(text: string): ParsedDocument {
+  ranges = new WeakMap()
+  const tree = documentProcessor.parse(text)
+  const found = ranges
+  return { tree, destinationOf: (node) => found.get(node) }
 }
 
 // The parser without frontmatter, for a text that has none: the body of a document.

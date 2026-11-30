@@ -1,5 +1,6 @@
 export * from './audit-events'
 export * from './clients'
 export * from './collections'
+export * from './derived'
 export * from './documents'
 export * from './jobs'

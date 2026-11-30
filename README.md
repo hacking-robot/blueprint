@@ -4,6 +4,11 @@ Blueprint stores, versions, indexes and searches R&D documents and their
 files. The requirements are in [docs/prd.md](docs/prd.md), the design in
 [docs/architecture.md](docs/architecture.md).
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/reference-dark.png">
+  <img alt="The API reference at /docs: the server, the authentication and the groups of operations" src="docs/images/reference.png">
+</picture>
+
 Runtime and package manager: [Bun](https://bun.sh) 1.4.5. The tests and the
 container stack need Docker.
 
@@ -50,6 +55,11 @@ and `bun run compose:down` removes the containers and keeps their volumes.
   <http://localhost:3000/docs>, and needs no credentials. The document it is
   shown from is [openapi.json](test/contract/snapshots/openapi.json).
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/reference-create-document-dark.png">
+  <img alt="An operation of the reference, “Create a document”: its request, the fields of its body and the example of its answer" src="docs/images/reference-create-document.png">
+</picture>
+
 The guide's examples are checked with the code: a test sends every request of
 the guide to the service and runs every command whose output is shown.
 
@@ -80,7 +90,8 @@ scripts/           bootstrap (bucket), migrate, hash-password, create-client
 drizzle/           migrations
 test/              unit, contract, integration
 docs/              requirements, architecture, portal design, plan and task list;
-                   guide/ the developer guide; manual/ the user manual
+                   guide/ the developer guide; manual/ the user manual;
+                   images/ the screenshots of this page
 Dockerfile         one image for every role
 compose.yaml       profiles "infra" and "app"
 ```

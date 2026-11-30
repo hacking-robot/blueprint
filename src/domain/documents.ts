@@ -485,6 +485,38 @@ export function referenceIn(reference: string): { id: string } | { path: string 
   return { path: target.startsWith('/') ? target.slice(1) : target }
 }
 
+/**
+ * The path a link in the text of a document names, for looking it up (FR-K6;
+ * architecture.md, section 6.4): a leading slash comes off, and a relative
+ * path is resolved against the folder of the document that refers, as a
+ * header resolves a reference. Anything from a `#` or a `?` on is left out:
+ * a fragment names a part of the document, and a query names nothing the
+ * service keeps. Percent-encoding is decoded where it is well formed.
+ */
+export function pathTargetIn(target: string, documentPath: string): string {
+  const beforeFragment = target.split('#', 1)[0] ?? ''
+  const name = decodedPercent(beforeFragment.split('?', 1)[0] ?? '')
+  const absolute = name.startsWith('/')
+    ? name.slice(1)
+    : `${documentPath.slice(0, Math.max(0, documentPath.lastIndexOf('/')))}/${name}`
+  const segments: string[] = []
+  for (const segment of absolute.split('/')) {
+    if (segment === '.' || segment === '') continue
+    if (segment === '..') segments.pop()
+    else segments.push(segment)
+  }
+  return segments.join('/')
+}
+
+/** A text as it was written before it was percent-encoded. One that is not well formed is left as it is. */
+function decodedPercent(text: string): string {
+  try {
+    return decodeURIComponent(text)
+  } catch {
+    return text
+  }
+}
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 /** The `ETag` of a revision of a document: `"<id>-r<revision>"` (FR-X3). */

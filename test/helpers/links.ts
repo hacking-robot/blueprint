@@ -2,6 +2,7 @@ import remarkFrontmatter from 'remark-frontmatter'
 import remarkGfm from 'remark-gfm'
 import remarkParse from 'remark-parse'
 import { unified } from 'unified'
+import { headingSlugger } from '../../src/markdown/anchors'
 
 /**
  * Every link of a Markdown file must resolve (FR-G5): a relative link names a
@@ -13,6 +14,9 @@ import { unified } from 'unified'
  * (D-04), so that a link is found wherever GitHub makes one of it: with a
  * title, by reference to a definition, in a table, in a heading. A link
  * inside code is not a link. A link written in raw HTML is not read.
+ *
+ * The anchors are made with the rule the indexer gives a heading of a
+ * document (R1.8): one rule, so that the two cannot disagree.
  */
 
 /** What this check reads of a node of the syntax tree. */
@@ -91,7 +95,7 @@ const ELSEWHERE = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i
 function readPage(text: string): Page {
   const found: { target?: string; identifier?: string; line: number }[] = []
   const definitions = new Map<string, { target: string; line: number }>()
-  const counts = new Map<string, number>()
+  const slugOf = headingSlugger()
   const anchors = new Set<string>()
   const visit = (node: Node): void => {
     const line = node.position?.start.line ?? 1
@@ -103,10 +107,7 @@ function readPage(text: string): Page {
       definitions.set(node.identifier ?? '', { target: node.url ?? '', line })
     } else if (node.type === 'heading') {
       // A heading that repeats an earlier one gets a number after it.
-      const base = anchorOf(plainText(node))
-      const seen = counts.get(base) ?? 0
-      counts.set(base, seen + 1)
-      anchors.add(seen === 0 ? base : `${base}-${seen}`)
+      anchors.add(slugOf(plainText(node)))
     }
     for (const child of node.children ?? []) visit(child)
   }
@@ -129,15 +130,6 @@ function readPage(text: string): Page {
 function plainText(node: Node): string {
   if (node.type === 'text' || node.type === 'inlineCode') return node.value ?? ''
   return (node.children ?? []).map(plainText).join('')
-}
-
-/** The anchor GitHub gives a heading: its text in lower case without punctuation, spaces as hyphens. */
-function anchorOf(text: string): string {
-  return text
-    .toLowerCase()
-    .replace(/[^ \p{L}\p{N}\p{M}_-]/gu, '')
-    .trim()
-    .replace(/ /g, '-')
 }
 
 /** Where a relative link leads, from the file that holds it. */

@@ -1,0 +1,271 @@
+import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm'
+import {
+  type ChunkRow,
+  chunkId,
+  type DerivedDocument,
+  type LinkRow,
+  type ResolvedLink,
+  type SectionRow,
+  textSearchConfig,
+} from '../../domain/derived'
+import { pathTargetIn } from '../../domain/documents'
+import type { Executor } from './index'
+import {
+  documentAliases,
+  documentChunks,
+  documentLinks,
+  documentSections,
+  documents,
+} from './schema'
+
+/**
+ * The rows the indexer derives from a document (architecture.md, sections
+ * 5.1 and 6.3): its outline, its references and its chunks. One indexing
+ * replaces all the rows of the document, in the transaction of the caller.
+ *
+ * The rows are written for the current revision of the document only
+ * (FR-I4). The revision is checked under the lock of the document, the same
+ * lock a write takes, so a write that makes a newer version waits for the
+ * indexing to end, and an indexing that starts after the write sees the new
+ * revision and writes nothing. A reader is still given only the chunks of
+ * the revision the document is at, since the jobs of two revisions may be
+ * done by two workers at once.
+ */
+
+/** What an indexing of a revision is asked to write. */
+export interface DerivedRevision {
+  readonly documentId: string
+  /** The revision the file was read from. */
+  readonly revision: number
+  readonly derived: DerivedDocument
+}
+
+/** How many rows a statement writes at most. PostgreSQL takes 65,535 parameters in a statement, and a chunk takes fourteen. */
+const ROWS_A_STATEMENT = 1000
+
+/**
+ * Replaces the derived rows of a document with those of a revision.
+ *
+ * - `written`: the rows of the revision stand in the tables, and the rows of
+ *   the revision before are gone.
+ * - `superseded`: the document has left that revision, so nothing was
+ *   written; the rows it has are those the newer revision will get.
+ * - `missing`: no document has the id.
+ *
+ * The target of every link is looked up here, once, among the documents
+ * that are not deleted (architecture.md, section 6.4): by its id, by its
+ * path, or by a path it had before. A document created later is not found
+ * by a link written before it (FR-K5 recomputes referrers, in R2).
+ */
+export async function replaceDerived(
+  db: Executor,
+  input: DerivedRevision,
+): Promise<'written' | 'superseded' | 'missing'> {
+  const { documentId, revision, derived } = input
+  // The lock is held until the transaction ends, as the lock of a write is.
+  const rows = await db
+    .select({
+      path: documents.path,
+      language: documents.language,
+      title: documents.title,
+      summary: documents.summary,
+      currentRevision: documents.currentRevision,
+    })
+    .from(documents)
+    .where(eq(documents.id, documentId))
+    .limit(1)
+    .for('update')
+  const document = rows[0]
+  if (document === undefined) return 'missing'
+  if (document.currentRevision !== revision) return 'superseded'
+
+  const links = await resolveLinks(db, document.path, derived.links)
+  await db.delete(documentChunks).where(eq(documentChunks.documentId, documentId))
+  await db.delete(documentLinks).where(eq(documentLinks.documentId, documentId))
+  await db.delete(documentSections).where(eq(documentSections.documentId, documentId))
+
+  const stamped = derived.sections.map((section) => ({ documentId, revision, ...section }))
+  for (const batch of batches(stamped)) await db.insert(documentSections).values([...batch])
+
+  const resolved = links.map((link, index) => ({ documentId, revision, ord: index + 1, ...link }))
+  for (const batch of batches(resolved)) await db.insert(documentLinks).values([...batch])
+
+  const config = textSearchConfig(document.language)
+  const chunks = derived.chunks.length === 0 ? [headerChunk()] : derived.chunks
+  const vectors = chunks.map((chunk, index) => ({
+    documentId,
+    revision,
+    ord: index + 1,
+    id: chunkId(documentId, revision, index + 1),
+    sectionOrd: chunk.sectionOrd,
+    headingPath: chunk.headingPath,
+    text: chunk.text,
+    tokenCount: chunk.tokenCount,
+    source: chunk.source,
+    searchVector: searchVector(config, document.title, document.summary, chunk),
+  }))
+  for (const batch of batches(vectors)) await db.insert(documentChunks).values([...batch])
+  return 'written'
+}
+
+/** The one chunk of a document with no text of its file: its title and its summary, and nothing else. */
+function headerChunk(): ChunkRow {
+  return { sectionOrd: null, headingPath: '', text: '', tokenCount: 0, source: 'header' }
+}
+
+/**
+ * The words of a chunk as PostgreSQL indexes them (D-08): the title of the
+ * document with the weight A, its summary and the path of headings with B,
+ * and the text of the chunk with C. Computed by the store when the row is
+ * written, with the configuration of the document's language.
+ */
+function searchVector(config: string, title: string, summary: string | null, chunk: ChunkRow) {
+  return sql`setweight(to_tsvector(${config}::regconfig, ${title}), 'A')
+    || setweight(to_tsvector(${config}::regconfig, ${`${chunk.headingPath}\n${summary ?? ''}`}), 'B')
+    || setweight(to_tsvector(${config}::regconfig, ${chunk.text}), 'C')`
+}
+
+/**
+ * Looks up what each link names. Every id is asked for once and every path
+ * once, whatever the number of links that name them.
+ */
+async function resolveLinks(
+  db: Executor,
+  documentPath: string,
+  links: readonly LinkRow[],
+): Promise<ResolvedLink[]> {
+  const ids = new Set<string>()
+  const paths = new Set<string>()
+  for (const link of links) {
+    if (link.targetKind === 'id') ids.add(link.target.split('#', 1)[0]?.toLowerCase() ?? '')
+    else if (link.targetKind === 'path') paths.add(pathTargetIn(link.target, documentPath))
+  }
+  const byId = new Set<string>()
+  const byPath = new Map<string, string>()
+  if (ids.size > 0) {
+    const rows = await db
+      .select({ id: documents.id })
+      .from(documents)
+      .where(and(isNull(documents.deletedAt), inArray(documents.id, [...ids])))
+    for (const row of rows) byId.add(row.id)
+  }
+  if (paths.size > 0) {
+    const wanted = [...paths]
+    const current = await db
+      .select({ id: documents.id, path: documents.path })
+      .from(documents)
+      .where(and(isNull(documents.deletedAt), inArray(documents.path, wanted)))
+    for (const row of current) byPath.set(row.path, row.id)
+    // A path that no live document has may be one a live document had.
+    const former = await db
+      .select({ alias: documentAliases.alias, id: documents.id })
+      .from(documentAliases)
+      .innerJoin(documents, eq(documentAliases.documentId, documents.id))
+      .where(and(isNull(documents.deletedAt), inArray(documentAliases.alias, wanted)))
+    for (const row of former) {
+      // The document that has the path wins over one that had it, as a read of a document resolves.
+      if (!byPath.has(row.alias)) byPath.set(row.alias, row.id)
+    }
+  }
+  return links.map((link) => {
+    let found: string | undefined
+    if (link.targetKind === 'id') {
+      const id = link.target.split('#', 1)[0]?.toLowerCase() ?? ''
+      if (byId.has(id)) found = id
+    } else if (link.targetKind === 'path') {
+      found = byPath.get(pathTargetIn(link.target, documentPath))
+    }
+    return { ...link, resolvedDocumentId: found ?? null }
+  })
+}
+
+/** The rows of a document, in batches a statement can take. */
+function* batches<T>(rows: readonly T[]): Generator<readonly T[]> {
+  for (let at = 0; at < rows.length; at += ROWS_A_STATEMENT)
+    yield rows.slice(at, at + ROWS_A_STATEMENT)
+}
+
+// ---- Reading ----
+
+/** A section as it is stored. */
+export interface StoredSection extends SectionRow {
+  readonly documentId: string
+  readonly revision: number
+}
+
+/** A chunk as it is stored, without its search vector, which only PostgreSQL reads. */
+export interface StoredChunk extends ChunkRow {
+  readonly id: string
+  readonly documentId: string
+  readonly revision: number
+  readonly ord: number
+}
+
+const sectionColumns = {
+  documentId: documentSections.documentId,
+  revision: documentSections.revision,
+  ord: documentSections.ord,
+  depth: documentSections.depth,
+  headingText: documentSections.headingText,
+  slug: documentSections.slug,
+  startOffset: documentSections.startOffset,
+  endOffset: documentSections.endOffset,
+}
+
+const linkColumns = {
+  documentId: documentLinks.documentId,
+  revision: documentLinks.revision,
+  ord: documentLinks.ord,
+  kind: documentLinks.kind,
+  rawTarget: documentLinks.rawTarget,
+  target: documentLinks.target,
+  targetKind: documentLinks.targetKind,
+  fragment: documentLinks.fragment,
+  resolvedDocumentId: documentLinks.resolvedDocumentId,
+  startOffset: documentLinks.startOffset,
+  endOffset: documentLinks.endOffset,
+  line: documentLinks.line,
+  column: documentLinks.column,
+}
+
+const chunkColumns = {
+  id: documentChunks.id,
+  documentId: documentChunks.documentId,
+  revision: documentChunks.revision,
+  ord: documentChunks.ord,
+  sectionOrd: documentChunks.sectionOrd,
+  headingPath: documentChunks.headingPath,
+  text: documentChunks.text,
+  tokenCount: documentChunks.tokenCount,
+  source: documentChunks.source,
+}
+
+/** The outline of a document as the indexer wrote it: its headings in the order of the file. */
+export async function listSections(db: Executor, documentId: string): Promise<StoredSection[]> {
+  return db
+    .select(sectionColumns)
+    .from(documentSections)
+    .where(eq(documentSections.documentId, documentId))
+    .orderBy(asc(documentSections.ord))
+}
+
+/** The links of a document as the indexer wrote them, in the order of the file. */
+export async function listLinks(
+  db: Executor,
+  documentId: string,
+): Promise<(ResolvedLink & { readonly ord: number })[]> {
+  return db
+    .select(linkColumns)
+    .from(documentLinks)
+    .where(eq(documentLinks.documentId, documentId))
+    .orderBy(asc(documentLinks.ord))
+}
+
+/** The chunks of a document as the indexer wrote them, in the order of the file. */
+export async function listChunks(db: Executor, documentId: string): Promise<StoredChunk[]> {
+  return db
+    .select(chunkColumns)
+    .from(documentChunks)
+    .where(eq(documentChunks.documentId, documentId))
+    .orderBy(asc(documentChunks.ord))
+}

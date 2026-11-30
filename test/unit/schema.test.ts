@@ -6,6 +6,9 @@ import {
   clients,
   collections,
   documentAliases,
+  documentChunks,
+  documentLinks,
+  documentSections,
   documents,
   documentVersions,
   jobs,
@@ -345,6 +348,93 @@ describe('the jobs table', () => {
     const status = getTableConfig(jobs).columns.find((column) => column.name === 'status')
     expect(status?.enumValues).toEqual(['pending', 'running', 'done', 'dead'])
     expect(status?.default).toBe('pending')
+  })
+})
+
+describe('the tables of what the indexer derives', () => {
+  test('the outline has one row a heading, in the order of the file, with byte offsets into it', () => {
+    expect(columnsOf(documentSections)).toEqual([
+      'document_id',
+      'revision',
+      'ord',
+      'depth',
+      'heading_text',
+      'slug',
+      'start_offset',
+      'end_offset',
+    ])
+    expect(primaryKeyOf(documentSections)).toEqual(['document_id', 'ord'])
+    expect(indexesOf(documentSections)).toEqual([])
+  })
+
+  test('the chunks are found by their document and their place, by their id, and by the words of their search vector', () => {
+    expect(columnsOf(documentChunks)).toEqual([
+      'id',
+      'document_id',
+      'revision',
+      'ord',
+      'section_ord',
+      'heading_path',
+      'text',
+      'token_count',
+      'source',
+      'search_vector',
+    ])
+    expect(primaryKeyOf(documentChunks)).toEqual(['document_id', 'ord'])
+    const search = indexesOf(documentChunks).find(
+      (index) => index?.name === 'document_chunks_search_idx',
+    )
+    expect(search?.unique).toBe(false)
+    expect(search?.columns.map((column) => (column as { name: string }).name)).toEqual([
+      'search_vector',
+    ])
+    expect(
+      indexesOf(documentChunks).find((index) => index?.name === 'document_chunks_id_key')?.unique,
+    ).toBe(true)
+    const source = getTableConfig(documentChunks).columns.find((column) => column.name === 'source')
+    expect(source?.enumValues).toEqual(['document', 'header'])
+  })
+
+  test('the links name their kind, their target as written and as read, what it names, its fragment, and the document it resolved to', () => {
+    expect(columnsOf(documentLinks)).toEqual([
+      'document_id',
+      'revision',
+      'ord',
+      'kind',
+      'raw_target',
+      'target',
+      'target_kind',
+      'fragment',
+      'resolved_document_id',
+      'start_offset',
+      'end_offset',
+      'line',
+      'column',
+    ])
+    expect(primaryKeyOf(documentLinks)).toEqual(['document_id', 'ord'])
+    expect(indexesOf(documentLinks)).toEqual([])
+    const of = (name: string) =>
+      getTableConfig(documentLinks).columns.find((column) => column.name === name)?.enumValues
+    expect(of('kind')).toEqual(['link', 'image', 'definition', 'autolink', 'wiki', 'html'])
+    expect(of('target_kind')).toEqual(['external', 'fragment', 'id', 'path'])
+  })
+
+  test('exist only because their document does: their rows go with it when it is purged, and a link stops naming a document that is gone', () => {
+    const onDelete = (table: Parameters<typeof getTableConfig>[0]) =>
+      getTableConfig(table).foreignKeys.map((key) => {
+        const reference = key.reference()
+        return [
+          names(reference.columns).join(', '),
+          getTableName(reference.foreignTable),
+          key.onDelete,
+        ]
+      })
+    expect(onDelete(documentSections)).toEqual([['document_id', 'documents', 'cascade']])
+    expect(onDelete(documentChunks)).toEqual([['document_id', 'documents', 'cascade']])
+    expect(onDelete(documentLinks)).toEqual([
+      ['document_id', 'documents', 'cascade'],
+      ['resolved_document_id', 'documents', 'set null'],
+    ])
   })
 })
 
