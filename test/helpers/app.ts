@@ -33,6 +33,8 @@ export const PUBLIC_BASE_URL = 'http://localhost:3000'
  */
 /** The limit of a document in the tests: the default of the service. A test that needs another passes it. */
 export const DOCUMENT_BYTES = 2 * 1024 * 1024
+/** For how long a deleted document can be restored in the tests: the default of the service (`RETENTION_DELETED_DAYS`). */
+export const RETENTION_DELETED_DAYS = 30
 
 export function createTestApp(overrides: Partial<AppDeps> = {}) {
   const auth = fakeAuthService()

@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, exists, isNull, lt, or } from 'drizzle-orm'
+import { and, asc, desc, eq, exists, isNotNull, isNull, lt, or } from 'drizzle-orm'
 import type { IndexStatus } from '../../domain/documents'
 import type {
   Classification,
@@ -177,8 +177,9 @@ export async function listVersions(
 }
 
 /**
- * What a new version sets on a document: the columns it copies from its
- * header, and the version it is at.
+ * What a new version sets, and where the document is after the write when
+ * that write moves it. The columns it copies from its header, and the version
+ * it is at.
  */
 export type DocumentRecordChanges = Pick<
   DocumentRecord,
@@ -200,13 +201,15 @@ export type DocumentRecordChanges = Pick<
   currentSha256: string
   currentSizeBytes: number
   updatedAt: Date
-}
+} & Partial<Pick<DocumentRecord, 'path' | 'collectionId'>>
 
 /**
  * Writes what a new version sets. The row is read under a lock before this, in
  * the transaction of the write, so two writes of one document are one after
  * the other. The document waits for the indexer from this version on, while
- * `indexed_revision` keeps saying what the index holds.
+ * `indexed_revision` keeps saying what the index holds. A write that moves the
+ * document names its path and its collection here; the unique index decides
+ * when two documents are moved to one path at once.
  */
 export async function updateDocument(
   db: Executor,
@@ -223,6 +226,59 @@ export async function updateDocument(
   return toRecord(updated)
 }
 
+/**
+ * Moves a document that makes no version: where it lives changes and nothing
+ * its author wrote does (architecture.md, section 9.2). The header it is given
+ * is the one it had, with its former paths as they are now. The time of its
+ * last change stays, since nothing in it changed.
+ *
+ * The document waits for the indexer again: a link written relative to the
+ * document resolves from the folder the document is in now.
+ */
+export async function moveDocument(
+  db: Executor,
+  id: string,
+  changes: { path: string; collectionId: string; header: EffectiveHeader },
+): Promise<DocumentRecord> {
+  const rows = await db
+    .update(documents)
+    .set({ ...changes, indexStatus: 'pending' })
+    .where(and(eq(documents.id, id), isNull(documents.deletedAt)))
+    .returning()
+  const moved = rows[0]
+  if (moved === undefined) throw new Error(`Moving the document ${id} returned no row`)
+  return toRecord(moved)
+}
+
+/** Deletes a document that is live: its row stays, with the time of the deletion. One deleted before is left as it is. */
+export async function deleteDocument(db: Executor, id: string, at: Date): Promise<boolean> {
+  const rows = await db
+    .update(documents)
+    .set({ deletedAt: at })
+    .where(and(eq(documents.id, id), isNull(documents.deletedAt)))
+    .returning({ id: documents.id })
+  return rows.length === 1
+}
+
+/**
+ * Brings a deleted document back, where it was or at another path in the
+ * collection it was deleted from, and answers it as it is then. It waits for
+ * the indexer again, as a document that was never indexed does: whatever the
+ * index held is not asked for. `undefined` when no deleted document has the id.
+ */
+export async function restoreDocument(
+  db: Executor,
+  id: string,
+  changes: { path: string },
+): Promise<DocumentRecord | undefined> {
+  const rows = await db
+    .update(documents)
+    .set({ ...changes, deletedAt: null, indexStatus: 'pending' })
+    .where(and(eq(documents.id, id), isNotNull(documents.deletedAt)))
+    .returning()
+  return rows[0] === undefined ? undefined : toRecord(rows[0])
+}
+
 /** Inserts a document. A document that is not deleted and has the path makes PostgreSQL raise its unique-violation error. */
 export async function insertDocument(
   db: Executor,
@@ -234,16 +290,22 @@ export async function insertDocument(
   return toRecord(inserted)
 }
 
-/** The document that has the id or the path, deleted or not. */
+/**
+ * The document that has the id or the path, deleted or not. With `lock`, the
+ * row is locked for the rest of the transaction, so that a write reads a
+ * document that no other write can change until it ends.
+ */
 export async function findDocument(
   db: Executor,
   where: DocumentWhere,
+  options: { lock?: 'for update' } = {},
 ): Promise<DocumentRecord | undefined> {
-  const rows = await db
+  const found = db
     .select()
     .from(documents)
     .where('id' in where ? eq(documents.id, where.id) : eq(documents.path, where.path))
     .limit(1)
+  const rows = await (options.lock === undefined ? found : found.for('update'))
   return rows[0] === undefined ? undefined : toRecord(rows[0])
 }
 
@@ -284,6 +346,40 @@ export async function findDocumentByAlias(
     .limit(1)
   const found = rows[0]?.document
   return found === undefined ? undefined : toRecord(found)
+}
+
+/**
+ * Gives a document a former path, which still resolves to it (FR-D5). A path
+ * is the former path of one document: when another had it, it is this
+ * document's from now on.
+ */
+export async function addDocumentAlias(
+  db: Executor,
+  alias: { alias: string; documentId: string; createdAt: Date },
+): Promise<void> {
+  await db
+    .insert(documentAliases)
+    .values(alias)
+    .onConflictDoUpdate({
+      target: documentAliases.alias,
+      set: { documentId: alias.documentId, createdAt: alias.createdAt },
+    })
+}
+
+/**
+ * Takes a path out of the former paths: a document that is not deleted has it
+ * now, so it leads to that document and to no other. Answers the documents
+ * that had it as a former path, for the audit trail of the write.
+ *
+ * Called by every write that gives a document that is not deleted a path: a
+ * creation, a move and a restoring (architecture.md, section 9.2).
+ */
+export async function forgetDocumentAlias(db: Executor, alias: string): Promise<string[]> {
+  const rows = await db
+    .delete(documentAliases)
+    .where(eq(documentAliases.alias, alias))
+    .returning({ documentId: documentAliases.documentId })
+  return rows.map((row) => row.documentId)
 }
 
 /** The former paths of a document, in the order in which it left them. */

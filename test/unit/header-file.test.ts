@@ -7,6 +7,7 @@ import {
   type StoredHeader,
   sameAuthoredHeader,
   withHeaderFields,
+  withoutServiceFields,
 } from '../../src/markdown/header'
 import { readHeaderSource } from '../../src/markdown/header/yaml'
 import {
@@ -175,6 +176,58 @@ describe('reading a file before any rule is applied', () => {
       readFile(new Uint8Array([...encode('---\ntitle: x\n'), 0xff, 0xfe, ...encode('---\n')])),
     ).toBeUndefined()
     expect(readFile(new Uint8Array())).toBeUndefined()
+  })
+
+  test('gives the header as its author wrote it: plain data, without the fields the service owns and before any rule', () => {
+    const file = readFile(encode(FILE))
+    // What the reader makes of the text: a comment is gone, a list over several lines is a list, and a folded block is one line.
+    expect(file?.authoredHeader).toEqual({
+      title: 'Deploy checkout',
+      type: 'runbook',
+      collection: 'applications/checkout',
+      owners: ['payments-platform'],
+      status: 'draft',
+      tags: ['checkout', 'deploy'],
+      summary: 'Deploy the checkout service with its pipeline.',
+      labels: { team: 'payments', tier: 'critical' },
+      runbook: {},
+    })
+    for (const field of ['id', 'created', 'updated', 'revision']) {
+      expect(Object.hasOwn(file?.authoredHeader ?? {}, field), field).toBe(false)
+    }
+    // A file that writes a field the service owns for itself, as an author may: it is left out all the same.
+    const own = readFile(
+      encode(
+        FILE.replace(
+          'status: draft',
+          'status: draft\naliases: [applications/checkout/runbooks/deploy-old.md]',
+        ),
+      ),
+    )
+    expect(Object.hasOwn(own?.authoredHeader ?? {}, 'aliases')).toBe(false)
+    expect(own?.authoredHeader?.status).toBe('draft')
+    // What comes from an anchor is resolved, as the module reads it.
+    const anchored = readFile(
+      encode(
+        '---\nowners: &team [payments-platform]\nreviewers: *team\ntitle: "x"\n---\n\nBody.\n',
+      ),
+    )
+    expect(anchored?.authoredHeader).toEqual({
+      owners: ['payments-platform'],
+      reviewers: ['payments-platform'],
+      title: 'x',
+    })
+  })
+
+  test('gives no header as its author wrote it for one that is not a block of fields, which the module refuses', () => {
+    // Text, a list, and nothing at all: the module says what is wrong and where; nothing here throws.
+    for (const header of ['just text', '- one\n- two', '']) {
+      const read = readFile(encode(`---\n${header}\n---\n\nBody.\n`))
+      expect(read, header).toBeDefined()
+      expect(read?.authoredHeader, header).toBeUndefined()
+    }
+    expect(() => withoutServiceFields('just text')).toThrow('not a block of fields')
+    expect(withoutServiceFields({ title: 'x', aliases: [], id: 'a' })).toEqual({ title: 'x' })
   })
 })
 

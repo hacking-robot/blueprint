@@ -157,6 +157,28 @@ export function fileOf(path: string): DocumentFile | undefined {
   return { extension, kind, mediaType }
 }
 
+/**
+ * Whether a path names the file a document has. A move or a restoring keeps
+ * the file as it is, so the path must name the same type of file: `.md` and
+ * `.markdown` are the same file, and `.md` and `.txt` are not. The issue is
+ * named as a route names it, under `body`.
+ */
+export function faultsOfOtherFile(path: string, file: DocumentFile): ProblemIssue[] {
+  const target = fileOf(path)
+  if (target !== undefined && target.kind === file.kind && target.mediaType === file.mediaType) {
+    return []
+  }
+  return [
+    {
+      path: 'body.path',
+      message:
+        target === undefined
+          ? 'names a file that is not of a type a document may have'
+          : `names a .${target.extension} file, and the document is a .${file.extension} file. A move keeps the file as it is: end the path in .${file.extension}${file.kind === 'markdown' ? ' or .markdown' : ''}`,
+    },
+  ]
+}
+
 /** The address of the collection a document lives in: the first two segments of its path. */
 export function collectionOf(path: string): string {
   return path.split('/').slice(0, 2).join('/')
@@ -526,17 +548,22 @@ export const replaceContentRequest = z
   .meta({ ref: 'ReplaceContentRequest' })
 
 /**
- * What changes a document without sending its file again (FR-D4). The body
- * is a JSON merge patch of the document: today its `header`, merged into the
- * header the document has (RFC 7396). At least one field is needed, as for a
- * collection.
+ * What changes a document without sending its file again (FR-D4, FR-D5). The
+ * body is a JSON merge patch of the document: `header`, merged into the
+ * header the document has (RFC 7396), and `path`, which moves or renames it.
+ * At least one field is needed, as for a collection.
  */
 export const updateDocumentRequest = z
   .strictObject({
+    path: documentPath
+      .optional()
+      .describe(
+        'Where the document goes. Another name or another folder of the same collection moves or renames it and makes no version; another collection moves it and makes one, since the collection of its header follows the path. The path must be free among the documents that are not deleted, and name the same kind of file. The path it had resolves to the document from then on.',
+      ),
     header: headerPatch
       .optional()
       .describe(
-        'The fields of the header to change, as a JSON merge patch. A value replaces its field, an object merges into a block of the header, and null takes the field out, so that it takes its default. A list replaces the list there. The fields the service owns cannot change.',
+        'The fields of the header to change, as a JSON merge patch. A value replaces its field, an object merges into a block of the header, and null takes the field out, so that it takes its default. A list replaces the list there. The fields the service owns cannot change, and the collection follows the path: to change it, send path.',
       ),
     change_note: changeNote.optional(),
   })
@@ -545,11 +572,23 @@ export const updateDocumentRequest = z
       ctx.issues.push({
         code: 'custom',
         input: ctx.value,
-        message: 'changes nothing. Send header, with the fields to change',
+        message:
+          'changes nothing. Send header, with the fields to change, or path, to move the document',
       })
     }
   })
   .meta({ ref: 'UpdateDocumentRequest' })
+
+/** What brings a deleted document back (FR-D6). The body may be left out: the document then returns to the path it had. */
+export const restoreDocumentRequest = z
+  .strictObject({
+    path: documentPath
+      .optional()
+      .describe(
+        'Another path, for a document whose own is taken by a document that is not deleted. It must be in the collection the document was deleted from, and name the same kind of file. The path the document had does not become a former path of it.',
+      ),
+  })
+  .meta({ ref: 'RestoreDocumentRequest' })
 
 /** What writes an older version again (FR-V3). */
 export const revertDocumentRequest = z
@@ -563,10 +602,12 @@ export const revertDocumentRequest = z
   })
   .meta({ ref: 'RevertDocumentRequest' })
 
-/** What the service is asked to change. */
+/** What the service is asked to change: fields of the header, and where the document goes. */
 export interface DocumentChanges {
   /** A JSON merge patch of the header. */
   readonly header?: Readonly<Record<string, unknown>>
+  /** The path the document is moved or renamed to. */
+  readonly path?: string
   readonly changeNote?: string
 }
 
@@ -574,6 +615,11 @@ export interface DocumentChanges {
 export interface Reversion {
   readonly revision: number
   readonly changeNote?: string
+}
+
+/** What brings a deleted document back: where, when not where it was. */
+export interface Restoration {
+  readonly path?: string
 }
 
 /** What replaces the file of a document, as the route hands it to the service. */

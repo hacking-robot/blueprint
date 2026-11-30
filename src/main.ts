@@ -59,6 +59,7 @@ async function main(): Promise<void> {
     database,
     blobs,
     documentBytes: config.limits.documentBytes,
+    retentionDeletedDays: config.retentionDeletedDays,
     logger,
   })
   const readiness = createReadiness({

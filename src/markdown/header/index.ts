@@ -35,6 +35,7 @@ export {
   readFile,
   type SubmittedFile,
   withHeaderFields,
+  withoutServiceFields,
 } from './file'
 export { HEADER_PATH, type HeaderIssue, type Position } from './issue'
 export type {

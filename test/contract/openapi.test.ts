@@ -204,25 +204,31 @@ describe('the reference', () => {
     const revoked = auth.add('ci', ['docs:read'])
     // A collection for the list, of the kind the example asks for. The example of the create takes the slug "checkout".
     collections.add(aCollection({ slug: 'ledger', address: 'applications/ledger', name: 'Ledger' }))
-    // A document for the two reads, under the identifier the test holds. The example of the create takes the path of the examples.
-    documents.add(
-      aDocument(
-        // A copy of the document of the examples, under another path so that the create of the examples can take its own.
-        {
-          ...EXAMPLES.document,
-          id: revoked.view.id,
-          path: 'applications/checkout/prd/another.md',
-          // The header carries the id too, as the service stamped it: a write that sends the header back compares the two.
-          header: { ...EXAMPLES.document.header, id: revoked.view.id },
-        } as unknown as Partial<DocumentView>,
-        new TextEncoder().encode(EXAMPLES.documentContent),
-      ),
+    // A document for the reads and the writes, under the identifier the test holds. The example of the create takes the path of the examples.
+    const held = aDocument(
+      // A copy of the document of the examples, under another path so that the create of the examples can take its own.
+      {
+        ...EXAMPLES.document,
+        id: revoked.view.id,
+        path: 'applications/checkout/prd/another.md',
+        // The header carries the id too, as the service stamped it: a write that sends the header back compares the two.
+        header: { ...EXAMPLES.document.header, id: revoked.view.id },
+      } as unknown as Partial<DocumentView>,
+      new TextEncoder().encode(EXAMPLES.documentContent),
     )
+    documents.add(held)
     const whole = await document()
     const paths = (whole as { paths: unknown }).paths as Record<string, Record<string, Operation>>
     let checked = 0
     for (const [path, methods] of Object.entries(paths)) {
       for (const [method, operation] of Object.entries(methods)) {
+        // The document the test holds is put back before each operation, since one of them deletes it.
+        documents.add(
+          aDocument(
+            held.view as unknown as Partial<DocumentView>,
+            new TextEncoder().encode(EXAMPLES.documentContent),
+          ),
+        )
         const success = Object.entries(operation.responses ?? {}).find(([status]) =>
           status.startsWith('2'),
         )
@@ -260,7 +266,8 @@ describe('the reference', () => {
         checked += 1
       }
     }
-    expect(checked).toBe(20)
+    // Every operation with an example of its answer: a 204 is its own example and adds none.
+    expect(checked).toBe(21)
   })
 
   test('answers the multipart example with the shape of the answer when it is sent as multipart', async () => {

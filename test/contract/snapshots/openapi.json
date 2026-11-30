@@ -2467,8 +2467,13 @@
       "UpdateDocumentRequest": {
         "type": "object",
         "properties": {
+          "path": {
+            "description": "Where the document goes. Another name or another folder of the same collection moves or renames it and makes no version; another collection moves it and makes one, since the collection of its header follows the path. The path must be free among the documents that are not deleted, and name the same kind of file. The path it had resolves to the document from then on.",
+            "type": "string",
+            "maxLength": 1024
+          },
           "header": {
-            "description": "The fields of the header to change, as a JSON merge patch. A value replaces its field, an object merges into a block of the header, and null takes the field out, so that it takes its default. A list replaces the list there. The fields the service owns cannot change.",
+            "description": "The fields of the header to change, as a JSON merge patch. A value replaces its field, an object merges into a block of the header, and null takes the field out, so that it takes its default. A list replaces the list there. The fields the service owns cannot change, and the collection follows the path: to change it, send path.",
             "allOf": [
               {
                 "type": "object",
@@ -2499,6 +2504,22 @@
               "milestone": "v2.2"
             },
             "change_note": "Retries belong to the next milestone"
+          }
+        ]
+      },
+      "RestoreDocumentRequest": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "description": "Another path, for a document whose own is taken by a document that is not deleted. It must be in the collection the document was deleted from, and name the same kind of file. The path the document had does not become a former path of it.",
+            "type": "string",
+            "maxLength": 1024
+          }
+        },
+        "additionalProperties": false,
+        "examples": [
+          {
+            "path": "applications/checkout/prd/checkout-v2-restored.md"
           }
         ]
       },
@@ -5877,8 +5898,8 @@
       },
       "patch": {
         "operationId": "patchV1DocumentsById",
-        "summary": "Change the header of a document",
-        "description": "Changes fields of the header without the file being sent again. The body is a JSON merge patch of the document: `header` holds the fields to change, where a value replaces its field, an object merges into a block of the header, and `null` takes the field out so that it takes its default. For a Markdown document only the lines of the changed fields are rewritten in the file; everything else in it stays as its author wrote it, the text included. A change that changes nothing is not an error, and writes nothing. A write that makes a version makes an `index` job with it. `If-Match` is honoured (FR-X3). A service client needs the docs:write scope to call this.",
+        "summary": "Change the header of a document, or move it",
+        "description": "Changes a document without its file being sent again. `header` holds the fields of the header to change, as a JSON merge patch: a value replaces its field, an object merges into a block of the header, and `null` takes the field out so that it takes its default. For a Markdown document only the lines of the changed fields are rewritten in the file; everything else in it stays as its author wrote it, the text included. `path` moves or renames the document, which keeps its id: the path it had becomes a former path of it, which still resolves to it, until another document takes it. A move inside its collection makes no version, since nothing an author wrote changes; a move to another collection makes one, since the collection of the header follows the path. The new path must be free among the documents that are not deleted, name the same kind of file, and when it changes the collection, name one that exists and is not archived. The collection of the header cannot be set on its own: send `path`. A change that changes nothing is not an error, and writes nothing. A write that makes a version makes an `index` job with it. `If-Match` is honoured (FR-X3). A service client needs the docs:write scope to call this.",
         "tags": [
           "Documents"
         ],
@@ -5919,7 +5940,7 @@
         ],
         "requestBody": {
           "required": true,
-          "description": "The header fields to change, and why.",
+          "description": "The header fields to change, where the document goes, and why.",
           "content": {
             "application/json": {
               "schema": {
@@ -5930,7 +5951,7 @@
         },
         "responses": {
           "200": {
-            "description": "The document after the change, at a new revision unless the change changed nothing. Its ETag names the revision.",
+            "description": "The document after the change, at a new revision unless the change changed nothing or only moved it inside its collection. Its ETag names the revision.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6046,6 +6067,16 @@
               }
             }
           },
+          "409": {
+            "description": "A document that is not deleted has the path the document is moved to.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "412": {
             "description": "If-Match does not hold the ETag of the current revision: another write landed after the client read the document. The detail names the current revision.",
             "content": {
@@ -6067,7 +6098,328 @@
             }
           },
           "422": {
-            "description": "The header is refused, with one issue per field and its place in the file when it is in a file; or the bytes of the file are not those of its type.",
+            "description": "The header is refused, with one issue per field and no position, since the header came as JSON; the change sets the collection of the header to one the path does not name, which cannot be done without a path; or the path places the document in a collection that does not exist or is archived, as a creation there is refused.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteV1DocumentsById",
+        "summary": "Delete a document",
+        "description": "Deletes a document. It is a soft delete (FR-D6): from now on the document is not found, by its id, by its path or by a former path, and it leaves the lists and the search. Nothing of it is removed: its file, its versions and its former paths stay, and it can be brought back with the restore while the retention lasts, 30 days by default. Another document may take its path meanwhile. Deleting a document that is deleted already changes nothing and is not an error. `If-Match` is honoured, on the revision the document had. A service client needs the docs:delete scope to call this.",
+        "tags": [
+          "Documents"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "description": "The ETag of the revision the client read, `\"<id>-r<revision>\"`, or `*` for any revision. Without the header the write is unconditional. When the document moved on to another revision, the write is a 412.",
+            "schema": {
+              "type": "string",
+              "examples": [
+                "\"01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a-r4\""
+              ]
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+              "examples": [
+                "01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a"
+              ]
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The document is deleted, or was already. There is no body."
+          },
+          "400": {
+            "description": "The identifier is not a UUID.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or credentials that are not recognised.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is valid, but is not allowed to use this route.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No document has this identifier, deleted or not.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "If-Match does not hold the ETag of the current revision: another write landed after the client read the document. The detail names the current revision.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/documents/{id}/restore": {
+      "post": {
+        "operationId": "postV1DocumentsByIdRestore",
+        "summary": "Restore a deleted document",
+        "description": "Brings a deleted document back (FR-D6), where it was: it is found again by its id, by its path and by the former paths it still has, and it waits for the indexer as a new document does. The body may be left out. A document that is not deleted is answered as it is, and nothing is written. After the retention, 30 days by default, the document can no longer be restored: the purge removes it then. When a document that is not deleted has taken the path since the deletion, the restoring is a 409 that names that document, unless the body names another `path`: it must be in the collection the document was deleted from, and name the same kind of file, and the path the document had does not become a former path of it. `If-Match` is honoured, on the revision the document had when it was deleted. A service client needs the docs:delete scope to call this.",
+        "tags": [
+          "Documents"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "description": "The ETag of the revision the client read, `\"<id>-r<revision>\"`, or `*` for any revision. Without the header the write is unconditional. When the document moved on to another revision, the write is a 412.",
+            "schema": {
+              "type": "string",
+              "examples": [
+                "\"01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a-r4\""
+              ]
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+              "examples": [
+                "01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a"
+              ]
+            },
+            "required": true
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "description": "Another path, when the one the document had is taken. Leave the body out to bring it back where it was.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RestoreDocumentRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The document, not deleted any more, at the revision it had when it was deleted. The example brings it back at another path. Its ETag names the revision.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SingleDocument"
+                },
+                "example": {
+                  "document": {
+                    "id": "01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a",
+                    "path": "applications/checkout/prd/checkout-v2-restored.md",
+                    "collection": "applications/checkout",
+                    "media_type": "text/markdown",
+                    "sha256": "c38b7453f3bcecceb6b50b29fe661366ade5873070512f854eea93d8fd6eaeac",
+                    "size_bytes": 1081,
+                    "revision": 4,
+                    "index_status": "pending",
+                    "indexed_revision": null,
+                    "aliases": [],
+                    "created_at": "2026-11-29T19:24:05.000Z",
+                    "updated_at": "2026-11-29T19:52:40.000Z",
+                    "header": {
+                      "schema_version": 1,
+                      "title": "Checkout v2: asynchronous payment reconciliation",
+                      "type": "prd",
+                      "collection": "applications/checkout",
+                      "summary": "Reconcile the payments of a day against the ledger without blocking the checkout, and report every difference.",
+                      "status": "in-review",
+                      "stage": "not-started",
+                      "owners": [
+                        "payments-platform"
+                      ],
+                      "authors": [
+                        "my-pipeline"
+                      ],
+                      "reviewers": [],
+                      "tags": [
+                        "checkout",
+                        "reconciliation"
+                      ],
+                      "labels": {
+                        "team": "payments"
+                      },
+                      "classification": "confidential",
+                      "language": "en",
+                      "milestone": "v2.1",
+                      "links": [
+                        {
+                          "url": "https://example.atlassian.net/browse/PAY-142",
+                          "type": "issue"
+                        }
+                      ],
+                      "related": [
+                        "/applications/checkout/adr/2026-11-12-use-outbox-for-events.md"
+                      ],
+                      "supersedes": [],
+                      "id": "01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a",
+                      "created": "2026-11-29",
+                      "updated": "2026-11-29T19:52:40Z",
+                      "revision": 4,
+                      "aliases": [],
+                      "prd": {
+                        "priority": "P1",
+                        "applications": [
+                          "applications/checkout"
+                        ],
+                        "infrastructure": [],
+                        "stakeholders": []
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The path, the query or the body does not match the schema.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or credentials that are not recognised.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is valid, but is not allowed to use this route.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No document has this identifier, deleted or not.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The retention is over, or a document that is not deleted has the path.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "If-Match does not hold the ETag of the current revision: another write landed after the client read the document. The detail names the current revision.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body was not sent as JSON.",
             "content": {
               "application/problem+json": {
                 "schema": {

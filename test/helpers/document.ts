@@ -5,12 +5,14 @@ import {
   type DocumentChanges,
   type DocumentView,
   etagOf,
+  faultsOfOtherFile,
   fileOf,
   ifMatchSatisfied,
   mergePatch,
   type NewDocument,
   type Replacement,
   type ResolvedDocument,
+  type Restoration,
   type Reversion,
   referenceIn,
   type VersionList,
@@ -26,6 +28,7 @@ import {
   readFile,
   type StoredHeader,
   sameAuthoredHeader,
+  withoutServiceFields,
 } from '../../src/markdown/header'
 import type { DocumentService, VersionFound } from '../../src/services/document/service'
 
@@ -44,6 +47,10 @@ export interface FakeDocumentCalls {
   replace: (OnDocument & { replacement: Replacement })[]
   patch: (OnDocument & { changes: DocumentChanges })[]
   revert: (OnDocument & { reversion: Reversion })[]
+  /** Every deletion, with the `If-Match` of the request. */
+  delete: OnDocument[]
+  /** Every restoring, with the path it names when it names one. */
+  restore: (OnDocument & { restoration: Restoration })[]
   /** Every identifier whose versions were asked for, with the page asked for. */
   versions: { id: string; page: { limit?: number; cursor?: string } | undefined }[]
   /** Every version asked for, by identifier and number, and whether its content was asked for. */
@@ -85,14 +92,17 @@ const NOW_STAMPED = '2026-11-29T12:00:00Z'
  * database. It keeps the rules that shape an answer: a path is not taken
  * twice, the header is read by the real header module, a document is found by
  * its id, its path or a former path, a write checks `If-Match`, a write that
- * changes nothing writes nothing, and each write keeps a version. What it has
- * no store for, it does not do: nothing is written to PostgreSQL or to the
- * object store, no audit event is written, and a change of the header leaves
- * the file of a Markdown document as it is. It records what the application
- * asks of it.
+ * changes nothing writes nothing, and each write keeps a version; a document
+ * is deleted softly and comes back, and a move gives it its path as a former
+ * path. What it has no store for, it does not do: nothing is written to
+ * PostgreSQL or to the object store, no audit event is written, a change of
+ * the header leaves the file of a Markdown document as it is, and the audit
+ * trail is not kept. It records what the application asks of it.
  */
 export function fakeDocumentService(initial: readonly FakeDocument[] = []) {
   const rows = new Map<string, FakeDocument>()
+  /** The documents that are deleted, by id. One of them is not found, as in the service. */
+  const deleted = new Set<string>()
   const calls: FakeDocumentCalls = {
     create: [],
     get: [],
@@ -101,22 +111,27 @@ export function fakeDocumentService(initial: readonly FakeDocument[] = []) {
     replace: [],
     patch: [],
     revert: [],
+    delete: [],
+    restore: [],
     versions: [],
     version: [],
   }
   const index: FakeIndex = { missing: new Set(), archived: new Set(), missingDocuments: new Set() }
   let counter = 0
 
+  /** Adds a document, or puts one back as the test holds it: a document a test adds is one that is not deleted. */
   const add = (document: FakeDocument): FakeDocument => {
     rows.set(document.view.id, document)
+    deleted.delete(document.view.id)
     return document
   }
   for (const document of initial) add(document)
 
+  const live = (document: FakeDocument): boolean => !deleted.has(document.view.id)
   const byPath = (path: string) =>
-    [...rows.values()].find((document) => document.view.path === path)
+    [...rows.values()].find((document) => live(document) && document.view.path === path)
   const byAlias = (alias: string) =>
-    [...rows.values()].find((document) => document.view.aliases.includes(alias))
+    [...rows.values()].find((document) => live(document) && document.view.aliases.includes(alias))
   const stateOf = (address: string): CollectionState => {
     if (index.missing.has(address)) return 'missing'
     return index.archived.has(address) ? 'archived' : 'active'
@@ -175,10 +190,10 @@ export function fakeDocumentService(initial: readonly FakeDocument[] = []) {
     })
   }
 
-  /** A document that is not there is a 404, and one at another revision than `If-Match` names is a 412. */
+  /** A document that is not there, or is deleted, is a 404, and one at another revision than `If-Match` names is a 412. */
   const forWriting = (id: string, ifMatch: string | undefined): FakeDocument => {
     const found = rows.get(id)
-    if (found === undefined) throw problems.notFound('document')
+    if (found === undefined || !live(found)) throw problems.notFound('document')
     if (!ifMatchSatisfied(ifMatch, etagOf(found.view))) {
       throw problems.preconditionFailed(
         `If-Match does not hold the ETag of the current revision. The document is at revision ${found.view.revision}, whose ETag is ${etagOf(found.view)}. Read it again, and send that ETag`,
@@ -247,7 +262,7 @@ export function fakeDocumentService(initial: readonly FakeDocument[] = []) {
     found: (version: FakeVersion, document: FakeDocument) => T,
   ): VersionFound<T> => {
     const document = rows.get(id)
-    if (document === undefined) return { missing: 'document' }
+    if (document === undefined || !live(document)) return { missing: 'document' }
     const version = document.versions.find((candidate) => candidate.view.revision === revision)
     return version === undefined ? { missing: 'version' } : { value: found(version, document) }
   }
@@ -322,13 +337,14 @@ export function fakeDocumentService(initial: readonly FakeDocument[] = []) {
 
     async get(id) {
       calls.get.push(id)
-      return rows.get(id)?.view
+      const found = rows.get(id)
+      return found !== undefined && live(found) ? found.view : undefined
     },
 
     async content(id) {
       calls.content.push(id)
       const found = rows.get(id)
-      if (found === undefined) return undefined
+      if (found === undefined || !live(found)) return undefined
       return { view: found.view, body: new Blob([found.content]).stream() }
     },
 
@@ -339,7 +355,7 @@ export function fakeDocumentService(initial: readonly FakeDocument[] = []) {
         'id' in target
           ? rows.get(target.id)
           : (byPath(target.path) ?? (target.path === '' ? undefined : byAlias(target.path)))
-      if (found === undefined) return undefined
+      if (found === undefined || !live(found)) return undefined
       const resolved: ResolvedDocument = {
         document: found.view,
         resolved_by: 'id' in target ? 'id' : found.view.path === target.path ? 'path' : 'alias',
@@ -378,7 +394,38 @@ export function fakeDocumentService(initial: readonly FakeDocument[] = []) {
     async patch(id, changes, by, requestId, ifMatch) {
       calls.patch.push({ id, ifMatch, changes, by, requestId })
       const document = forWriting(id, ifMatch)
-      const merged = mergePatch(document.view.header, changes.header ?? {})
+      // A move, as in the service: the path must be free among the documents that are not deleted, name the same kind of file, and the path the document had becomes a former path of it, and stops being one of any other document.
+      const file = fileOf(document.view.path)
+      if (file === undefined) throw new Error(`The route let a path through: ${document.view.path}`)
+      const path = changes.path
+      if (path !== undefined && path !== document.view.path) {
+        const faults = faultsOfOtherFile(path, file)
+        if (faults.length > 0) throw problems.requestValidation(faults)
+        const taken = byPath(path)
+        if (taken !== undefined) {
+          throw problems.conflict(
+            `A document that is not deleted has this path already: ${path}. Choose another path`,
+          )
+        }
+        const former = document.view.path
+        const hadItAsFormer = byAlias(path)
+        if (hadItAsFormer !== undefined) {
+          hadItAsFormer.view = {
+            ...hadItAsFormer.view,
+            aliases: hadItAsFormer.view.aliases.filter((alias) => alias !== path),
+          }
+        }
+        document.view = {
+          ...document.view,
+          path,
+          collection: collectionOf(path),
+          aliases: [...document.view.aliases.filter((alias) => alias !== path), former],
+          // The collection of the header follows the path.
+          header: { ...document.view.header, collection: collectionOf(path) },
+        }
+      }
+      // As in the service, the change is merged into the header without the fields the service owns: a move changes its former paths, which the document had otherwise repeated.
+      const merged = mergePatch(withoutServiceFields(document.view.header), changes.header ?? {})
       refuseApprovalBy(by, (merged as { status?: unknown }).status, document.view.header.status)
       const result = await processObjectHeader(
         merged,
@@ -400,7 +447,7 @@ export function fakeDocumentService(initial: readonly FakeDocument[] = []) {
     async versions(id, page) {
       calls.versions.push({ id, page })
       const document = rows.get(id)
-      if (document === undefined) return undefined
+      if (document === undefined || !live(document)) return undefined
       const limit = page?.limit ?? 50
       let below: number | undefined
       if (page?.cursor !== undefined) {
@@ -460,6 +507,59 @@ export function fakeDocumentService(initial: readonly FakeDocument[] = []) {
         by,
         changeNote: reversion.changeNote,
       })
+    },
+
+    async delete(id, by, requestId, ifMatch) {
+      calls.delete.push({ id, by, requestId, ifMatch })
+      const found = rows.get(id)
+      if (found === undefined) throw problems.notFound('document')
+      if (!live(found)) return 'already-deleted'
+      if (!ifMatchSatisfied(ifMatch, etagOf(found.view))) {
+        throw problems.preconditionFailed(
+          `If-Match does not hold the ETag of the current revision. The document is at revision ${found.view.revision}, whose ETag is ${etagOf(found.view)}. Read it again, and send that ETag`,
+        )
+      }
+      deleted.add(id)
+      return 'deleted'
+    },
+
+    async restore(id, restoration, by, requestId, ifMatch) {
+      calls.restore.push({ id, by, requestId, ifMatch, restoration })
+      const found = rows.get(id)
+      if (found === undefined) throw problems.notFound('document')
+      const expects = () => {
+        if (!ifMatchSatisfied(ifMatch, etagOf(found.view))) {
+          throw problems.preconditionFailed(
+            `If-Match does not hold the ETag of the current revision. The document is at revision ${found.view.revision}, whose ETag is ${etagOf(found.view)}. Read it again, and send that ETag`,
+          )
+        }
+      }
+      // A document that is not deleted is answered as it is.
+      if (live(found)) {
+        expects()
+        return { document: found.view }
+      }
+      expects()
+      const path = restoration.path ?? found.view.path
+      const taken = byPath(path)
+      if (taken !== undefined) {
+        throw problems.conflict(
+          `A document that is not deleted has the path ${path} since this one was deleted: ${taken.view.id}`,
+        )
+      }
+      if (path !== found.view.path) {
+        // The path is the document's again, and no longer a former path of any other document. The one it was deleted from does not become a former path of it.
+        const hadItAsFormer = byAlias(path)
+        if (hadItAsFormer !== undefined) {
+          hadItAsFormer.view = {
+            ...hadItAsFormer.view,
+            aliases: hadItAsFormer.view.aliases.filter((alias) => alias !== path),
+          }
+        }
+        found.view = { ...found.view, path }
+      }
+      deleted.delete(id)
+      return { document: found.view }
     },
   }
 

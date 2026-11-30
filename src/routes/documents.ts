@@ -13,6 +13,7 @@ import {
   type NewDocument,
   replaceContentRequest,
   resolvedDocumentSchema,
+  restoreDocumentRequest,
   revertDocumentRequest,
   revisionParameter,
   servingOf,
@@ -61,6 +62,8 @@ const createBody = requestExample(createDocumentRequest, EXAMPLES.createDocument
 const replaceBody = requestExample(replaceContentRequest, EXAMPLES.replaceContent.request)
 const updateBody = requestExample(updateDocumentRequest, EXAMPLES.updateDocument.request)
 const revertBody = requestExample(revertDocumentRequest, EXAMPLES.revert.request)
+// The body of a restoring may be left out; an example of it still travels with its schema, for the page and for a generated client.
+const restoreBody = requestExample(restoreDocumentRequest, EXAMPLES.restore.request)
 
 /** `If-Match`, as every write on a document takes it (FR-X3). */
 function ifMatch(example: string) {
@@ -117,6 +120,7 @@ const replaceMultipart: ContentWithResolver['multipart/form-data'] = {
 
 const needsWrite = 'A service client needs the docs:write scope to call this.'
 const needsRead = 'A service client needs the docs:read scope to call this.'
+const needsDelete = 'A service client needs the docs:delete scope to call this.'
 /** A document, whichever way it is served, is revalidated with the service before a cache reuses it. */
 const CACHE_CONTROL = 'private, no-cache'
 /** User content is served with a sandboxing policy, whatever its type (architecture.md, section 10). */
@@ -126,12 +130,18 @@ const SANDBOX = "sandbox; default-src 'none'"
 const forbiddenWrite = problemResponseDocument(
   'The caller is valid, but is not allowed to use this route; or it is a service client and the header sets the status to approved, which only a person can do.',
 )
+const forbiddenDelete = problemResponseDocument(
+  'The caller is valid, but is not allowed to use this route.',
+)
 const noDocument = problemResponseDocument('No document that is not deleted has this identifier.')
 const staleRevision = problemResponseDocument(
   'If-Match does not hold the ETag of the current revision: another write landed after the client read the document. The detail names the current revision.',
 )
 const refusedHeader = problemResponseDocument(
   'The header is refused, with one issue per field and its place in the file when it is in a file; or the bytes of the file are not those of its type.',
+)
+const refusedChange = problemResponseDocument(
+  'The header is refused, with one issue per field and no position, since the header came as JSON; the change sets the collection of the header to one the path does not name, which cannot be done without a path; or the path places the document in a collection that does not exist or is archived, as a creation there is refused.',
 )
 
 const encode = (text: string): Uint8Array => new TextEncoder().encode(text)
@@ -297,9 +307,10 @@ async function replacementInMultipart(
 export function documentRoutes(deps: { documents: DocumentService }): Hono<AppEnv> {
   const routes = new Hono<AppEnv>()
 
-  // Reading a document goes with reading a collection, and creating one is a write. Each check is given to its route on its own (D-14).
+  // Reading a document goes with reading a collection, creating one is a write, and deleting one and bringing it back go together. Each check is given to its route on its own (D-14).
   const reading = requireScope('docs:read')
   const writing = requireScope('docs:write')
+  const deleting = requireScope('docs:delete')
 
   /** The answer of the creation: the document and its warnings, where the document is, and the revision the answer describes. */
   const created = (c: Context<AppEnv>, result: WrittenDocument) =>
@@ -311,6 +322,14 @@ export function documentRoutes(deps: { documents: DocumentService }): Hono<AppEn
   /** The answer of a write on a document that exists: the document as the write left it, and the revision the answer describes. */
   const written = (c: Context<AppEnv>, result: WrittenDocument) =>
     c.json(result, 200, { ETag: etagOf(result.document), 'Cache-Control': CACHE_CONTROL })
+
+  /** The answer of a restoring: the document as it is now that it is not deleted, and where it is read. */
+  const restored = (c: Context<AppEnv>, result: { document: WrittenDocument['document'] }) =>
+    c.json(result, 200, {
+      Location: `/v1/documents/${result.document.id}`,
+      ETag: etagOf(result.document),
+      'Cache-Control': CACHE_CONTROL,
+    })
 
   /** The stored file of a document or of a version, served as the content route serves it. */
   const fileResponse = (
@@ -444,20 +463,20 @@ export function documentRoutes(deps: { documents: DocumentService }): Hono<AppEn
   routes.patch(
     '/v1/documents/:id',
     describeRoute({
-      summary: 'Change the header of a document',
-      description: `Changes fields of the header without the file being sent again. The body is a JSON merge patch of the document: \`header\` holds the fields to change, where a value replaces its field, an object merges into a block of the header, and \`null\` takes the field out so that it takes its default. For a Markdown document only the lines of the changed fields are rewritten in the file; everything else in it stays as its author wrote it, the text included. A change that changes nothing is not an error, and writes nothing. A write that makes a version makes an \`index\` job with it. \`If-Match\` is honoured (FR-X3). ${needsWrite}`,
+      summary: 'Change the header of a document, or move it',
+      description: `Changes a document without its file being sent again. \`header\` holds the fields of the header to change, as a JSON merge patch: a value replaces its field, an object merges into a block of the header, and \`null\` takes the field out so that it takes its default. For a Markdown document only the lines of the changed fields are rewritten in the file; everything else in it stays as its author wrote it, the text included. \`path\` moves or renames the document, which keeps its id: the path it had becomes a former path of it, which still resolves to it, until another document takes it. A move inside its collection makes no version, since nothing an author wrote changes; a move to another collection makes one, since the collection of the header follows the path. The new path must be free among the documents that are not deleted, name the same kind of file, and when it changes the collection, name one that exists and is not archived. The collection of the header cannot be set on its own: send \`path\`. A change that changes nothing is not an error, and writes nothing. A write that makes a version makes an \`index\` job with it. \`If-Match\` is honoured (FR-X3). ${needsWrite}`,
       tags: ['Documents'],
       security: anyCredentials,
       parameters: [ifMatch(EXAMPLES.updateDocument.ifMatch)],
       requestBody: {
         required: true,
-        description: 'The header fields to change, and why.',
+        description: 'The header fields to change, where the document goes, and why.',
         content: jsonContent(updateBody),
       },
       responses: {
         200: {
           description:
-            'The document after the change, at a new revision unless the change changed nothing. Its ETag names the revision.',
+            'The document after the change, at a new revision unless the change changed nothing or only moved it inside its collection. Its ETag names the revision.',
           content: jsonContent(writtenDocumentSchema, {
             document: EXAMPLES.updateDocument.after,
             warnings: [],
@@ -468,8 +487,11 @@ export function documentRoutes(deps: { documents: DocumentService }): Hono<AppEn
         ...authenticationProblems,
         // After the credentials, which describe a 403 without the reason that is approval.
         403: forbiddenWrite,
+        409: problemResponseDocument(
+          'A document that is not deleted has the path the document is moved to.',
+        ),
         412: staleRevision,
-        422: refusedHeader,
+        422: refusedChange,
         500: internalProblem,
       },
     }),
@@ -478,11 +500,12 @@ export function documentRoutes(deps: { documents: DocumentService }): Hono<AppEn
     jsonOnly(),
     validator('json', updateBody, onInvalid('json')),
     async (c) => {
-      const { header, change_note } = c.req.valid('json')
+      const { header, path, change_note } = c.req.valid('json')
       const result = await deps.documents.patch(
         c.req.valid('param').id,
         {
           ...(header === undefined ? {} : { header }),
+          ...(path === undefined ? {} : { path }),
           ...(change_note === undefined ? {} : { changeNote: change_note }),
         },
         c.get('principal'),
@@ -490,6 +513,97 @@ export function documentRoutes(deps: { documents: DocumentService }): Hono<AppEn
         c.req.header('If-Match'),
       )
       return written(c, result)
+    },
+  )
+
+  routes.delete(
+    '/v1/documents/:id',
+    describeRoute({
+      summary: 'Delete a document',
+      description: `Deletes a document. It is a soft delete (FR-D6): from now on the document is not found, by its id, by its path or by a former path, and it leaves the lists and the search. Nothing of it is removed: its file, its versions and its former paths stay, and it can be brought back with the restore while the retention lasts, 30 days by default. Another document may take its path meanwhile. Deleting a document that is deleted already changes nothing and is not an error. \`If-Match\` is honoured, on the revision the document had. ${needsDelete}`,
+      tags: ['Documents'],
+      security: anyCredentials,
+      parameters: [ifMatch(EXAMPLES.delete.ifMatch)],
+      responses: {
+        204: { description: 'The document is deleted, or was already. There is no body.' },
+        400: problemResponseDocument('The identifier is not a UUID.'),
+        404: problemResponseDocument('No document has this identifier, deleted or not.'),
+        ...authenticationProblems,
+        403: forbiddenDelete,
+        412: staleRevision,
+        500: internalProblem,
+      },
+    }),
+    deleting,
+    validator('param', documentParameters, onInvalid('param')),
+    async (c) => {
+      await deps.documents.delete(
+        c.req.valid('param').id,
+        c.get('principal'),
+        c.get('requestId'),
+        c.req.header('If-Match'),
+      )
+      return c.body(null, 204)
+    },
+  )
+
+  routes.post(
+    '/v1/documents/:id/restore',
+    describeRoute({
+      summary: 'Restore a deleted document',
+      description: `Brings a deleted document back (FR-D6), where it was: it is found again by its id, by its path and by the former paths it still has, and it waits for the indexer as a new document does. The body may be left out. A document that is not deleted is answered as it is, and nothing is written. After the retention, 30 days by default, the document can no longer be restored: the purge removes it then. When a document that is not deleted has taken the path since the deletion, the restoring is a 409 that names that document, unless the body names another \`path\`: it must be in the collection the document was deleted from, and name the same kind of file, and the path the document had does not become a former path of it. \`If-Match\` is honoured, on the revision the document had when it was deleted. ${needsDelete}`,
+      tags: ['Documents'],
+      security: anyCredentials,
+      parameters: [ifMatch(EXAMPLES.restore.ifMatch)],
+      requestBody: {
+        required: false,
+        description:
+          'Another path, when the one the document had is taken. Leave the body out to bring it back where it was.',
+        content: jsonContent(restoreBody),
+      },
+      responses: {
+        200: {
+          description:
+            'The document, not deleted any more, at the revision it had when it was deleted. The example brings it back at another path. Its ETag names the revision.',
+          content: jsonContent(singleDocumentSchema, { document: EXAMPLES.restore.after }),
+        },
+        ...bodyProblems,
+        404: problemResponseDocument('No document has this identifier, deleted or not.'),
+        ...authenticationProblems,
+        403: forbiddenDelete,
+        409: problemResponseDocument(
+          'The retention is over, or a document that is not deleted has the path.',
+        ),
+        412: staleRevision,
+        500: internalProblem,
+      },
+    }),
+    deleting,
+    validator('param', documentParameters, onInvalid('param')),
+    // The body may be left out: a document that comes back where it was sends none. One that is sent is JSON.
+    async (c, next) => {
+      if (c.req.raw.body !== null) return await next()
+      const found = await deps.documents.restore(
+        c.req.valid('param').id,
+        {},
+        c.get('principal'),
+        c.get('requestId'),
+        c.req.header('If-Match'),
+      )
+      return restored(c, found)
+    },
+    jsonOnly(),
+    validator('json', restoreBody, onInvalid('json')),
+    async (c) => {
+      const { path } = c.req.valid('json')
+      const found = await deps.documents.restore(
+        c.req.valid('param').id,
+        path === undefined ? {} : { path },
+        c.get('principal'),
+        c.get('requestId'),
+        c.req.header('If-Match'),
+      )
+      return restored(c, found)
     },
   )
 

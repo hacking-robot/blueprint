@@ -12,7 +12,7 @@ import { S3BlobStore } from '../../src/storage/blob/s3'
 import { createS3Client } from '../../src/storage/blob/s3-client'
 import { createDatabase, type Database } from '../../src/storage/db'
 import { runMigrations } from '../../src/storage/db/migrate'
-import { DOCUMENT_BYTES, PUBLIC_BASE_URL, READY } from '../helpers/app'
+import { DOCUMENT_BYTES, PUBLIC_BASE_URL, READY, RETENTION_DELETED_DAYS } from '../helpers/app'
 import { LOCAL_S3_CREDENTIALS, LOCAL_S3_REGION, startRustFS } from '../helpers/containers'
 import { checkGuidePage, type GuideHandlers } from '../helpers/guide'
 
@@ -99,6 +99,7 @@ describe('the developer guide', () => {
               database: current.database,
               blobs,
               documentBytes: DOCUMENT_BYTES,
+              retentionDeletedDays: RETENTION_DELETED_DAYS,
               logger,
             }),
             documentBytes: DOCUMENT_BYTES,
@@ -127,6 +128,7 @@ describe('the developer guide', () => {
       expect(pages).toContain('docs/guide/collections.md')
       expect(pages).toContain('docs/guide/documents.md')
       expect(pages).toContain('docs/guide/versions.md')
+      expect(pages).toContain('docs/guide/lifecycle.md')
       for (const [index, page] of pages.entries()) {
         values.clear()
         // A database of its own for each page: what one page creates is never in the answer of another.

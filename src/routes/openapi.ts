@@ -226,6 +226,13 @@ const DOCUMENT_CONTENT_REVERTED = stamped(DOCUMENT_FILE, {
   updated: '2026-11-29T19:52:40Z',
   revision: 4,
 })
+/** The document of the examples after its fourth revision, the one it has when it is deleted and restored. */
+const DOCUMENT_REVERTED = documentAt(
+  { revision: 4, written: REVERTED_AT, updated: '2026-11-29T19:52:40Z' },
+  DOCUMENT_CONTENT_REVERTED,
+)
+/** Where the document of the examples comes back in the examples: another document has taken the path it had. */
+const RESTORED_PATH = 'applications/checkout/prd/checkout-v2-restored.md'
 
 /** The file with the time of a write and the revision it makes, where the service stamps them. */
 function withServiceFields(file: string, written: { updated: string; revision: number }): string {
@@ -448,10 +455,22 @@ export const EXAMPLES = {
   revert: {
     request: { revision: 1, change_note: 'Go back to the first version' },
     ifMatch: `"${DOCUMENT_ID}-r3"`,
-    after: documentAt(
-      { revision: 4, written: REVERTED_AT, updated: '2026-11-29T19:52:40Z' },
-      DOCUMENT_CONTENT_REVERTED,
-    ),
+    after: DOCUMENT_REVERTED,
+  },
+  /** The document of the examples is deleted at its fourth revision. The body of a deletion is empty, so its 204 is its own example. */
+  delete: {
+    ifMatch: `"${DOCUMENT_ID}-r4"`,
+  },
+  /**
+   * What brings the document of the examples back, and the document after it:
+   * at its fourth revision, the one it had when it was deleted. In the
+   * examples another document has taken its path meanwhile, so it comes back
+   * at another one.
+   */
+  restore: {
+    request: { path: RESTORED_PATH },
+    ifMatch: `"${DOCUMENT_ID}-r4"`,
+    after: { ...DOCUMENT_REVERTED, path: RESTORED_PATH },
   },
   /** A reference to the document of the examples, as a header writes a path. */
   reference: '/applications/checkout/prd/checkout-v2.md',

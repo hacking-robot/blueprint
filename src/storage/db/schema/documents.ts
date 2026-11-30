@@ -32,9 +32,9 @@ import { collections } from './collections'
  *
  * A row is never deleted. A deleted document keeps its row and its
  * versions, so that it can be restored (R1.6); it is deleted exactly when
- * `deleted_at` is set. Its path is free while it is deleted, and is taken
- * only by a new document: restoring one whose path was taken is refused, as
- * it is for an asset (FR-A5).
+ * `deleted_at` is set. Its path is free while it is deleted, and another
+ * document may take it: restoring one whose path was taken is refused, as it
+ * is for an asset (FR-A5), unless the restoring names another path.
  */
 export const documents = pgTable(
   'documents',
@@ -109,11 +109,14 @@ export const documentVersions = pgTable(
 
 /**
  * A former path of a document, which still resolves to it after a move or a
- * rename (FR-D5). Written from R1.6; read since R1.4, when a reference is
- * resolved (FR-D8).
+ * rename (FR-D5). Written and read since R1.6; read since R1.4, when a
+ * reference is resolved (FR-D8).
  *
- * An alias names one document. What becomes of the alias of a document when
- * another takes the path it once had is decided in R1.6, which writes them.
+ * A path is the former path of one document, and of none while a document
+ * that is not deleted has it: every write that gives a document a path, a
+ * creation, a move or a restoring, takes the path from whoever had it as a
+ * former path. So a path leads to the document that has it, or else to the
+ * one that had it last.
  *
  * The document is indexed: every read of a document asks for its former paths
  * by its id, and without the index that read scanned the whole table, however

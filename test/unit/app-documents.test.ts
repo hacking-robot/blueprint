@@ -93,6 +93,9 @@ describe('the routes of documents: who may call them', () => {
     ['GET', '/v1/resolve?reference=/applications/checkout/prd/checkout-v2.md'],
     ['PUT', `/v1/documents/${ID}/content`, { content: FILE }],
     ['PATCH', `/v1/documents/${ID}`, { header: { status: 'in-review' } }],
+    ['PATCH', `/v1/documents/${ID}`, { path: 'applications/checkout/prd/other.md' }],
+    ['DELETE', `/v1/documents/${ID}`],
+    ['POST', `/v1/documents/${ID}/restore`],
     ['POST', `/v1/documents/${ID}/revert`, { revision: 1 }],
     ['GET', `/v1/documents/${ID}/versions`],
     ['GET', `/v1/documents/${ID}/versions/1`],
@@ -188,6 +191,42 @@ describe('the routes of documents: who may call them', () => {
       expect(refused.status, path).toBe(403)
       expect((await problemOf(refused)).detail, path).toContain('"docs:write"')
     }
+    // A move is a write on a document, and refuses a client that may only read.
+    const moved = await sendJson(app, 'PATCH', `/v1/documents/${id}`, {
+      path: 'applications/checkout/prd/another.md',
+    })
+    expect(moved.status).toBe(200)
+    expect(documents.calls.patch.at(-1)?.changes).toEqual({
+      path: 'applications/checkout/prd/another.md',
+    })
+
+    // Deleting a document and bringing it back need docs:delete, alone: a client that may write documents and not read them cannot delete one.
+    auth.add('eraser', ['docs:delete'])
+    const eraser = bearer(fakeToken('eraser'))
+    const gone = await app.request(`/v1/documents/${id}`, { method: 'DELETE', headers: eraser })
+    expect(gone.status).toBe(204)
+    for (const headers of [writer, reader]) {
+      const refused = await app.request(`/v1/documents/${id}`, {
+        method: 'DELETE',
+        headers,
+      })
+      expect(refused.status).toBe(403)
+      expect((await problemOf(refused)).detail).toContain('"docs:delete"')
+      const refusedRestore = await app.request(`/v1/documents/${id}/restore`, {
+        method: 'POST',
+        headers,
+      })
+      expect(refusedRestore.status).toBe(403)
+      expect((await problemOf(refusedRestore)).detail).toContain('"docs:delete"')
+    }
+    expect(documents.calls.delete).toHaveLength(1)
+    expect(documents.calls.restore).toHaveLength(0)
+    const back = await app.request(`/v1/documents/${id}/restore`, {
+      method: 'POST',
+      headers: eraser,
+    })
+    expect(back.status).toBe(200)
+    expect(documents.calls.restore).toHaveLength(1)
   })
 
   test('refuses a body nobody may send before reading it', async () => {
@@ -1158,6 +1197,8 @@ describe('resolving a reference', () => {
 })
 
 const ID = '00000000-0000-7000-8000-0000000000d1'
+/** The id of a second document the tests add, beside the one of `ID`. */
+const OTHER_ID = '00000000-0000-7000-8000-0000000000d2'
 const decode = (bytes: Uint8Array): string => new TextDecoder().decode(bytes)
 const jsonHeaders = (headers: Record<string, string> = {}) => ({
   'Content-Type': 'application/json',
@@ -1455,7 +1496,9 @@ describe('changing the header of a document', () => {
       [{}, 'body'],
       [{ header: null }, 'body.header'],
       [{ header: 'title' }, 'body.header'],
-      [{ path: 'applications/checkout/other.md' }, 'body'],
+      [{ where: 'applications/checkout/other.md' }, 'body'],
+      // A path is read since R1.6, and follows the rule of a path.
+      [{ path: 'checkout/other.md' }, 'body.path'],
       [{ header: { labels: {} }, change_note: 'x'.repeat(501) }, 'body.change_note'],
     ]
     for (const [body, path] of cases) {
@@ -1725,5 +1768,285 @@ describe('the file the tests store as a document', () => {
       references: { collection: () => 'active', document: () => true },
     })
     expect(result.ok).toBe(true)
+  })
+})
+
+describe('moving a document', () => {
+  const FORMER = 'applications/checkout/prd/checkout-v2.md'
+  const OTHER = 'applications/checkout/prd/checkout-v3.md'
+
+  test('a change that sends a path moves the document: it keeps its id, and its path becomes a former path of it', async () => {
+    const { app, documents } = createTestApp()
+    documents.add(aDocument())
+    const response = await sendJson(app, 'PATCH', `/v1/documents/${ID}`, { path: OTHER })
+    expect(response.status).toBe(200)
+    const { document, warnings } = (await response.json()) as {
+      document: DocumentView
+      warnings: unknown[]
+    }
+    expect(document.id).toBe(ID)
+    expect(document.path).toBe(OTHER)
+    expect(document.collection).toBe('applications/checkout')
+    expect(document.aliases).toEqual([FORMER])
+    expect(warnings).toEqual([])
+    expect(documents.calls.patch).toEqual([
+      {
+        id: ID,
+        ifMatch: undefined,
+        changes: { path: OTHER },
+        by: { kind: 'human', name: 'alice' },
+        requestId: expect.any(String),
+      },
+    ])
+    expect(documents.calls.patch[0]?.requestId ?? null).toBe(response.headers.get('X-Request-Id'))
+    // The former path resolves to the same document, as a former path.
+    const resolved = await app.request(`/v1/resolve?reference=/${FORMER}`, {
+      headers: asAlice(),
+    })
+    expect(resolved.status).toBe(200)
+    const found = (await resolved.json()) as { document: { id: string }; resolved_by: string }
+    expect(found.document.id).toBe(ID)
+    expect(found.resolved_by).toBe('alias')
+    expect(response.headers.get('ETag')).toBe(`"${ID}-r1"`)
+  })
+
+  test('a path travels with a change of the header and an If-Match, as one write', async () => {
+    const { app, documents } = createTestApp()
+    documents.add(aDocument())
+    const response = await app.request(`/v1/documents/${ID}`, {
+      method: 'PATCH',
+      headers: jsonHeaders({ 'If-Match': `"${ID}-r1"` }),
+      body: JSON.stringify({ path: OTHER, header: { tags: ['moved'] }, change_note: 'Away' }),
+    })
+    expect(response.status).toBe(200)
+    expect(documents.calls.patch[0]).toMatchObject({
+      ifMatch: `"${ID}-r1"`,
+      changes: { path: OTHER, header: { tags: ['moved'] }, changeNote: 'Away' },
+    })
+  })
+
+  test('a path that breaks the rule of a path, or names no file of the document, is a 400 about body.path', async () => {
+    const { app, documents } = createTestApp()
+    documents.add(aDocument())
+    for (const [path, message] of [
+      ['checkout/other.md', 'names no file inside a collection'],
+      ['checkout/other/prd.md', 'does not start with the address of a collection'],
+      ['applications/checkout/prd/other.html', 'is not a file type a document may have'],
+      ['applications/checkout/prd/other.txt', 'A move keeps the file as it is'],
+    ] as const) {
+      const response = await sendJson(app, 'PATCH', `/v1/documents/${ID}`, { path })
+      expect(response.status, path).toBe(400)
+      const errors = await errorsOf(response)
+      expect(
+        errors.map(([at]) => at),
+        path,
+      ).toEqual(['body.path'])
+      expect(errors[0]?.[1], path).toContain(message)
+    }
+    expect(documents.calls.patch).toHaveLength(1)
+  })
+
+  test('a path that a document that is not deleted has is a 409', async () => {
+    const { app, documents } = createTestApp()
+    documents.add(aDocument())
+    documents.add(aDocument({ id: OTHER_ID, path: PATH }))
+    const response = await sendJson(app, 'PATCH', `/v1/documents/${ID}`, { path: PATH })
+    expect(response.status).toBe(409)
+    expect(documents.calls.patch).toHaveLength(1)
+  })
+})
+
+describe('deleting a document', () => {
+  test('answers 204 with no body, and the document is not found from then on', async () => {
+    const { app, documents } = createTestApp()
+    documents.add(aDocument())
+    const response = await app.request(`/v1/documents/${ID}`, {
+      method: 'DELETE',
+      headers: asAlice(),
+    })
+    expect(response.status).toBe(204)
+    expect(await response.text()).toBe('')
+    expect(documents.calls.delete).toEqual([
+      {
+        id: ID,
+        by: { kind: 'human', name: 'alice' },
+        requestId: expect.any(String),
+        ifMatch: undefined,
+      },
+    ])
+    expect(documents.calls.delete[0]?.requestId ?? null).toBe(response.headers.get('X-Request-Id'))
+    // Not by its id, not by its path, and not for a write.
+    for (const path of [
+      `/v1/documents/${ID}`,
+      `/v1/documents/${ID}/content`,
+      `/v1/documents/${ID}/versions`,
+      `/v1/documents/${ID}/versions/1`,
+      `/v1/resolve?reference=/${EXAMPLE_DOCUMENT.path}`,
+    ]) {
+      const gone = await app.request(path, { headers: asAlice() })
+      expect(gone.status, path).toBe(404)
+      expect((await problemOf(gone)).detail, path).toBe(
+        'No document exists at this path or identifier.',
+      )
+    }
+    // The write reaches the service, which finds no document that is not deleted.
+    const write = await sendJson(app, 'PATCH', `/v1/documents/${ID}`, { header: { title: 'x' } })
+    expect(write.status).toBe(404)
+    expect(documents.calls.patch.map((call) => call.id)).toEqual([ID])
+  })
+
+  test('answers 204 again for a document deleted already, without asking for the revision', async () => {
+    const { app, documents } = createTestApp()
+    documents.add(aDocument())
+    const first = await app.request(`/v1/documents/${ID}`, { method: 'DELETE', headers: asAlice() })
+    expect(first.status).toBe(204)
+    const again = await app.request(`/v1/documents/${ID}`, {
+      method: 'DELETE',
+      headers: { ...asAlice(), 'If-Match': `"${ID}-r9"` },
+    })
+    expect(again.status).toBe(204)
+    expect(documents.calls.delete.map((call) => call.ifMatch)).toEqual([undefined, `"${ID}-r9"`])
+  })
+
+  test('a document that never existed is a 404, and a stale If-Match a 412 that deletes nothing', async () => {
+    const { app, documents } = createTestApp()
+    documents.add(aDocument())
+    const none = await app.request('/v1/documents/00000000-0000-7000-8000-0000000000ff', {
+      method: 'DELETE',
+      headers: asAlice(),
+    })
+    expect(none.status).toBe(404)
+    const stale = await app.request(`/v1/documents/${ID}`, {
+      method: 'DELETE',
+      headers: { ...asAlice(), 'If-Match': `"${ID}-r2"` },
+    })
+    expect(stale.status).toBe(412)
+    expect((await app.request(`/v1/documents/${ID}`, { headers: asAlice() })).status).toBe(200)
+    expect(documents.calls.delete).toHaveLength(2)
+  })
+
+  test('a body that is not asked for is not read', async () => {
+    const { app, documents } = createTestApp()
+    documents.add(aDocument())
+    const response = await app.request(`/v1/documents/${ID}`, {
+      method: 'DELETE',
+      headers: { ...asAlice(), 'Content-Type': 'text/plain' },
+      body: 'anything',
+    })
+    expect(response.status).toBe(204)
+  })
+})
+
+describe('restoring a deleted document', () => {
+  test('brings it back where it was, with no body at all', async () => {
+    const { app, documents } = createTestApp()
+    documents.add(aDocument())
+    expect(
+      (await app.request(`/v1/documents/${ID}`, { method: 'DELETE', headers: asAlice() })).status,
+    ).toBe(204)
+    const response = await app.request(`/v1/documents/${ID}/restore`, {
+      method: 'POST',
+      headers: asAlice(),
+    })
+    expect(response.status).toBe(200)
+    expect(response.headers.get('Location')).toBe(`/v1/documents/${ID}`)
+    expect(response.headers.get('ETag')).toBe(`"${ID}-r1"`)
+    const { document } = (await response.json()) as { document: DocumentView }
+    expect(document.id).toBe(ID)
+    expect(document.path).toBe(EXAMPLE_DOCUMENT.path)
+    expect(documents.calls.restore).toEqual([
+      {
+        id: ID,
+        by: { kind: 'human', name: 'alice' },
+        requestId: expect.any(String),
+        ifMatch: undefined,
+        restoration: {},
+      },
+    ])
+    expect(documents.calls.restore[0]?.requestId ?? null).toBe(response.headers.get('X-Request-Id'))
+    // Found again.
+    expect((await app.request(`/v1/documents/${ID}`, { headers: asAlice() })).status).toBe(200)
+  })
+
+  test('brings it back at another path when the body names one, and passes If-Match', async () => {
+    const { app, documents } = createTestApp()
+    documents.add(aDocument())
+    await app.request(`/v1/documents/${ID}`, { method: 'DELETE', headers: asAlice() })
+    const response = await sendJson(
+      app,
+      'POST',
+      `/v1/documents/${ID}/restore`,
+      { path: 'applications/checkout/prd/checkout-v3.md' },
+      { 'If-Match': `"${ID}-r1"` },
+    )
+    expect(response.status).toBe(200)
+    expect(((await response.json()) as { document: DocumentView }).document.path).toBe(
+      'applications/checkout/prd/checkout-v3.md',
+    )
+    expect(documents.calls.restore[0]).toMatchObject({
+      ifMatch: `"${ID}-r1"`,
+      restoration: { path: 'applications/checkout/prd/checkout-v3.md' },
+    })
+  })
+
+  test('answers a document that is not deleted as it is, and writes nothing', async () => {
+    const { app, documents } = createTestApp()
+    documents.add(aDocument())
+    const response = await sendJson(app, 'POST', `/v1/documents/${ID}/restore`, {})
+    expect(response.status).toBe(200)
+    expect(((await response.json()) as { document: DocumentView }).document).toEqual(
+      aDocument().view,
+    )
+    expect(documents.calls.restore).toHaveLength(1)
+  })
+
+  test('a path that a document has is a 409, and the document stays deleted', async () => {
+    const { app, documents } = createTestApp()
+    documents.add(aDocument())
+    documents.add(aDocument({ id: OTHER_ID, path: PATH }))
+    await app.request(`/v1/documents/${ID}`, { method: 'DELETE', headers: asAlice() })
+    const response = await sendJson(app, 'POST', `/v1/documents/${ID}/restore`, {
+      path: PATH,
+    })
+    expect(response.status).toBe(409)
+    expect((await app.request(`/v1/documents/${ID}`, { headers: asAlice() })).status).toBe(404)
+  })
+
+  test('a body that is not JSON is a 415, and one that is not a restoring a 400, naming the field', async () => {
+    const { app, documents } = createTestApp()
+    documents.add(aDocument())
+    await app.request(`/v1/documents/${ID}`, { method: 'DELETE', headers: asAlice() })
+    const plain = await app.request(`/v1/documents/${ID}/restore`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain', ...asAlice() },
+      body: '{}',
+    })
+    expect(plain.status).toBe(415)
+    for (const [body, at] of [
+      [{ path: 'checkout/other.md' }, 'body.path'],
+      [{ path: null }, 'body.path'],
+      [{ header: {} }, 'body'],
+    ] as const) {
+      const response = await sendJson(app, 'POST', `/v1/documents/${ID}/restore`, body)
+      expect(response.status).toBe(400)
+      expect(
+        (await errorsOf(response)).some(([path]) => path === at),
+        JSON.stringify(body),
+      ).toBe(true)
+    }
+    expect(documents.calls.restore).toHaveLength(0)
+    // A body that is not JSON at all.
+    const broken = await app.request(`/v1/documents/${ID}/restore`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...asAlice() },
+      body: '{',
+    })
+    expect(broken.status).toBe(400)
+    // An empty body with the header of JSON is no body to read, and brings the document back.
+    const empty = await app.request(`/v1/documents/${ID}/restore`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...asAlice() },
+    })
+    expect(empty.status).toBe(200)
   })
 })

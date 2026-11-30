@@ -10,6 +10,7 @@ import {
   type DocumentFile,
   type DocumentView,
   etagOf,
+  faultsOfOtherFile,
   fileOf,
   ifMatchSatisfied,
   MAX_REVISION,
@@ -17,6 +18,7 @@ import {
   type NewDocument,
   type Replacement,
   type ResolvedDocument,
+  type Restoration,
   type Reversion,
   referenceIn,
   type VersionList,
@@ -38,6 +40,7 @@ import {
   sameAuthoredHeader,
   sameJson,
   withHeaderFields,
+  withoutServiceFields,
 } from '../../markdown/header'
 import { HEADER_PATH } from '../../markdown/header/issue'
 import { collectionAddressIn, type Status, serviceFields } from '../../markdown/header/schema'
@@ -46,17 +49,22 @@ import type { S3BlobStore } from '../../storage/blob/s3'
 import { type AuditEventInput, auditEventFrom, recordAuditEvent } from '../../storage/db/audit'
 import { type CollectionRecord, findCollection } from '../../storage/db/collections'
 import {
+  addDocumentAlias,
   type DocumentRecord,
   type DocumentVersionRecord,
+  deleteDocument,
   findDocument,
   findDocumentByAlias,
   findLiveDocument,
   findVersion,
+  forgetDocumentAlias,
   insertDocument,
   insertDocumentVersion,
   listDocumentAliases,
   listVersions,
   liveDocumentExists,
+  moveDocument,
+  restoreDocument,
   updateDocument,
 } from '../../storage/db/documents'
 import { isUniqueViolation } from '../../storage/db/errors'
@@ -90,8 +98,11 @@ export interface DocumentService {
     ifMatch?: string,
   ): Promise<WrittenDocument>
   /**
-   * Changes fields of the header without the file being sent again (FR-D4). A
-   * change that changes nothing writes nothing.
+   * Changes fields of the header without the file being sent again (FR-D4),
+   * and moves or renames the document when `changes.path` is given (FR-D5): a
+   * move inside its collection makes no version, and a move to another
+   * collection makes one, since the collection of the header follows the path.
+   * A change that changes nothing writes nothing.
    */
   patch(
     id: string,
@@ -100,6 +111,24 @@ export interface DocumentService {
     requestId: string,
     ifMatch?: string,
   ): Promise<WrittenDocument>
+  /**
+   * Deletes a document (FR-D6): a soft delete. The document is not found from
+   * then on, and keeps its row, its file, its versions and its former paths,
+   * so that it can be restored. A document deleted already is answered as one
+   * that is, and nothing is written.
+   */
+  delete(id: string, by: Principal, requestId: string, ifMatch?: string): Promise<Deletion>
+  /**
+   * Brings a deleted document back where it was, or at `path` when its own is
+   * taken (FR-D6). A document that is not deleted is answered as it is.
+   */
+  restore(
+    id: string,
+    restoration: Restoration,
+    by: Principal,
+    requestId: string,
+    ifMatch?: string,
+  ): Promise<{ document: DocumentView }>
   /** The versions of a document, the newest first, one page of them (FR-V2). */
   versions(id: string, page?: { limit?: number; cursor?: string }): Promise<VersionList | undefined>
   /** One version of a document, with its header (FR-V2). */
@@ -122,13 +151,24 @@ export interface DocumentService {
 /** What a read of one version found: the version, or what is missing for it to exist. */
 export type VersionFound<T> = { readonly value: T } | { readonly missing: 'document' | 'version' }
 
+/** What a deletion found: the document was live, or it was deleted already. */
+export type Deletion = 'deleted' | 'already-deleted'
+
 export interface DocumentDependencies {
   database: Database
   blobs: Pick<S3BlobStore, 'putIfAbsent' | 'get'>
   /** The most the file of a document may be, in bytes. */
   documentBytes: number
+  /**
+   * How long a deleted document can be restored, in days. After that a
+   * restoring is refused, until the purge removes the document (R2.10).
+   */
+  retentionDeletedDays: number
   logger: Logger
 }
+
+/** A day, in milliseconds: the retention of a deleted document is counted in days. */
+const DAY_MS = 24 * 60 * 60 * 1000
 
 /** The file types whose file is not text, so that its bytes say what it is. */
 const KNOWN_BY_BYTES: ReadonlySet<string> = new Set(['pdf', 'docx', 'pptx', 'xlsx'])
@@ -264,14 +304,13 @@ type PreparedFile =
   | (NewVersion & { readonly unchanged: false })
 
 /**
- * Documents (FR-D1 to D4, D7, D8, FR-V1 to V4, FR-X3). The write path does
- * little work on purpose (architecture.md, section 6.1): the header is
- * validated and stamped, the file is checksummed, and the rest is left to the
- * indexer.
+ * Documents (FR-D1 to D8, FR-V1 to V4, FR-X3). The write path does little
+ * work on purpose (architecture.md, section 6.1): the header is validated and
+ * stamped, the file is checksummed, and the rest is left to the indexer.
  */
 export function createDocumentService(deps: DocumentDependencies): DocumentService {
   const db = deps.database.db
-  const { blobs, documentBytes, logger } = deps
+  const { blobs, documentBytes, retentionDeletedDays, logger } = deps
 
   const tooLarge = (bytes: number) =>
     problems.payloadTooLarge(
@@ -361,11 +400,51 @@ export function createDocumentService(deps: DocumentDependencies): DocumentServi
           },
         ])
       }
-      return { content: read.authored }
+      // The collection of the header follows the path of the document, as the fields the service owns belong to the document and not to a version: the file of an older version names the collection the document was in then. Where the file writes it, its line is the collection the document is in now.
+      return { content: withCollectionOf(write, read.authored, read.authoredHeader) }
     }
-    const header: Record<string, unknown> = { ...old.header }
+    const header: Record<string, unknown> = {
+      ...old.header,
+      collection: collectionOf(write.current.path),
+    }
     for (const field of serviceFields) delete header[field]
     return { content: file, header }
+  }
+
+  /**
+   * The file of an older version with the collection of its header as the
+   * document's is now. A file that leaves the collection out takes it from
+   * the path and is left as it is; one that writes it has its line rewritten
+   * where it stands, as a change of the header rewrites one.
+   */
+  const withCollectionOf = (
+    write: Writing,
+    file: Uint8Array,
+    header: Record<string, unknown> | undefined,
+  ): Uint8Array => {
+    const collection = collectionOf(write.current.path)
+    // A file whose header is not a block of fields is left to the module, which refuses it and says where.
+    if (header === undefined) return file
+    if (!Object.hasOwn(header, 'collection') || header.collection === collection) return file
+    const written = withHeaderFields(file, new Map([['collection', collection]]))
+    if ('problem' in written) throw refusedWriting(written.problem, write.current.id)
+    return written.bytes
+  }
+
+  /** A file whose header cannot take a change of its fields in place. The answer asks for the whole file (D-05). */
+  const refusedWriting = (problem: 'unreadable' | 'flow' | 'anchor', id: string): Problem => {
+    if (problem === 'unreadable') {
+      throw new Error(`The stored file of the Markdown document ${id} cannot be read`)
+    }
+    return problems.headerValidation([
+      {
+        path: HEADER_PATH,
+        message:
+          problem === 'anchor'
+            ? 'uses a YAML anchor that a field to change defines, and another field stands for it. That field cannot be changed on its own. Send the whole file with PUT /v1/documents/{id}/content'
+            : 'is written as one collection in braces, { … }, or not as plain `key: value` lines, so a field of it cannot be changed on its own. Send the whole file with PUT /v1/documents/{id}/content',
+      },
+    ])
   }
 
   /**
@@ -421,8 +500,16 @@ export function createDocumentService(deps: DocumentDependencies): DocumentServi
     )
   }
 
-  /** What the header module is told about the document a write changes, from its row. */
-  const storedOf = async (tx: Executor, current: DocumentRecord): Promise<StoredHeader> => ({
+  /**
+   * What the header module is told about the document a write changes, from
+   * its row. `aliases` are the former paths the document has after the write,
+   * which a move changes before the module runs.
+   */
+  const storedOf = async (
+    tx: Executor,
+    current: DocumentRecord,
+    aliases?: readonly string[],
+  ): Promise<StoredHeader> => ({
     id: current.id,
     created: current.header.created,
     updated: current.header.updated,
@@ -431,7 +518,7 @@ export function createDocumentService(deps: DocumentDependencies): DocumentServi
     ...(current.header.approved_by === undefined ? {} : { approvedBy: current.header.approved_by }),
     ...(current.header.approved_at === undefined ? {} : { approvedAt: current.header.approved_at }),
     authors: current.header.authors,
-    aliases: await listDocumentAliases(tx, current.id),
+    aliases: aliases ?? (await listDocumentAliases(tx, current.id)),
   })
 
   /** What a document reference is asked of the store as: its id, or its absolute path, with any `#fragment` left out. A reference that is only a fragment names the document being written. */
@@ -512,17 +599,72 @@ export function createDocumentService(deps: DocumentDependencies): DocumentServi
     }
   }
 
-  const contextOfWrite = (write: Writing, stored: StoredHeader | undefined): HeaderContext =>
+  /**
+   * The context of a write on a document that exists: at the place the
+   * document is, or at the place a move takes it to. There the collection is
+   * the one of the new path, read under a lock that is held until the write
+   * ends (`locked`), so the module is not asked for it again.
+   */
+  const contextOfWrite = (
+    write: Writing,
+    stored: StoredHeader | undefined,
+    where: {
+      path: string
+      collection: CollectionRecord | undefined
+      locked?: boolean
+    } = { path: write.current.path, collection: write.collection },
+  ): HeaderContext =>
     contextOf(
       {
         tx: write.tx,
         now: write.now,
         by: write.by,
-        path: write.current.path,
-        collection: write.collection,
+        path: where.path,
+        collection: where.collection,
       },
       stored,
+      where.locked === true,
     )
+
+  /**
+   * Whether the revision a write expects is the one it finds (FR-X3). A write
+   * without an `If-Match` expects any revision.
+   */
+  const expectRevision = (current: DocumentRecord, ifMatch: string | undefined): void => {
+    const etag = etagOf({ id: current.id, revision: current.currentRevision })
+    if (!ifMatchSatisfied(ifMatch, etag)) {
+      throw problems.preconditionFailed(
+        `If-Match does not hold the ETag of the current revision. The document is at revision ${current.currentRevision}, whose ETag is ${etag}. Read it again, and send that ETag`,
+      )
+    }
+  }
+
+  /**
+   * Gives a document that is not deleted a path (architecture.md, section
+   * 9.2). A path is the former path of one document and of none while another
+   * has it: the path stops being a former path of whoever had it. When the
+   * write moves the document, the path it leaves becomes one of its own.
+   *
+   * Answers the other document that had the path as a former path, for the
+   * audit trail of the write.
+   */
+  const givePath = async (
+    tx: Executor,
+    documentId: string,
+    path: string,
+    formerPath: string | undefined,
+    at: Date,
+  ): Promise<string | undefined> => {
+    const hadIt = (await forgetDocumentAlias(tx, path)).filter((other) => other !== documentId)
+    if (formerPath !== undefined) {
+      await addDocumentAlias(tx, { alias: formerPath, documentId, createdAt: at })
+    }
+    return hadIt[0]
+  }
+
+  /** What an audit event says of a path that was a former path of another document: that document no longer resolves by it. */
+  const takenFrom = (other: string | undefined): AuditDetail =>
+    other === undefined ? {} : { took_former_path_of: other }
 
   /**
    * Reads the document a write changes, under a lock held until the
@@ -538,12 +680,7 @@ export function createDocumentService(deps: DocumentDependencies): DocumentServi
   ): Promise<Writing> => {
     const current = await findLiveDocument(tx, { id }, { lock: 'for update' })
     if (current === undefined) throw problems.notFound('document')
-    const etag = etagOf({ id: current.id, revision: current.currentRevision })
-    if (!ifMatchSatisfied(ifMatch, etag)) {
-      throw problems.preconditionFailed(
-        `If-Match does not hold the ETag of the current revision. The document is at revision ${current.currentRevision}, whose ETag is ${etag}. Read it again, and send that ETag`,
-      )
-    }
+    expectRevision(current, ifMatch)
     const file = fileOf(current.path)
     if (file === undefined) {
       throw new Error(
@@ -565,7 +702,13 @@ export function createDocumentService(deps: DocumentDependencies): DocumentServi
     }
   }
 
-  /** Stores a new version: the file, then the rows, in the transaction of the write (D-06). A crash in between leaves a blob that nothing references, which garbage collection removes. */
+  /**
+   * Stores a new version: the file, then the rows, in the transaction of the
+   * write (D-06). A crash in between leaves a blob that nothing references,
+   * which garbage collection removes. A version that moves the document to
+   * another collection (`move`) writes where it goes, and its path becomes a
+   * former path of it.
+   */
   const storeVersion = async (
     write: Writing,
     version: {
@@ -575,12 +718,15 @@ export function createDocumentService(deps: DocumentDependencies): DocumentServi
       changeNote?: string
       event: { action: string; detail: AuditDetail }
     },
+    move?: { path: string; collectionId: string },
   ): Promise<WrittenDocument> => {
     const { current, tx, now, by, requestId } = write
     const { content, header } = version
     if (content.byteLength > documentBytes) throw tooLarge(content.byteLength)
     const sha256 = sha256Hex(content)
     await blobs.putIfAbsent(blobKey(sha256), content, { sha256 })
+    const took =
+      move === undefined ? undefined : await givePath(tx, current.id, move.path, current.path, now)
     const record = await updateDocument(tx, current.id, {
       ...facetsOf(header),
       header,
@@ -588,6 +734,8 @@ export function createDocumentService(deps: DocumentDependencies): DocumentServi
       currentSha256: sha256,
       currentSizeBytes: content.byteLength,
       updatedAt: now,
+      // A document that is not deleted cannot have the path already (checked before, and decided by the unique index when two writers race).
+      ...(move === undefined ? {} : { path: move.path, collectionId: move.collectionId }),
     })
     await insertDocumentVersion(tx, {
       documentId: current.id,
@@ -606,11 +754,58 @@ export function createDocumentService(deps: DocumentDependencies): DocumentServi
       payload: { document_id: current.id, revision: header.revision },
     })
     await recordAuditEvent(tx, {
-      ...auditEventFrom(by, requestId, version.event.action, version.event.detail),
+      ...auditEventFrom(by, requestId, version.event.action, {
+        ...version.event.detail,
+        ...takenFrom(took),
+      }),
       documentId: current.id,
       revision: header.revision,
     })
     return { document: await viewOf(tx, record), warnings: version.warnings }
+  }
+
+  /**
+   * Moves a document inside its collection, which makes no version: nothing
+   * an author wrote changes, and the file is the same (FR-D5). The row takes
+   * its path and its former paths, the document waits for the indexer again,
+   * since a link written relative to it resolves from its new folder, and the
+   * audit trail says where it went. The time of its last change stays.
+   */
+  const movedWithoutVersion = async (
+    write: Writing,
+    move: {
+      path: string
+      /** The former paths of the document after the move. */
+      aliases: string[]
+      warnings: readonly HeaderIssue[]
+    },
+  ): Promise<WrittenDocument> => {
+    const { current, tx, now, by, requestId } = write
+    const took = await givePath(tx, current.id, move.path, current.path, now)
+    const record = await moveDocument(tx, current.id, {
+      path: move.path,
+      // The collection is the one the document is in: nothing else is asked of it.
+      collectionId: current.collectionId,
+      // Nothing is derived again: the header is the one the document had, with its former paths as they are now.
+      header: { ...current.header, aliases: move.aliases },
+    })
+    await enqueue(tx, {
+      type: 'index',
+      payload: { document_id: current.id, revision: current.currentRevision },
+    })
+    await recordAuditEvent(tx, {
+      ...auditEventFrom(by, requestId, 'document.moved', {
+        kind: 'move',
+        from_path: current.path,
+        path: move.path,
+        from_revision: current.currentRevision,
+        revision: current.currentRevision,
+        ...takenFrom(took),
+      }),
+      documentId: current.id,
+      revision: current.currentRevision,
+    })
+    return { document: toView(record, move.aliases), warnings: move.warnings }
   }
 
   /**
@@ -779,6 +974,8 @@ export function createDocumentService(deps: DocumentDependencies): DocumentServi
               )
             }
             await blobs.putIfAbsent(blobKey(sha256), content, { sha256 })
+            // The path is the document's from now on, and no longer a former path of any other document.
+            const took = await givePath(tx, header.id, input.path, undefined, now)
             const inserted = await insertDocument(tx, {
               id: header.id,
               collectionId: collection.id,
@@ -824,6 +1021,7 @@ export function createDocumentService(deps: DocumentDependencies): DocumentServi
                 ...(header.approved_by === undefined || header.approved_at === undefined
                   ? {}
                   : { approved_by: header.approved_by, approved_at: header.approved_at }),
+                ...takenFrom(took),
               }),
               documentId: header.id,
               revision: header.revision,
@@ -896,101 +1094,198 @@ export function createDocumentService(deps: DocumentDependencies): DocumentServi
     },
 
     async patch(id, changes, by, requestId, ifMatch) {
-      return audited(() =>
-        db.transaction(async (tx) => {
-          const write = await begin(tx, id, ifMatch, by, requestId)
-          const { current, file } = write
-          const stored = await storedOf(tx, current)
-          const patch = changes.header ?? {}
-          // The patch is merged into the header the document has, and what comes of it is validated as a whole (RFC 7396).
-          const merged = mergePatch(current.header, patch)
-          refuseApprovalBy(by, requestId, {
-            status: record(merged)?.status,
-            stored: stored.status,
-            kind: 'header',
-            path: current.path,
-            document: { id: current.id, path: current.path },
-          })
-          // The file of a Markdown document is read for the body it has: the summary a header lacks comes from it, as the module reads it there.
-          const storedFile = file.kind === 'markdown' ? readFile(write.storedBytes) : undefined
-          if (file.kind === 'markdown' && storedFile === undefined) {
-            throw new Error(`The stored file of the Markdown document ${id} cannot be read`)
-          }
-          const context = contextOfWrite(write, stored)
-          const sent = await processObjectHeader(
-            merged,
-            context,
-            storedFile === undefined ? {} : { body: storedFile.body },
-          )
-          if (!sent.ok) throw problems.headerValidation(sent.issues)
-          // A change that changes nothing writes nothing (FR-V4): no row, no version, no audit event.
-          if (sameAuthoredHeader(sent.header, current.header)) {
-            return unchangedAnswer(write, sent.warnings)
-          }
-          // A document whose file holds no header has its new header as it was validated. For a Markdown document the file carries the change.
-          let prepared: NewVersion = {
-            header: sent.header,
-            content: write.storedBytes,
-            warnings: sent.warnings,
-          }
-          if (storedFile !== undefined) {
-            // Only the lines of the fields the patch changes are written; the rest of the file is as its author left it (FR-D4).
-            const fields = new Map<string, unknown | undefined>()
-            const before = current.header as unknown as Record<string, unknown>
-            const after = sent.header as unknown as Record<string, unknown>
-            for (const key of Object.keys(patch)) {
-              if ((serviceFields as readonly string[]).includes(key)) continue
-              // A field the patch takes out leaves the file and takes its default (RFC 7396). The default is the service's, and is never written (D-05): the summary written so would have stopped following the body (found in the review of R1.5).
-              if (patch[key] === null) {
-                fields.set(key, undefined)
-                continue
+      return audited(async () => {
+        try {
+          return await db.transaction(async (tx) => {
+            const write = await begin(tx, id, ifMatch, by, requestId)
+            const { current, file } = write
+            const patch = changes.header ?? {}
+
+            // ---- Where the document goes ----
+            const moving = changes.path !== undefined && changes.path !== current.path
+            const path = changes.path ?? current.path
+            // In another collection the collection of the header follows the path, which makes the move a change of the header too.
+            const crossing = collectionOf(path) !== collectionOf(current.path)
+            let collection = write.collection
+            let collectionLocked = false
+            if (moving) {
+              // The route has refused a path that breaks the rules of the domain; it is read again only to know its file.
+              const faults = faultsOfOtherFile(path, file)
+              if (faults.length > 0) throw problems.requestValidation(faults)
+              if (crossing) {
+                const address = collectionAddressIn(collectionOf(path))
+                if (address === undefined) {
+                  throw new Error(`Moving a document to a path the route did not check: ${path}`)
+                }
+                // The collection the document goes to is read under a share lock, held until this transaction ends, as a creation reads the collection it places a document in (architecture.md, section 9.2): an archive under way is waited for and then seen, and an archive that follows waits for this move.
+                collection = await findCollection(tx, address.kind, address.slug, {
+                  lock: 'for share',
+                })
+                if (collection === undefined) throw refusedCollection(path, 'missing')
+                if (collection.archivedAt !== null) throw refusedCollection(path, 'archived')
+                collectionLocked = true
               }
-              // A field the patch names with the value the document has is not written, and keeps its form.
-              if (sameJson(after[key], before[key])) continue
-              fields.set(key, after[key])
+              // A path that a document that is not deleted has is answered before the header is read. The unique index decides when two writers race.
+              if ((await findLiveDocument(tx, { path })) !== undefined) throw pathTaken(path)
             }
-            const written = withHeaderFields(write.storedBytes, fields)
-            if ('problem' in written) {
-              if (written.problem === 'unreadable') {
-                throw new Error(`The stored file of the Markdown document ${id} cannot be read`)
-              }
-              throw problems.headerValidation([
-                {
-                  path: HEADER_PATH,
-                  message:
-                    written.problem === 'anchor'
-                      ? 'uses a YAML anchor that a field to change defines, and another field stands for it. That field cannot be changed on its own. Send the whole file with PUT /v1/documents/{id}/content'
-                      : 'is written as one collection in braces, { … }, or not as plain `key: value` lines, so a field of it cannot be changed on its own. Send the whole file with PUT /v1/documents/{id}/content',
-                },
-              ])
+
+            // ---- What the service holds about the document after the move ----
+            // A move leaves the path the document had as a former path of it, and takes from it one equal to the path it takes.
+            const aliases = moving
+              ? [
+                  ...(await listDocumentAliases(tx, id)).filter((alias) => alias !== path),
+                  current.path,
+                ]
+              : undefined
+            const stored = await storedOf(tx, current, aliases)
+
+            // ---- The header after the move and the change ----
+            // The change is merged into the header as the document's source writes it, and what comes of it is validated as a whole (RFC 7396). For a Markdown document the source is the file: what the file leaves out is derived once, here and in the file below, as the file derives it. Until R1.6 the change was merged into the header as it was stored, whose left-out fields an earlier write had filled in: a change by an account not among the authors, or one made after the default classification of the collection changed, then disagreed with the file and failed inside the service (architecture.md, section 14).
+            const storedFile = file.kind === 'markdown' ? readFile(write.storedBytes) : undefined
+            if (file.kind === 'markdown' && storedFile === undefined) {
+              throw new Error(`The stored file of the Markdown document ${id} cannot be read`)
             }
-            const fromFile = await processMarkdownHeader(written.bytes, context)
-            if (!fromFile.ok || !sameJson(fromFile.header, sent.header)) {
-              // The header was accepted as it was sent, so a file that does not give it back is a fault of this service.
-              logger.error(
-                { documentId: id, issues: fromFile.ok ? undefined : fromFile.issues },
-                'a change of the header was accepted as sent, and not as the file written for it',
-              )
+            // A document whose file holds no header keeps the effective one, which holds the fields the service owns: they are left out here, and the module sets them as the document is now.
+            const source =
+              storedFile === undefined
+                ? withoutServiceFields(current.header)
+                : storedFile.authoredHeader
+            if (source === undefined) {
               throw new Error(
-                `The header written into the file of the document ${id} is not the header that was asked for`,
+                `The stored file of the Markdown document ${id} has no header of fields`,
               )
             }
-            prepared = {
-              header: fromFile.header,
-              content: fromFile.content,
-              warnings: fromFile.warnings,
+            // The collection follows the path and cannot change on its own. A change that names another than the one the document is in, or goes to, is refused, and says how to move the document.
+            if (typeof patch.collection === 'string' && patch.collection !== collectionOf(path)) {
+              throw collectionDoesNotFollow(patch.collection, path)
             }
-          }
-          return storeVersion(write, {
-            ...prepared,
-            changeNote: changes.changeNote,
-            event: {
-              action: 'document.updated',
-              detail: versionDetail(write, prepared, changes.changeNote, { kind: 'header' }),
-            },
+            const asked = crossing ? { collection: collectionOf(path), ...patch } : patch
+            const merged = mergePatch(source, asked)
+            refuseApprovalBy(by, requestId, {
+              status: record(merged)?.status,
+              stored: stored.status,
+              kind: 'header',
+              path: current.path,
+              document: { id: current.id, path: current.path },
+            })
+            // The file of a Markdown document is read for the body it has: the summary a header lacks comes from it, as the module reads it there.
+            const body = storedFile === undefined ? {} : { body: storedFile.body }
+            const context = contextOfWrite(write, stored, {
+              path,
+              collection,
+              ...(collectionLocked ? { locked: true } : {}),
+            })
+            const sent = await processObjectHeader(merged, context, body)
+            if (!sent.ok) throw problems.headerValidation(sent.issues)
+
+            // ---- A change that changes nothing writes nothing (FR-V4): no row, no version, no audit event ----
+            if (!crossing) {
+              if (!moving && sameAuthoredHeader(sent.header, current.header)) {
+                return unchangedAnswer(write, sent.warnings)
+              }
+              if (moving) {
+                // A move inside the collection makes no version: nothing an author wrote changes, and nothing is derived again. A change asked with the move is judged on its own, against the document as its source writes it at the new path.
+                const alone =
+                  Object.keys(patch).length === 0
+                    ? undefined
+                    : await processObjectHeader(source, context, body)
+                if (
+                  alone === undefined ||
+                  (alone.ok && sameAuthoredHeader(sent.header, alone.header))
+                ) {
+                  return movedWithoutVersion(write, {
+                    path,
+                    aliases: aliases ?? [],
+                    warnings: sent.warnings,
+                  })
+                }
+              }
+            }
+
+            // ---- A version ----
+            // A document whose file holds no header has its new header as it was validated. For a Markdown document the file carries the change.
+            let prepared: NewVersion = {
+              header: sent.header,
+              content: write.storedBytes,
+              warnings: sent.warnings,
+            }
+            if (storedFile !== undefined) {
+              // Only the lines of the fields the change touches are written; the rest of the file is as its author left it (FR-D4).
+              const fields = new Map<string, unknown | undefined>()
+              const before = current.header as unknown as Record<string, unknown>
+              const after = sent.header as unknown as Record<string, unknown>
+              for (const key of Object.keys(asked)) {
+                if ((serviceFields as readonly string[]).includes(key)) continue
+                // A field the change takes out leaves the file and takes its default (RFC 7396). The default is the service's, and is never written (D-05): the summary written so would have stopped following the body (found in the review of R1.5).
+                if (asked[key] === null) {
+                  fields.set(key, undefined)
+                  continue
+                }
+                // A field the change names with the value the document has is not written, and keeps its form.
+                if (sameJson(after[key], before[key])) continue
+                // The collection follows the path, and is written only where the file writes it: a file that leaves it out takes it from the path, as it did before the move.
+                if (key === 'collection' && !Object.hasOwn(source, key)) continue
+                fields.set(key, after[key])
+              }
+              const written = withHeaderFields(write.storedBytes, fields)
+              if ('problem' in written) throw refusedWriting(written.problem, id)
+              const fromFile = await processMarkdownHeader(written.bytes, context)
+              if (!fromFile.ok || !sameJson(fromFile.header, sent.header)) {
+                // The header was accepted as it was sent, so a file that does not give it back is a fault of this service.
+                logger.error(
+                  { documentId: id, issues: fromFile.ok ? undefined : fromFile.issues },
+                  'a change of the header was accepted as sent, and not as the file written for it',
+                )
+                throw new Error(
+                  `The header written into the file of the document ${id} is not the header that was asked for`,
+                )
+              }
+              prepared = {
+                header: fromFile.header,
+                content: fromFile.content,
+                warnings: fromFile.warnings,
+              }
+            }
+            if (!moving) {
+              return storeVersion(write, {
+                ...prepared,
+                changeNote: changes.changeNote,
+                event: {
+                  action: 'document.updated',
+                  detail: versionDetail(write, prepared, changes.changeNote, { kind: 'header' }),
+                },
+              })
+            }
+            // A move to another collection makes a version, since the collection of the header changes; a move inside the collection makes one only for a change of the header asked with it. The audit trail says the document moved, whatever else the write changed.
+            const collectionId = crossing ? collection?.id : current.collectionId
+            if (collectionId === undefined) {
+              throw new Error(
+                `Moving the document ${id} to a collection that is not there: ${path}`,
+              )
+            }
+            return storeVersion(
+              write,
+              {
+                ...prepared,
+                changeNote: changes.changeNote,
+                event: {
+                  action: 'document.moved',
+                  detail: versionDetail(write, prepared, changes.changeNote, {
+                    kind: 'move',
+                    from_path: current.path,
+                    path,
+                  }),
+                },
+              },
+              { path, collectionId },
+            )
           })
-        }),
-      )
+        } catch (error) {
+          // Another document that is not deleted took the path between the reading and the writing of a move.
+          if (isUniqueViolation(error) && changes.path !== undefined) throw pathTaken(changes.path)
+          throw error
+        }
+      })
     },
 
     async versions(id, page = {}) {
@@ -1076,12 +1371,147 @@ export function createDocumentService(deps: DocumentDependencies): DocumentServi
         }),
       )
     },
+
+    async delete(id, by, requestId, ifMatch) {
+      return db.transaction(async (tx) => {
+        // Deleted or not. A document that is deleted already is answered as gone, which is what the caller asks for, and not as one that never existed.
+        const current = await findDocument(tx, { id }, { lock: 'for update' })
+        if (current === undefined) throw problems.notFound('document')
+        if (current.deletedAt !== null) return 'already-deleted'
+        expectRevision(current, ifMatch)
+        const now = new Date()
+        await deleteDocument(tx, id, now)
+        // The row, its file, its versions and its former paths stay, so that the document can be restored. Nothing in it changes, so no version and no job: the listing and the search leave it out from now on (FR-D6), and the worker of the index leaves its jobs alone (architecture.md, section 9.2).
+        await recordAuditEvent(tx, {
+          ...auditEventFrom(by, requestId, 'document.deleted', {
+            document: {
+              id: current.id,
+              path: current.path,
+              collection: collectionOf(current.path),
+              type: current.header.type,
+              title: current.header.title,
+              status: current.header.status,
+            },
+          }),
+          documentId: current.id,
+          revision: current.currentRevision,
+        })
+        return 'deleted'
+      })
+    },
+
+    async restore(id, restoration, by, requestId, ifMatch) {
+      return db.transaction(async (tx) => {
+        const current = await findDocument(tx, { id }, { lock: 'for update' })
+        if (current === undefined) throw problems.notFound('document')
+        // A document that is not deleted is what the caller asks for: it is answered as it is, and nothing is written.
+        if (current.deletedAt === null) {
+          expectRevision(current, ifMatch)
+          return { document: await viewOf(tx, current) }
+        }
+        // A deleted document can be restored during the retention, and not after: that is what its deletion promised (FR-D6). The purge (R2.10) removes what is left then.
+        const now = new Date()
+        const until = current.deletedAt.getTime() + retentionDeletedDays * DAY_MS
+        if (now.getTime() >= until) throw pastRetention(current.deletedAt, retentionDeletedDays)
+        expectRevision(current, ifMatch)
+
+        const file = fileOf(current.path)
+        if (file === undefined) {
+          throw new Error(
+            `The document ${id} is stored at a path that names no file type: ${current.path}`,
+          )
+        }
+        // Where the document comes back: where it was, or at another path when a document that is not deleted has taken that one. Another path is in the collection the document was deleted from: elsewhere is a move, which is asked for once the document is back.
+        const elsewhere = restoration.path !== undefined && restoration.path !== current.path
+        const path = restoration.path ?? current.path
+        if (elsewhere) {
+          const faults = faultsOfOtherFile(path, file)
+          if (faults.length > 0) throw problems.requestValidation(faults)
+          if (collectionOf(path) !== collectionOf(current.path)) {
+            throw problems.requestValidation([
+              {
+                path: 'body.path',
+                message: `is in ${collectionOf(path)}, and the document was deleted from ${collectionOf(current.path)}. Bring it back with no path, or with one in that collection, and then move it`,
+              },
+            ])
+          }
+        }
+        const taken = await findLiveDocument(tx, { path })
+        if (taken !== undefined) {
+          throw problems.conflict(
+            `A document that is not deleted has the path ${path} since this one was deleted: ${taken.id}. Restore this one at another path in ${collectionOf(current.path)}, or move that one first`,
+          )
+        }
+        // The path is the document's again, and no longer a former path of any other document. Where it comes back at another path, the one it was deleted from does not become a former path of it: that path is somebody's now, or is free.
+        const took = await givePath(tx, id, path, undefined, now)
+        const back = await restoreDocument(tx, id, { path })
+        if (back === undefined) {
+          throw new Error(`Bringing the deleted document ${id} back returned no row`)
+        }
+        // It waits for the indexer, as a document that was never indexed does.
+        await enqueue(tx, {
+          type: 'index',
+          payload: { document_id: id, revision: current.currentRevision },
+        })
+        await recordAuditEvent(tx, {
+          ...auditEventFrom(by, requestId, 'document.restored', {
+            document: {
+              id: current.id,
+              path,
+              collection: collectionOf(path),
+              type: current.header.type,
+              title: current.header.title,
+              status: current.header.status,
+            },
+            deleted_at: current.deletedAt.toISOString(),
+            // The document had another path when it was deleted.
+            ...(elsewhere ? { from_path: current.path } : {}),
+            ...takenFrom(took),
+          }),
+          documentId: id,
+          revision: current.currentRevision,
+        })
+        return { document: await viewOf(tx, back) }
+      })
+    },
   }
 }
 
 function pathTaken(path: string) {
   return problems.conflict(
     `A document that is not deleted has this path already: ${path}. Choose another path`,
+  )
+}
+
+/** A document cannot go to a collection that is not there, nor to one that is archived: an archived collection takes no document, new or moved (FR-C2). */
+function refusedCollection(path: string, state: 'missing' | 'archived'): Problem {
+  const address = collectionOf(path)
+  return problems.validation([
+    {
+      path: 'body.path',
+      message:
+        state === 'missing'
+          ? `places the document in ${address}, which is not a collection`
+          : `places the document in ${address}, which is archived, and an archived collection takes no document, new or moved. Move the document to a collection that is active`,
+    },
+  ])
+}
+
+/** The collection of a header follows the path of its document, so a change cannot set it on its own (architecture.md, section 9.2). */
+function collectionDoesNotFollow(named: string, path: string): Problem {
+  return problems.headerValidation([
+    {
+      path: 'collection',
+      // The words of the module for a collection that disagrees with the path, and then how to change it.
+      message: `names ${named}, but the path of the document places it in ${collectionOf(path)}. To move the document to another collection, send path instead`,
+    },
+  ])
+}
+
+/** A deleted document can be restored during the retention, and not after (FR-D6). */
+function pastRetention(deletedAt: Date, days: number): Problem {
+  return problems.conflict(
+    `The document was deleted on ${deletedAt.toISOString()}, more than ${days} day${days === 1 ? '' : 's'} ago, and can no longer be restored`,
   )
 }
 

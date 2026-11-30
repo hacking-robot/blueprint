@@ -9,6 +9,7 @@ import {
   documentReference,
   etagOf,
   faultsOfNewDocument,
+  faultsOfOtherFile,
   fileExtensions,
   fileOf,
   headerPatch,
@@ -19,6 +20,7 @@ import {
   referenceIn,
   replaceContentRequest,
   requestBodyLimit,
+  restoreDocumentRequest,
   revertDocumentRequest,
   revisionParameter,
   serverBodyLimit,
@@ -607,13 +609,72 @@ describe('what a write of a document that exists may be sent', () => {
     expect(empty.success).toBe(false)
     if (!empty.success)
       expect(empty.error.issues.map((issue) => issue.message)).toContainEqual(
-        'changes nothing. Send header, with the fields to change',
+        'changes nothing. Send header, with the fields to change, or path, to move the document',
       )
     expect(updateDocumentRequest.safeParse({ header: null }).success).toBe(false)
     expect(updateDocumentRequest.safeParse({ header: [] }).success).toBe(false)
     expect(
-      updateDocumentRequest.safeParse({ path: 'applications/checkout/other.md' }).success,
+      updateDocumentRequest.safeParse({ where: 'applications/checkout/other.md' }).success,
     ).toBe(false)
+  })
+
+  test('a move sends a path that follows the rule of a path, alone or with a change of the header', () => {
+    expect(
+      updateDocumentRequest.safeParse({ path: 'applications/checkout/prd/other.md' }).success,
+    ).toBe(true)
+    expect(
+      updateDocumentRequest.safeParse({
+        path: 'applications/checkout/prd/other.md',
+        header: { title: 'Other' },
+        change_note: 'Moved',
+      }).success,
+    ).toBe(true)
+    // The rule of a path, named as the patch names it: under body.path.
+    const refused = updateDocumentRequest.safeParse({ path: 'checkout/other.md' })
+    expect(refused.success).toBe(false)
+    if (!refused.success)
+      expect(refused.error.issues.map((issue) => issue.path)).toEqual([['path']])
+    for (const path of ['checkout/other.md', 'applications/checkout/other.html', '/a/b.md']) {
+      expect(updateDocumentRequest.safeParse({ path }).success, path).toBe(false)
+    }
+  })
+
+  test('a restoring sends another path or nothing, and no other field', () => {
+    expect(restoreDocumentRequest.safeParse({}).success).toBe(true)
+    expect(
+      restoreDocumentRequest.safeParse({ path: 'applications/checkout/prd/other.md' }).success,
+    ).toBe(true)
+    expect(restoreDocumentRequest.safeParse({ path: 'checkout/other.md' }).success).toBe(false)
+    expect(restoreDocumentRequest.safeParse({ path: null }).success).toBe(false)
+    expect(restoreDocumentRequest.safeParse({ header: {} }).success).toBe(false)
+  })
+
+  test('a path names the file a document has, or it does not: a move keeps the file as it is', () => {
+    const markdown = fileOf('applications/checkout/prd/checkout.md')
+    const report = fileOf('applications/checkout/runbooks/report.csv')
+    if (markdown === undefined || report === undefined) throw new Error('Not a file of a document')
+    expect(faultsOfOtherFile('applications/checkout/prd/other.markdown', markdown)).toEqual([])
+    expect(faultsOfOtherFile('applications/checkout/prd/other.md', markdown)).toEqual([])
+    expect(faultsOfOtherFile('applications/checkout/runbooks/report.csv', report)).toEqual([])
+    // Another type is refused, and the message says what to end the path with.
+    const other = faultsOfOtherFile('applications/checkout/prd/other.txt', markdown)
+    expect(other).toEqual([
+      {
+        path: 'body.path',
+        message:
+          'names a .txt file, and the document is a .md file. A move keeps the file as it is: end the path in .md or .markdown',
+      },
+    ])
+    expect(faultsOfOtherFile('applications/checkout/runbooks/report.md', report)).toEqual([
+      {
+        path: 'body.path',
+        message:
+          'names a .md file, and the document is a .csv file. A move keeps the file as it is: end the path in .csv',
+      },
+    ])
+    expect(faultsOfOtherFile('applications/checkout/prd/other.html', markdown)[0]?.path).toBe(
+      'body.path',
+    )
   })
 
   test('the fields of the header in the patch refuse a key called __proto__ wherever it stands, and nesting beyond what a header may hold', () => {

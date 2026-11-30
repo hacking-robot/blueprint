@@ -16,7 +16,7 @@ import { S3BlobStore } from '../../src/storage/blob/s3'
 import { createS3Client } from '../../src/storage/blob/s3-client'
 import { createDatabase, type Database } from '../../src/storage/db'
 import { runMigrations } from '../../src/storage/db/migrate'
-import { PUBLIC_BASE_URL, READY } from '../helpers/app'
+import { PUBLIC_BASE_URL, READY, RETENTION_DELETED_DAYS } from '../helpers/app'
 import { basicCredentials } from '../helpers/auth'
 import { hostileFiles, pdfFile } from '../helpers/binary-files'
 import {
@@ -331,6 +331,7 @@ describe('the writes on a document against PostgreSQL and the object store', () 
         get: (key) => blobs.get(key),
       },
       documentBytes: LIMIT,
+      retentionDeletedDays: RETENTION_DELETED_DAYS,
       logger,
     })
     return { app: buildApp(service, LIMIT), atTheStore, release }
@@ -359,9 +360,24 @@ describe('the writes on a document against PostgreSQL and the object store', () 
     await blobs.ensureBucket()
     auth = createAuthService({ database, logger })
     collections = createCollectionService({ database })
-    documents = createDocumentService({ database, blobs, documentBytes: LIMIT, logger })
+    documents = createDocumentService({
+      database,
+      blobs,
+      documentBytes: LIMIT,
+      retentionDeletedDays: RETENTION_DELETED_DAYS,
+      logger,
+    })
     app = buildApp(documents, LIMIT)
-    smallApp = buildApp(createDocumentService({ database, blobs, documentBytes: 200, logger }), 200)
+    smallApp = buildApp(
+      createDocumentService({
+        database,
+        blobs,
+        documentBytes: 200,
+        retentionDeletedDays: RETENTION_DELETED_DAYS,
+        logger,
+      }),
+      200,
+    )
     const client = await auth.createClient(
       { name: 'pipeline', scopes: ['docs:read', 'docs:write'] },
       alice,

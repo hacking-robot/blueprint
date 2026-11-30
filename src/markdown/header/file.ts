@@ -7,7 +7,7 @@ import {
   withHeaderText,
 } from './frontmatter'
 import type { Position } from './issue'
-import { isExtension, stampedFields } from './schema'
+import { isExtension, serviceFields, stampedFields } from './schema'
 import { type HeaderPair, type HeaderSource, MAX_DEPTH, readHeaderSource } from './yaml'
 
 /**
@@ -36,6 +36,17 @@ export interface SubmittedFile {
    * changing nothing).
    */
   readonly authored: Uint8Array | undefined
+  /**
+   * The header as the file writes it at its top, with the fields the service
+   * owns left out: what its author wrote, before any rule fills in a field
+   * the file leaves out. It is what a change of the header is merged into,
+   * so that what the file leaves out is derived once, as the file itself
+   * derives it, and not from the values an earlier write filled in.
+   *
+   * `undefined` when the header is not a block of fields, which the module
+   * refuses, saying where.
+   */
+  readonly authoredHeader: Record<string, unknown> | undefined
   /** What follows the header, as it is. */
   readonly body: Uint8Array
 }
@@ -89,8 +100,36 @@ export function readFile(bytes: Uint8Array): SubmittedFile | undefined {
       'problem' in source.appending && source.appending.problem === 'flow'
         ? undefined
         : withoutStampedLines(bytes, file),
+    authoredHeader: serviceFieldsOutOf(source.value),
     body: bytes.subarray(block.bodyStart),
   }
+}
+
+/**
+ * A header as plain data, without the fields the service owns. A file that
+ * carries their lines (the service writes its own) repeats what the service
+ * holds; a change of the header takes the values from the service and not
+ * from the file, and the module checks the lines of the file as always. The
+ * header a document of another type keeps is the effective one, which holds
+ * them too: a change is merged into what its author wrote, as for a file.
+ */
+export function withoutServiceFields(value: unknown): Record<string, unknown> {
+  const authored = serviceFieldsOutOf(value)
+  if (authored === undefined) {
+    throw new Error('A header the service holds is not a block of fields')
+  }
+  return authored
+}
+
+/** The same for the data of a file as it was read; `undefined` when it is not a block of fields. */
+function serviceFieldsOutOf(value: unknown): Record<string, unknown> | undefined {
+  const block = record(value)
+  if (block === undefined) return undefined
+  const authored: Record<string, unknown> = {}
+  for (const [key, field] of Object.entries(block)) {
+    if (!(serviceFields as readonly string[]).includes(key)) authored[key] = field
+  }
+  return authored
 }
 
 /** A field to change in the text of a header: its new value, or `undefined` to take the field out of the file. */
