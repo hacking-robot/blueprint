@@ -1,5 +1,5 @@
 import { Scalar } from '@scalar/hono-api-reference'
-import { Hono } from 'hono'
+import { type Context, Hono } from 'hono'
 import { HTTPException } from 'hono/http-exception'
 import { requestId } from 'hono/request-id'
 import { secureHeaders } from 'hono/secure-headers'
@@ -35,8 +35,28 @@ import type { Readiness } from './storage/readiness'
 /** A request that has not been answered after this long gets a 503. */
 export const REQUEST_TIMEOUT_MS = 30_000
 
+/**
+ * The same for the two routes that read the body of an asset, an upload and a
+ * replacement. Their bodies are the largest the service reads (D-02), and
+ * most of their time is the time the body takes to arrive: under the limit of
+ * an ordinary request, an upload of one file of 25 MiB had to arrive in 30 s,
+ * and was answered 503 on a slower link although nothing was wrong with it
+ * (found in the review of R1.12). A body that stops arriving is still ended by
+ * `idleTimeout`, which is 30 s of silence.
+ */
+export const ASSET_BODY_TIMEOUT_MS = 5 * 60_000
+
 const ASSET_UPLOAD_PATH = /^\/v1\/documents\/[^/]+\/assets$/
 const ASSET_ITEM_PATH = /^\/v1\/documents\/[^/]+\/assets\/[^/]+$/
+
+/** Whether the request is an upload or a replacement: the two routes that read the body of an asset, and set their own limits (D-02). */
+function readsAnAssetBody(c: Context<AppEnv>): boolean {
+  const method = c.req.method
+  return (
+    (method === 'POST' && ASSET_UPLOAD_PATH.test(c.req.path)) ||
+    (method === 'PATCH' && ASSET_ITEM_PATH.test(c.req.path))
+  )
+}
 
 /**
  * Scalar's script, loaded by the browser from a CDN. The version is the one
@@ -63,6 +83,8 @@ export interface AppDeps {
   publicBaseUrl: string
   /** Defaults to `REQUEST_TIMEOUT_MS`. Tests pass a shorter one. */
   requestTimeoutMs?: number
+  /** Defaults to `ASSET_BODY_TIMEOUT_MS`. Tests pass a longer one than `requestTimeoutMs`. */
+  assetBodyTimeoutMs?: number
 }
 
 export function createApp(deps: AppDeps): Hono<AppEnv> {
@@ -94,11 +116,11 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
   )
 
   app.use(secureHeaders())
-  app.use(
-    timeout(
-      deps.requestTimeoutMs ?? REQUEST_TIMEOUT_MS,
-      () => new HTTPException(503, { cause: problems.timeout() }),
-    ),
+  const timedOut = () => new HTTPException(503, { cause: problems.timeout() })
+  const requestTimeout = timeout(deps.requestTimeoutMs ?? REQUEST_TIMEOUT_MS, timedOut)
+  const assetBodyTimeout = timeout(deps.assetBodyTimeoutMs ?? ASSET_BODY_TIMEOUT_MS, timedOut)
+  app.use(async (c, next) =>
+    readsAnAssetBody(c) ? assetBodyTimeout(c, next) : requestTimeout(c, next),
   )
 
   app.route('/', metaRoutes(deps))
@@ -145,16 +167,7 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
   // After the credentials, so that a body nobody may send is never read, and before any route that reads one (D-02).
   // Asset upload and replace routes enforce their own limits derived from `MAX_ASSET_BYTES` right after scope checks (R1.12).
   const documentBodyLimit = bodyWithin(requestBodyLimit(deps.documentBytes))
-  app.use('/v1/*', async (c, next) => {
-    const method = c.req.method
-    if (
-      (method === 'POST' && ASSET_UPLOAD_PATH.test(c.req.path)) ||
-      (method === 'PATCH' && ASSET_ITEM_PATH.test(c.req.path))
-    ) {
-      return await next()
-    }
-    return documentBodyLimit(c, next)
-  })
+  app.use('/v1/*', async (c, next) => (readsAnAssetBody(c) ? next() : documentBodyLimit(c, next)))
   app.route('/', whoamiRoute())
   app.route('/', clientRoutes({ auth: deps.auth }))
   app.route('/', collectionRoutes({ collections: deps.collections }))

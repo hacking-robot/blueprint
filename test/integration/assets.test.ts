@@ -747,6 +747,18 @@ describe('assets (PostgreSQL + RustFS + live worker)', () => {
       `[Spec](${PUBLIC_BASE}/v1/documents/${docId}/assets/spec.pdf#page=2)`,
     )
 
+    // The document id in a rewritten asset URL is the document's own, whatever case the caller wrote it in, as `/links` gives it. Before the review of R1.12 it was the caller's.
+    const byUpperId = await app.request(
+      `/v1/documents/${docId.toUpperCase()}/content?links=resolved`,
+      {
+        headers: readOnlyAuth,
+      },
+    )
+    expect(byUpperId.status).toBe(200)
+    expect(await byUpperId.text()).toContain(
+      `![Flow](${PUBLIC_BASE}/v1/documents/${docId}/assets/flow.png)`,
+    )
+
     // Delete `spec.pdf` asset -> link immediately falls back to sibling document `spec.pdf`!
     await app.request(`/v1/documents/${docId}/assets/spec.pdf`, {
       method: 'DELETE',

@@ -105,6 +105,8 @@ bun run worker
 
 ## 2. Upload one or more assets
 
+An upload, and a replacement below, may take longer than the 30 s that other requests have: both have five minutes, since the body of an upload is the largest the service reads. One that takes longer is answered `503` with a `request-timeout` problem, and so is one whose body stops arriving for 30 s. An upload cut off while its body is still arriving writes nothing; one cut off while the service is already storing its files is written all the same. Read the list of assets before you send again one that was answered `503`.
+
 Upload files to `POST /v1/documents/{id}/assets` as `multipart/form-data`, using part names `file` or `files` (up to 20 files per request; each file at most `MAX_ASSET_BYTES`, 25 MiB by default). Even if the client declares `text/plain`, the service detects `image/svg+xml` from the bytes and immediately updates the document's `referenced` link state:
 
 ```http

@@ -1174,7 +1174,8 @@ export function createDocumentService(deps: DocumentDependencies): DocumentServi
         return { view, body: blob.body, sizeBytes: found.currentSizeBytes }
       }
       const bytes = await bytesOf(id, found.currentSha256)
-      const rewritten = rewriteLinks(bytes, liveLinks, publicBaseUrl, id)
+      // The document's own id, whatever case the caller wrote it in, as `links` below gives it (the review of R1.12).
+      const rewritten = rewriteLinks(bytes, liveLinks, publicBaseUrl, found.id)
       return {
         view,
         body: rewritten,

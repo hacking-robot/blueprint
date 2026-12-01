@@ -414,4 +414,68 @@ describe('asset routes (unit)', () => {
       `/v1/documents/${DOC_ID}/assets/arch-restored.svg`,
     )
   })
+
+  test('gives an upload and a replacement a timeout of their own, longer than that of an ordinary request', async () => {
+    // Here an ordinary request is answered 503 after 60 ms, an upload or a replacement after 5 s.
+    const { app, assets } = createTestApp({ requestTimeoutMs: 60, assetBodyTimeoutMs: 5_000 })
+
+    /** A body that arrives in two halves, 300 ms apart: past the timeout of an ordinary request. */
+    const slow = (text: string): ReadableStream<Uint8Array> => {
+      const bytes = new TextEncoder().encode(text)
+      const half = Math.ceil(bytes.byteLength / 2)
+      return new ReadableStream<Uint8Array>({
+        async start(controller) {
+          controller.enqueue(bytes.subarray(0, half))
+          await Bun.sleep(300)
+          controller.enqueue(bytes.subarray(half))
+          controller.close()
+        },
+      })
+    }
+    const multipart = (content: string) =>
+      [
+        '--slow-boundary',
+        'Content-Disposition: form-data; name="file"; filename="slow.txt"',
+        'Content-Type: text/plain',
+        '',
+        content,
+        '--slow-boundary--',
+        '',
+      ].join('\r\n')
+    const multipartHeaders = {
+      ...alice,
+      'Content-Type': 'multipart/form-data; boundary=slow-boundary',
+    }
+    const streamed = { duplex: 'half' } as RequestInit
+
+    // Before the review of R1.12 both were answered 503 at 60 ms, although a body of 100 MiB can hardly arrive in 30 s.
+    const uploaded = await app.request(`/v1/documents/${DOC_ID}/assets`, {
+      method: 'POST',
+      headers: multipartHeaders,
+      body: slow(multipart('a body that takes its time\n')),
+      ...streamed,
+    })
+    expect(uploaded.status).toBe(201)
+    // The replacement goes to the asset the fake service holds, which knows nothing of the upload above.
+    assets.add(anAsset(DOC_ID, { name: 'slow.txt' }))
+    const replaced = await app.request(`/v1/documents/${DOC_ID}/assets/slow.txt`, {
+      method: 'PATCH',
+      headers: multipartHeaders,
+      body: slow(multipart('another body that takes its time\n')),
+      ...streamed,
+    })
+    expect(replaced.status).toBe(200)
+
+    // An ordinary route keeps its own timeout.
+    const document = await app.request('/v1/documents', {
+      method: 'POST',
+      headers: { ...alice, 'Content-Type': 'application/json' },
+      body: slow(JSON.stringify({ path: 'applications/checkout/prd/slow.md', content: '# Slow' })),
+      ...streamed,
+    })
+    expect(document.status).toBe(503)
+    expect(((await document.json()) as { type: string }).type).toBe(
+      'https://blueprint.example/problems/request-timeout',
+    )
+  })
 })
