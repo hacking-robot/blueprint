@@ -14,6 +14,7 @@ import {
   searchBindingOf,
   searchCursorAfter,
   TOO_MANY_QUERY_TERMS,
+  TOO_MANY_RANKED_QUERY_TERMS,
 } from '../../src/domain/search'
 import { createDeriveThread, type Derive } from '../../src/indexing/derive-thread'
 import { createWorker, type Worker } from '../../src/indexing/worker'
@@ -31,6 +32,7 @@ import { createDatabase, type Database } from '../../src/storage/db'
 import { runMigrations } from '../../src/storage/db/migrate'
 import { documents as documentsTable, jobs as jobsTable } from '../../src/storage/db/schema'
 import { readQueryTerms, searchDocumentsStatement } from '../../src/storage/db/search'
+import { countLexemes, countRankedLexemes } from '../../src/storage/db/tsquery'
 import { PUBLIC_BASE_URL, READY, RETENTION_DELETED_DAYS } from '../helpers/app'
 import { basicCredentials } from '../helpers/auth'
 import { pdfFile } from '../helpers/binary-files'
@@ -1310,6 +1312,163 @@ describe('keyword search against PostgreSQL, RustFS and the worker (R1.10)', () 
         node['Index Name'] === 'document_chunks_search_idx',
     )
     expect(scans).toHaveLength(4)
+  })
+
+  // ---- The second review of R1.10: each fault it found, with the test that holds the fix ----
+
+  test('a query the store prints with a phrase in parentheses behind two negations is searched, and is no 500 (the second review of R1.10)', async () => {
+    // `--"a b"` is printed `!!( 'a' <-> 'b' )`: the two negations cancel. The reader took the parentheses for a negated phrase alone, threw, and the route was a 500. A hyphenated word such as `quokka-reset` is a phrase of three lexemes, which the store sets in parentheses for the same reason.
+    const hyphenated = await createForReview(
+      'applications/checkout/guide/double-negation.md',
+      markdownDoc({
+        title: 'Double negation',
+        summary: 'Holds the marker.',
+        body: '# Use\n\nThe marker quokka-reset appears here.',
+      }),
+    )
+    const found = await getSearch(`q=${encodeURIComponent('--quokka-reset')}`)
+    expect(found.status).toBe(200)
+    expect((found.body as SearchResponse).results.map((r) => r.document.id)).toEqual([hyphenated])
+    // A phrase behind two negations: the phrase is asked for. Under `simple` alone the store keeps the parentheses, since no word of it is a stopword.
+    const phrase = await createForReview(
+      'applications/checkout/guide/double-negation-phrase.md',
+      markdownDoc({
+        title: 'Double negation, a phrase',
+        language: 'fr',
+        summary: 'Holds the marker.',
+        body: '# Use\n\nThe zanzibar xylophone pair appears here.',
+      }),
+    )
+    for (const q of [
+      '--"zanzibar xylophone"',
+      '- - "zanzibar xylophone"',
+      '----"zanzibar xylophone"',
+    ]) {
+      const page = await getSearch(`q=${encodeURIComponent(q)}`)
+      expect(page.status, q).toBe(200)
+      expect(
+        (page.body as SearchResponse).results.map((r) => r.document.id),
+        q,
+      ).toEqual([phrase])
+    }
+    // An odd number of negations still excludes the phrase: a clause of exclusions alone matches every document without it.
+    const odd = await getSearch(`q=${encodeURIComponent('---"zanzibar xylophone"')}`)
+    expect(odd.status).toBe(200)
+    const oddIds = (odd.body as SearchResponse).results.map((r) => r.document.id)
+    expect(oddIds.length).toBeGreaterThan(0)
+    expect(oddIds).not.toContain(phrase)
+  })
+
+  test('an exclusion belongs to its or-clause, as PostgreSQL reads the query (the second review of R1.10)', async () => {
+    // Before the fix every exclusion of the query was asked of every clause, so `wombatalpha -phantom OR wombatbeta` was read as `wombatalpha OR wombatbeta, and not phantom`: the beta document was left out although its clause forbids nothing.
+    // Three documents in a collection of their own, so that a clause of exclusions alone, which matches everything without the word, has an exact answer.
+    await collections.create(
+      {
+        kind: 'application',
+        slug: 'or-negation',
+        name: 'Or negation',
+        owners: ['payments-platform'],
+      },
+      alice,
+      nextRequest(),
+    )
+    const inCollection = 'collection=applications/or-negation&lifecycle=all&limit=100'
+    const make = (name: string, body: string) =>
+      createForReview(
+        `applications/or-negation/${name}.md`,
+        markdownDoc({
+          title: `Or negation ${name}`,
+          collection: 'applications/or-negation',
+          summary: 'Holds the marker.',
+          body,
+        }),
+      )
+    // The alpha document says the word the alpha clause forbids, the beta document the word of the beta clause, and the clean one neither.
+    const alpha = await make('alpha', '# A\n\nwombatalpha says phantom here.')
+    const beta = await make('beta', '# B\n\nwombatbeta says dragon here.')
+    const clean = await make(
+      'clean',
+      '# C\n\nwombatalpha and wombatbeta, both said here and nothing else.',
+    )
+    // The document that tells the two readings apart: it says wombatbeta, and phantom, which only the alpha clause forbids. Read clause by clause it is in through the beta clause; read as `alpha OR beta, and not phantom`, it was out before the fix.
+    const cross = await make('cross', '# D\n\nwombatbeta says phantom here.')
+    const idsFor = async (q: string): Promise<string[]> => {
+      const { status, body } = await getSearch(`q=${encodeURIComponent(q)}&${inCollection}`)
+      expect(status, q).toBe(200)
+      return (body as SearchResponse).results.map((r) => r.document.id).sort()
+    }
+    const sorted = (...ids: string[]) => ids.sort()
+
+    // The exclusion forbids phantom of the clause that asks for alpha only. The cross document says phantom and is in through the beta clause, which forbids nothing: before the fix it was left out, since the exclusion was asked of every clause at once.
+    expect(await idsFor('wombatalpha -phantom OR wombatbeta')).toEqual(sorted(beta, clean, cross))
+    // One clause: the exclusion is the clause's own, as it was before the fix too.
+    expect(await idsFor('wombatalpha -phantom')).toEqual([clean])
+    // Each clause with an exclusion of its own: alpha without phantom, or beta without dragon. The cross document is in through the second, although the first forbids a word it says.
+    expect(await idsFor('wombatalpha -phantom OR wombatbeta -dragon')).toEqual(sorted(clean, cross))
+    // PostgreSQL reads `a or -b` as `a OR (NOT b)`, each clause on its own: the alpha document says phantom but is in through its first clause.
+    expect(await idsFor('wombatalpha OR -phantom')).toEqual(sorted(alpha, beta, clean))
+    expect(await idsFor('wombatalpha OR -dragon')).toEqual(sorted(alpha, clean, cross))
+    // Clauses of exclusions alone, which read the same before the fix: without phantom, or without dragon, is every document that lacks at least one of them.
+    expect(await idsFor('-phantom OR -dragon')).toEqual(sorted(alpha, beta, clean, cross))
+    expect(await idsFor('-phantom')).toEqual(sorted(beta, clean))
+    // Counted as the page is.
+    const counted = await getSearch(
+      `q=${encodeURIComponent('wombatalpha -phantom OR wombatbeta')}&${inCollection}&count=true`,
+    )
+    expect((counted.body as SearchResponse).count).toBe(3)
+  })
+
+  test('a query of many or-clauses is answered within the time of the store, and one past the bound of what is ranked is a 400 (the second review of R1.10)', async () => {
+    // Clauses of two words drawn from one alphabet: the words repeat, so the query has few terms over all and many to rank. 66 such clauses of 12 words were under the bound of 40 terms, and given to `ts_headline` as 66 branches they were the death of the backend for its memory on a chunk of 400 tokens, every connection with it.
+    const letters = ['p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z']
+    const pairs: string[] = []
+    for (let i = 0; i < letters.length; i++) {
+      for (let j = i + 1; j < letters.length; j++) pairs.push(`${letters[i]} ${letters[j]}`)
+    }
+    // 55 clauses of two words. Under `simple` they are 11 terms over all and 110 to rank; under `english` the stopwords `s` and `t` drop out of the query, leaving 9 terms and 54 clauses. The service bounds the wider of the two readings, as it ranks.
+    const many = pairs.join(' OR ')
+    expect(many.length).toBeLessThanOrEqual(MAX_QUERY_LENGTH)
+    const terms = await database.db.transaction((tx) => readQueryTerms(tx, many))
+    expect(countLexemes(terms.simple)).toBe(11)
+    expect(countRankedLexemes(terms.simple)).toBe(110)
+    expect(countLexemes(terms.english)).toBe(9)
+    expect(countRankedLexemes(terms.english)).toBe(81)
+    const over = await getSearch(`q=${encodeURIComponent(many)}`)
+    expect(over.status).toBe(400)
+    expect((over.body as ProblemBody).errors).toEqual([
+      { path: 'query.q', message: TOO_MANY_RANKED_QUERY_TERMS },
+    ])
+
+    // Within the bound: 30 clauses, 60 to rank. A document with the words is found, its snippet marks them, and the answer comes in the time of a page.
+    const atBound = pairs.slice(0, 30).join(' OR ')
+    const id = await createForReview(
+      'applications/checkout/guide/many-clauses.md',
+      markdownDoc({
+        title: 'Many clauses',
+        summary: 'Holds the marker.',
+        body: '# Use\n\np q r s t u v w x y z, all the letters of the alphabet, with a markerclove.',
+      }),
+    )
+    const started = performance.now()
+    const page = await getSearch(`q=${encodeURIComponent(atBound)}`)
+    expect(page.status).toBe(200)
+    const elapsed = performance.now() - started
+    const body = page.body as SearchResponse
+    expect(body.results.map((r) => r.document.id)).toEqual([id])
+    expect(body.results[0]?.snippets[0]?.text).toContain('<mark>p</mark>')
+    // Before the fix the highlighting alone took 5 s for 20 clauses, and longer than the store lived for more.
+    expect(elapsed).toBeLessThan(2_000)
+
+    // A clause that repeats is ranked once: as many clauses of one word as the bound of length holds are one to rank, and served.
+    const copies = Math.floor((MAX_QUERY_LENGTH + 4) / 'markerclove OR '.length)
+    const repeated = Array.from({ length: copies }, () => 'markerclove').join(' OR ')
+    expect(repeated.length).toBeLessThanOrEqual(MAX_QUERY_LENGTH)
+    expect(copies).toBeGreaterThan(30)
+    const repeatedTerms = await database.db.transaction((tx) => readQueryTerms(tx, repeated))
+    expect(countRankedLexemes(repeatedTerms.english)).toBe(1)
+    const again = await getSearch(`q=${encodeURIComponent(repeated)}`)
+    expect(again.status).toBe(200)
+    expect((again.body as SearchResponse).results.map((r) => r.document.id)).toEqual([id])
   })
 
   test('makes a 50 KB document keyword-searchable within 10 s of the acknowledged write at p95 (FR-S7)', async () => {

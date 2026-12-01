@@ -1,8 +1,11 @@
 import { describe, expect, test } from 'bun:test'
 import {
   clauseText,
+  clauseTexts,
   countLexemes,
+  countRankedLexemes,
   eitherOf,
+  forbiddenText,
   type Lexeme,
   parseWebsearchTsquery,
 } from '../../src/storage/db/tsquery'
@@ -133,6 +136,34 @@ describe('the reader of a tsquery', () => {
     })
   })
 
+  test('reads a phrase in parentheses behind any number of negations (the second review of R1.10)', () => {
+    // The store sets a phrase in parentheses whenever a `!` stands before it, whatever their number, and not only when one remains. The reader took the parentheses for a negated phrase alone, so `--"a b"` was a fault of the service and the route a 500.
+    // --"a b" under simple: two negations cancel
+    expect(read("!!( 'a' <-> 'b' )")).toEqual({
+      clauses: [[phrase(['a', 'b'], 1)]],
+      positive: [phrase(['a', 'b'], 1)],
+      forbidden: [],
+    })
+    // ----"a b": four cancel too
+    expect(read("!!!!( 'a' <-> 'b' )").positive).toEqual([phrase(['a', 'b'], 1)])
+    // --foo-bar under english and simple: the word is a phrase of three lexemes
+    expect(read("!!( 'foo-bar' <-> 'foo' <-> 'bar' )").positive).toEqual([
+      phrase(['foo-bar', 'foo', 'bar'], 1, 1),
+    ])
+    // - - "a b": minuses apart make the same two negations
+    expect(read("!!( 'a' <-> 'b' )").clauses).toEqual([[phrase(['a', 'b'], 1)]])
+    // An odd number still reads as a negation, in parentheses as before.
+    expect(read("!!!( 'a' <-> 'b' )")).toEqual({
+      clauses: [[not(phrase(['a', 'b'], 1))]],
+      positive: [],
+      forbidden: [phrase(['a', 'b'], 1)],
+    })
+    // Written back as the store prints a positive phrase: bare.
+    expect(clauseText({ terms: [phrase(['a', 'b'], 1)] })).toBe("('a' <-> 'b')")
+    // Parentheses are still refused around a term that carries no negation: the store prints none there.
+    expect(parseWebsearchTsquery("('foo' <-> 'bar')")).toBeUndefined()
+  })
+
   test('reads a lexeme that holds a quote, doubled as the store prints it', () => {
     // it's under simple
     expect(read("'it' <-> 's'")).toEqual({
@@ -202,5 +233,44 @@ describe('the reader of a tsquery', () => {
   test('writes the forbidden terms as a disjunction, each term on its own', () => {
     expect(eitherOf([word('a'), phrase(['b', 'c'], 3)])).toBe("('a') | ('b' <3> 'c')")
     expect(eitherOf([])).toBe('')
+    // The forbidden terms are the clause's own: what the clause excludes, with the negation taken off.
+    expect(forbiddenText({ terms: [word('a'), not(word('x'))] })).toBe("('x')")
+    expect(
+      forbiddenText({ terms: [not(phrase(['c', 'd'], 2)), not(word('e')), not(word('e'))] }),
+    ).toBe("('c' <2> 'd') | ('e')")
+    expect(forbiddenText({ terms: [word('a')] })).toBe('')
+  })
+
+  test('gives the clauses to score, each once, and counts the terms they rank (the second review of R1.10)', () => {
+    /** The query as read, refusing the test if the reader does not read it. */
+    const parsed = (text: string) => {
+      const query = parseWebsearchTsquery(text)
+      if (query === undefined) throw new Error(`the reader did not read ${text}`)
+      return query
+    }
+    // b OR b OR b: a clause that repeats is scored once, whatever the number of times.
+    expect(clauseTexts(parsed("'b' | 'b' | 'b'"))).toEqual(["('b')"])
+    // a b OR a b: the same for a clause of two words.
+    expect(clauseTexts(parsed("'a' & 'b' | 'a' & 'b'"))).toEqual(["('a') & ('b')"])
+    // Two clauses that ask for different things are two.
+    expect(clauseTexts(parsed("'a' & 'b' | 'c' & 'd'"))).toEqual(["('a') & ('b')", "('c') & ('d')"])
+    // A clause of exclusions alone asks for nothing, and is left out.
+    expect(clauseTexts(parsed("!'x' | 'a' & 'b'"))).toEqual(["('a') & ('b')"])
+    expect(clauseTexts(parsed("!'x'"))).toEqual([])
+    // A term that repeats inside a clause is asked for once: `b c b c b c` is `b & c`.
+    const repeatedTerms = parsed("'b' & 'c' & 'b' & 'c'").clauses[0]
+    expect(repeatedTerms === undefined ? 'no clause' : clauseText(repeatedTerms)).toBe(
+      "('b') & ('c')",
+    )
+    // What is ranked: the positive terms of every clause that asks for something, a clause that repeats once. 66 clauses of two words made of 12 words are 132 to rank, where the query has 12 terms over all.
+    const ranked = (text: string) => countRankedLexemes(parsed(text))
+    expect(ranked("'a' & 'b' | 'c' & 'd'")).toBe(4)
+    expect(ranked("'b' | 'b' | 'b'")).toBe(1)
+    expect(ranked("'a' & 'b' & 'a'")).toBe(2)
+    expect(ranked("!'x' | 'a' & 'b'")).toBe(2)
+    expect(ranked("!'x'")).toBe(0)
+    expect(ranked('')).toBe(0)
+    // A phrase counts by its words, and its exclusion by none.
+    expect(ranked("'a' <-> 'b' <-> 'c' | 'd' & !'e'")).toBe(4)
   })
 })

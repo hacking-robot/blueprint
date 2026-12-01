@@ -2,6 +2,7 @@ import { problems } from '../../domain/problems'
 import {
   DEFAULT_SEARCH_LIMIT,
   MAX_QUERY_TERMS,
+  MAX_RANKED_QUERY_TERMS,
   NOT_A_SEARCH_CURSOR,
   type SearchQuery,
   type SearchResponse,
@@ -9,12 +10,13 @@ import {
   searchFilterIn,
   searchPositionIn,
   TOO_MANY_QUERY_TERMS,
+  TOO_MANY_RANKED_QUERY_TERMS,
 } from '../../domain/search'
 import { keywordSearch } from '../../search/keyword'
 import type { Database } from '../../storage/db/index'
 import { collectionIdsIn } from '../../storage/db/listing'
 import { readQueryTerms } from '../../storage/db/search'
-import { countLexemes } from '../../storage/db/tsquery'
+import { countLexemes, countRankedLexemes } from '../../storage/db/tsquery'
 
 /**
  * The search service (prd.md, FR-S1, FR-S4, FR-S7; architecture.md, D-08,
@@ -61,11 +63,20 @@ export function createSearchService(deps: SearchDependencies): SearchService {
 
       const limit = query.limit ?? DEFAULT_SEARCH_LIMIT
       return deps.database.db.transaction(async (tx) => {
-        // The terms as the store reads them under each configuration, read in the snapshot of the request. A document is indexed under one of the two (D-08), so the wider reading is what the store is asked to rank: it is what is bounded (MAX_QUERY_TERMS).
+        // The terms as the store reads them under each configuration, read in the snapshot of the request. A document is indexed under one of the two (D-08), so the wider reading is what the store is asked to rank: it is what is bounded (MAX_QUERY_TERMS over all, MAX_RANKED_QUERY_TERMS over the clauses).
         const terms = await readQueryTerms(tx, trimmed)
         const widest = Math.max(countLexemes(terms.english), countLexemes(terms.simple))
         if (widest > MAX_QUERY_TERMS) {
           throw problems.requestValidation([{ path: 'query.q', message: TOO_MANY_QUERY_TERMS }])
+        }
+        const mostRanked = Math.max(
+          countRankedLexemes(terms.english),
+          countRankedLexemes(terms.simple),
+        )
+        if (mostRanked > MAX_RANKED_QUERY_TERMS) {
+          throw problems.requestValidation([
+            { path: 'query.q', message: TOO_MANY_RANKED_QUERY_TERMS },
+          ])
         }
         const collectionIds =
           filter.collections === undefined

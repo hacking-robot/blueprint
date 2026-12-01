@@ -59,6 +59,19 @@ export const MAX_QUERY_TERMS = 40
 
 export const TOO_MANY_QUERY_TERMS = `has more than ${MAX_QUERY_TERMS} terms, a phrase counted by its words. Send fewer`
 
+/**
+ * The most terms a query may ask the store to rank: the terms of every clause
+ * that asks for something, added over the clauses, a clause that repeats
+ * counted once. A chunk is scored by one `ts_rank_cd` for each clause, and the
+ * time of each grows with the square of the width of its tsquery, so a query
+ * within `MAX_QUERY_TERMS` over all was still more work than one at it: 66
+ * clauses of two words made of 12 words were 132 terms to rank (the second
+ * review of R1.10).
+ */
+export const MAX_RANKED_QUERY_TERMS = 60
+
+export const TOO_MANY_RANKED_QUERY_TERMS = `asks for its terms in more combinations than the store ranks: more than ${MAX_RANKED_QUERY_TERMS} terms over all its or-clauses. Send fewer`
+
 /** How many matching documents a search page holds by default, and at most. */
 export const DEFAULT_SEARCH_LIMIT = 20
 export const MAX_SEARCH_LIMIT = 100

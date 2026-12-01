@@ -357,6 +357,8 @@ Content-Type: application/json
 
 An exclusion is asked of the whole document, not of one passage of it: a document is left out when the excluded term, or the excluded phrase, stands anywhere in it. A document that says `reconciliation` in one section and `suspense` in another is not returned for `reconciliation -suspense`. A query made of exclusions alone, as `-suspense`, returns every document that does not say the term, each with `score` 0 and an excerpt without highlights.
 
+An exclusion belongs to the part of the query it is written in, where `or` divides the query, as PostgreSQL reads it: `reconciliation -fraud or suspense` asks for a document about reconciliation that does not say `fraud`, or any document about suspense. A document that says `suspense` and `fraud` is returned, since the exclusion is not asked of the second part.
+
 ## 4. Lifecycle and listing filters
 
 When neither `lifecycle` nor `status` is sent, search applies `lifecycle=active`, which selects `draft`, `in-review` and `approved` documents and hides `rejected`, `withdrawn`, `superseded` and `deprecated` ones.
@@ -665,6 +667,8 @@ Content-Type: application/problem+json
   "request_id": "<terms.request.id>"
 }
 ```
+
+A query is also bounded by the work it asks of the store, and not by its terms alone: parts joined by `or` each ask for their own terms, and a term may repeat from one part to the next. The terms the store is asked to rank, counted over the parts that ask for something, a part that repeats counted once, may be at most 60. A query over that bound is a 400 about `query.q` that says so, in other words than the one above.
 
 A cursor is bound to the `q` and `mode` that produced it; sending it with a different query is a 400:
 

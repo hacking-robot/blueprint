@@ -10,7 +10,8 @@
  * A negated term cannot be matched against one chunk: a document is excluded
  * when any of its chunks holds the term. So the positive terms of a clause are
  * matched chunk by chunk, and the negated ones are asked of the document
- * (search.ts).
+ * (search.ts). An exclusion is the clause's own: `a -x or b -y` asks for `a`
+ * without `x`, or for `b` without `y`, as PostgreSQL reads it.
  */
 
 /**
@@ -54,6 +55,17 @@ function once<T extends Lexeme>(terms: readonly T[]): T[] {
   return terms.filter((term, index) => terms.findIndex((other) => sameTerm(term, other)) === index)
 }
 
+/** The positive terms of a clause, each once: what a chunk is asked for. */
+const positiveOf = (clause: Clause): Lexeme[] => once(clause.terms.filter((term) => !term.negated))
+
+/** The negated terms of a clause, each once and with the negation taken off: what the document may not hold for the clause to hold. */
+const forbiddenOf = (clause: Clause): Lexeme[] =>
+  once(
+    clause.terms
+      .filter((term) => term.negated)
+      .map(({ words, gaps }) => ({ words, gaps, negated: false })),
+  )
+
 /**
  * Reads one term as the store prints it: `'word'`, a phrase as `'a' <-> 'b'`
  * or, when negated, `!( 'a' <-> 'b' )`, or the negation of either, one or more
@@ -66,16 +78,17 @@ function readTerm(raw: string): Lexeme | undefined {
   let text = raw.trim()
   let negated = false
   // The negation prefix as the store prints it: `!` before a word, `!( ... )` around a phrase.
+  // Whether the store wrote a `!` before the term at all, whatever their number.
+  const carriedNegation = text.startsWith('!')
   while (text.startsWith('!')) {
     negated = !negated
     text = text.slice(1).trim()
   }
-  // A negated phrase stands in parentheses; a positive one stands bare at the top of a clause. The parentheses are read as both or neither: the store prints no term with one of them alone (the unit test of the reader found a lone one read). The operator between the words is `<->`, or `<N>` when the stemmer dropped a word between them (`"foo the bar"` under `english`).
+  // A phrase that carries a negation stands in parentheses, whatever the number of `!` before it: the store prints `!!( 'a' <-> 'b' )` for `--"a b"`, whose two negations cancel (the second review of R1.10: the reader took such a query for a fault of the service, and the route was a 500). A phrase that carries none stands bare at the top of a clause. The parentheses are read as both or neither: the store prints no term with one of them alone (the unit test of the reader found a lone one read). The operator between the words is `<->`, or `<N>` when the stemmer dropped a word between them (`"foo the bar"` under `english`).
   const bare = /^((?:'[^']*(?:''[^']*)*'\s*(?:<->|<\d+>)\s*)*'[^']*(?:''[^']*)*')$/.exec(text)
   const parenthesised =
     /^\(\s*((?:'[^']*(?:''[^']*)*'\s*(?:<->|<\d+>)\s*)*'[^']*(?:''[^']*)*')\s*\)$/.exec(text)
-  // The parentheses are the store's only around a negated phrase, so they are read only for one.
-  const inner = bare?.[1] ?? (negated ? parenthesised?.[1] : undefined)
+  const inner = (carriedNegation ? parenthesised?.[1] : undefined) ?? bare?.[1]
   if (inner === undefined) return undefined
   const words: string[] = []
   const gaps: number[] = []
@@ -122,12 +135,8 @@ export function parseWebsearchTsquery(text: string): ParsedTerms | undefined {
   }
   return {
     clauses,
-    positive: once(clauses.flatMap((clause) => clause.terms.filter((term) => !term.negated))),
-    forbidden: once(
-      clauses
-        .flatMap((clause) => clause.terms.filter((term) => term.negated))
-        .map(({ words, gaps }) => ({ words, gaps, negated: false })),
-    ),
+    positive: once(clauses.flatMap(positiveOf)),
+    forbidden: once(clauses.flatMap(forbiddenOf)),
   }
 }
 
@@ -156,17 +165,61 @@ export function eitherOf(terms: readonly Lexeme[]): string {
 }
 
 /**
- * The tsquery text of a clause: its positive terms joined by `and`. Empty when
+ * The tsquery text of a clause: its positive terms joined by `and`, each once. Empty when
  * the clause has none, as a clause of exclusions alone asks for nothing.
  */
 export function clauseText(clause: Clause): string {
-  return clause.terms
-    .filter((term) => !term.negated)
+  return positiveOf(clause)
     .map((term) => `(${textOf(term)})`)
     .join(' & ')
 }
 
-/** How many lexemes the terms of a query hold, phrases counted by their words (MAX_QUERY_TERMS). */
+/**
+ * The tsquery text of the negated terms of a clause as a disjunction, the
+ * negation taken off: what the document may not hold for the clause to hold.
+ * Empty when the clause excludes nothing.
+ */
+export function forbiddenText(clause: Clause): string {
+  return eitherOf(forbiddenOf(clause))
+}
+
+/**
+ * How many lexemes the terms of a query hold, phrases counted by their words
+ * and a term that repeats once (`MAX_QUERY_TERMS`).
+ */
 export function countLexemes(parsed: ParsedTerms): number {
   return [...parsed.positive, ...parsed.forbidden].reduce((sum, term) => sum + term.words.length, 0)
+}
+
+/**
+ * The clauses that ask for something, each once: two that ask for the same
+ * terms are one, whatever the order they ask in or how many times they repeat
+ * in the query. A chunk is scored by one `ts_rank_cd` for each.
+ */
+function scoredClauses(parsed: ParsedTerms): Clause[] {
+  const seen = new Set<string>()
+  return parsed.clauses.filter((clause) => {
+    const text = clauseText(clause)
+    if (text === '' || seen.has(text)) return false
+    seen.add(text)
+    return true
+  })
+}
+
+/** The tsquery texts of the clauses a chunk is scored by (`scoredClauses`). */
+export function clauseTexts(parsed: ParsedTerms): string[] {
+  return scoredClauses(parsed).map(clauseText)
+}
+
+/**
+ * How many terms the store is asked to rank: the positive terms of each
+ * clause it is scored by, a phrase counted by its words. `ts_rank_cd` runs
+ * once per clause, and its time grows with the square of the width of its
+ * tsquery, so this is what bounds the work of a page.
+ */
+export function countRankedLexemes(parsed: ParsedTerms): number {
+  return scoredClauses(parsed).reduce(
+    (sum, clause) => sum + positiveOf(clause).reduce((n, term) => n + term.words.length, 0),
+    0,
+  )
 }

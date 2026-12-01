@@ -10,7 +10,14 @@ import { type DocumentRecord, toDocumentRecord } from './documents'
 import type { Executor } from './index'
 import { type ListingWhere, listingConditions } from './listing'
 import { documentChunks, documents } from './schema'
-import { clauseText, eitherOf, type ParsedTerms, parseWebsearchTsquery } from './tsquery'
+import {
+  clauseText,
+  clauseTexts,
+  eitherOf,
+  forbiddenText,
+  type ParsedTerms,
+  parseWebsearchTsquery,
+} from './tsquery'
 
 /**
  * Keyword search queries in PostgreSQL (prd.md, FR-S1, FR-S4, FR-I4;
@@ -58,38 +65,48 @@ const CONFIG = sql<string>`lower(split_part(${documents.language}, '-', 1))`
 
 /**
  * The condition of a chunk that matches one configuration of the terms
- * (architecture.md, section 9.4).
+ * (architecture.md, section 9.4): at least one clause holds of the document
+ * through this chunk.
  *
- * The positive clauses are asked of the chunk, each as a tsquery built from
- * its terms and sent as one parameter. The negated terms are not asked of the
- * chunk but of the document: a document is excluded when any of its chunks
- * holds a forbidden term, which a chunk that holds none of them cannot say.
- * Before the review of R1.10 the negation was asked of each chunk alone, and
- * `reconciliation -fraud` returned a document whose second chunk said `fraud`.
+ * Each clause is asked as PostgreSQL reads it. Its positive terms are asked of
+ * the chunk, as a tsquery built from its terms and sent as one parameter; its
+ * negated terms are not asked of the chunk but of the document: the clause
+ * excludes a document when any of its chunks holds a forbidden term, which a
+ * chunk that holds none of them cannot say. Before the review of R1.10 the
+ * negation was asked of each chunk alone, and `reconciliation -fraud` returned
+ * a document whose second chunk said `fraud`. Before the second review every
+ * exclusion of the query was asked of every clause, so `a -x or b` found no
+ * document that said `b` and `x`, although its second clause forbids nothing:
+ * PostgreSQL finds it.
  *
- * A query of exclusions alone has no positive clause: then every chunk of a
- * document that holds none of the forbidden terms matches, at the score 0
+ * A clause of exclusions alone asks for nothing: then every chunk of a
+ * document that holds none of its forbidden terms matches, at the score 0
  * that `ts_rank_cd` gives a negation. A query that neither asks for nor
  * forbids anything, as a stopword of English alone (`before`), matches
  * nothing: before this was told apart, it matched every chunk (found by the
  * integration tests of R1.10 in its review).
  */
 function matchesOf(terms: ParsedTerms): SQL {
-  // The clauses that ask for something, each as the tsquery of its positive terms.
-  const clauses = terms.clauses.map((clause) => clauseText(clause)).filter((text) => text !== '')
-  const positive = clauses.map((text) => sql`(${documentChunks.searchVector} @@ ${text}::tsquery)`)
-  if (positive.length === 0 && terms.forbidden.length === 0) return sql`false`
-  const matches = positive.length === 0 ? sql`true` : sql`(${sql.join(positive, sql.raw(' or '))})`
-  if (terms.forbidden.length === 0) return matches
-  const forbidden = eitherOf(terms.forbidden)
-  // The chunks of the same document that hold a forbidden term: the table joined to itself under a name of its own. Written out: Drizzle's `alias()` renders as the name alone in a `from` written with `sql`, which names a table that does not exist (found by the review of R1.10).
-  return sql`(${matches}
-    and not exists (
-      select 1 from "document_chunks" as "excluded"
-      where "excluded"."document_id" = ${documents.id}
-        and "excluded"."revision" = ${documents.currentRevision}
-        and "excluded"."search_vector" @@ ${forbidden}::tsquery
-    ))`
+  const ofClause = terms.clauses.map((clause) => {
+    const positive = clauseText(clause)
+    const forbidden = forbiddenText(clause)
+    // A clause that neither asks for nor forbids anything holds of nothing.
+    if (positive === '' && forbidden === '') return sql`false`
+    const asks =
+      positive === '' ? sql`true` : sql`(${documentChunks.searchVector} @@ ${positive}::tsquery)`
+    if (forbidden === '') return asks
+    // The chunks of the same document that hold a forbidden term: the table joined to itself under a name of its own. Written out: Drizzle's `alias()` renders as the name alone in a `from` written with `sql`, which names a table that does not exist (found by the review of R1.10).
+    return sql`(${asks}
+      and not exists (
+        select 1 from "document_chunks" as "excluded"
+        where "excluded"."document_id" = ${documents.id}
+          and "excluded"."revision" = ${documents.currentRevision}
+          and "excluded"."search_vector" @@ ${forbidden}::tsquery
+      ))`
+  })
+  const [first, ...rest] = ofClause
+  if (first === undefined) return sql`false`
+  return rest.length === 0 ? first : sql`(${sql.join([first, ...rest], sql.raw(' or '))})`
 }
 
 /**
@@ -217,29 +234,28 @@ export async function loadDocumentsByIds(
 }
 
 /**
- * The tsquery text of the positive clauses of a query under each
- * configuration, the clauses joined by `or`: what a chunk is highlighted
- * with. The empty tsquery for a query of exclusions alone, which highlights
- * nothing: the cascade of the service then gives an unhighlighted excerpt.
+ * The tsquery text of the positive terms of the query under each
+ * configuration, as one disjunction: what a chunk is highlighted with. It is
+ * the terms and not the clauses, because `ts_headline` marks the words that
+ * match and reads no clause: a word of any clause is marked, as it was when
+ * each clause was a branch of its own. And it is bounded where the clauses are
+ * not: a query of 66 clauses made of 12 words, within the bound of terms, was
+ * given to `ts_headline` as 66 branches, and the backend was killed for its
+ * memory on a chunk of 400 tokens (the second review of R1.10). The flat
+ * disjunction of at most 40 terms takes under a millisecond.
+ *
+ * The empty tsquery for a query of exclusions alone, which highlights nothing:
+ * the cascade of the service then gives an unhighlighted excerpt.
  */
 function highlightTexts(terms: QueryTerms): { english: string; simple: string } {
-  const of = (parsed: ParsedTerms): string => {
-    const clauses = parsed.clauses
-      .map((clause) => clauseText(clause))
-      .filter((text) => text !== '')
-      .map((text) => `(${text})`)
-    // An empty text casts to the empty tsquery, which highlights nothing. `null` did not cast (the review of R1.10: a query of exclusions alone was a 500).
-    return clauses.length === 0 ? '' : clauses.join(' | ')
-  }
-  return { english: of(terms.english), simple: of(terms.simple) }
+  return { english: eitherOf(terms.english.positive), simple: eitherOf(terms.simple.positive) }
 }
 
-/** The best score of a chunk under a configuration, as the page query scores it. */
+/** The clauses a chunk is scored by, each once: one `ts_rank_cd` for each, the best winning. */
 function chunkScoreOf(parsed: ParsedTerms): SQL {
-  const scored = parsed.clauses
-    .map((clause) => clauseText(clause))
-    .filter((text) => text !== '')
-    .map((text) => sql`ts_rank_cd(${documentChunks.searchVector}, ${text}::tsquery)`)
+  const scored = clauseTexts(parsed).map(
+    (text) => sql`ts_rank_cd(${documentChunks.searchVector}, ${text}::tsquery)`,
+  )
   return scored.length === 0
     ? sql`0::double precision`
     : sql`greatest(${sql.join(scored, sql.raw(', '))})`
