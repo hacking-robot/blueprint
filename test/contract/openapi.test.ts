@@ -275,7 +275,7 @@ describe('the reference', () => {
       }
     }
     // Every operation with an example of its answer: a 204 is its own example and adds none.
-    expect(checked).toBe(26)
+    expect(checked).toBe(27)
   })
 
   test('answers the multipart example with the shape of the answer when it is sent as multipart', async () => {

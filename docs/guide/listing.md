@@ -767,4 +767,4 @@ Content-Type: application/problem+json
 
 ## Where to go from here
 
-The [documents](documents.md) page says how a document is created and read, the [versions](versions.md) page how it is changed, and [Move, rename, delete and restore](lifecycle.md) what a deletion keeps. Keyword search, which takes the same filters, comes to this guide with its release.
+The [documents](documents.md) page says how a document is created and read, the [versions](versions.md) page how it is changed, and [Move, rename, delete and restore](lifecycle.md) what a deletion keeps. [Search](search.md) covers keyword search, which takes the same filters.

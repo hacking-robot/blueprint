@@ -11,6 +11,7 @@ import {
 } from '../../src/services/collection/service'
 import { createDocumentService, type DocumentService } from '../../src/services/document/service'
 import { createJobService } from '../../src/services/job/service'
+import { createSearchService } from '../../src/services/search/service'
 import { blobKey } from '../../src/storage/blob/keys'
 import { S3BlobStore } from '../../src/storage/blob/s3'
 import { createS3Client } from '../../src/storage/blob/s3-client'
@@ -164,6 +165,7 @@ describe('moving, deleting and restoring a document against PostgreSQL and the o
       collections,
       documents: service,
       jobs: createJobService({ database }),
+      search: createSearchService({ database }),
       verifyPassword: (name, password) =>
         (name === 'alice' && password === 'alice-password') ||
         (name === 'bob' && password === 'bob-password'),

@@ -87,7 +87,9 @@ export function listingConditions({ filter, collectionIds }: ListingWhere): SQL 
   if (filter.path !== undefined) conditions.push(under(filter.path))
   if (filter.types !== undefined) conditions.push(inArray(documents.type, [...filter.types]))
   if (filter.statuses !== undefined) {
-    conditions.push(inArray(documents.status, [...filter.statuses]))
+    conditions.push(
+      filter.statuses.length === 0 ? sql`false` : inArray(documents.status, [...filter.statuses]),
+    )
   }
   if (filter.stages !== undefined) conditions.push(inArray(documents.stage, [...filter.stages]))
   if (filter.milestones !== undefined) {

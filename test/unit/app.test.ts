@@ -234,6 +234,7 @@ describe('the documentation routes', () => {
         '/v1/documents/{id}/versions/{n}/content',
         '/v1/openapi.json',
         '/v1/resolve',
+        '/v1/search',
         '/v1/whoami',
       ].sort(),
     )
@@ -264,6 +265,9 @@ describe('the documentation routes', () => {
         'ResolvedDocument',
         'RestoreDocumentRequest',
         'RevertDocumentRequest',
+        'SearchResponse',
+        'SearchResult',
+        'SearchSnippet',
         'SingleCollection',
         'SingleDocument',
         'SingleVersion',

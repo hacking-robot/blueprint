@@ -1,0 +1,1147 @@
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { PostgreSqlContainer, type StartedPostgreSqlContainer } from '@testcontainers/postgresql'
+import { eq, sql } from 'drizzle-orm'
+import { pino } from 'pino'
+import { createApp } from '../../src/app'
+import type { Principal } from '../../src/domain/auth/principal'
+import { cursorOf } from '../../src/domain/cursor'
+import {
+  NOT_A_SEARCH_CURSOR,
+  type SearchResponse,
+  searchCursorAfter,
+} from '../../src/domain/search'
+import { createDeriveThread, type Derive } from '../../src/indexing/derive-thread'
+import { createWorker, type Worker } from '../../src/indexing/worker'
+import { type AuthService, createAuthService } from '../../src/services/auth/service'
+import {
+  type CollectionService,
+  createCollectionService,
+} from '../../src/services/collection/service'
+import { createDocumentService, type DocumentService } from '../../src/services/document/service'
+import { createJobService } from '../../src/services/job/service'
+import { createSearchService } from '../../src/services/search/service'
+import { S3BlobStore } from '../../src/storage/blob/s3'
+import { createS3Client } from '../../src/storage/blob/s3-client'
+import { createDatabase, type Database } from '../../src/storage/db'
+import { runMigrations } from '../../src/storage/db/migrate'
+import { documents as documentsTable, jobs as jobsTable } from '../../src/storage/db/schema'
+import { searchDocumentsStatement } from '../../src/storage/db/search'
+import { PUBLIC_BASE_URL, READY, RETENTION_DELETED_DAYS } from '../helpers/app'
+import { basicCredentials } from '../helpers/auth'
+import { pdfFile } from '../helpers/binary-files'
+import {
+  LOCAL_S3_CREDENTIALS,
+  LOCAL_S3_REGION,
+  type LocalObjectStore,
+  startRustFS,
+} from '../helpers/containers'
+
+const LIMIT = 2 * 1024 * 1024
+const alice: Principal = { kind: 'human', name: 'alice' }
+const asAlice = { Authorization: basicCredentials('alice', 'alice-password') }
+const encode = (text: string) => new TextEncoder().encode(text)
+
+interface ProblemBody {
+  status: number
+  detail?: string
+  errors?: { path: string; message: string }[]
+}
+
+/** Builds a valid Markdown document with frontmatter for search tests. */
+function markdownDoc(options: {
+  title: string
+  type?: 'prd' | 'runbook' | 'adr' | 'guide'
+  status?:
+    | 'draft'
+    | 'in-review'
+    | 'approved'
+    | 'rejected'
+    | 'withdrawn'
+    | 'superseded'
+    | 'deprecated'
+  stage?: 'not-started' | 'in-progress' | 'implemented' | 'deferred' | 'abandoned'
+  collection?: string
+  owners?: string[]
+  tags?: string[]
+  labels?: Record<string, string>
+  classification?: 'public' | 'internal' | 'confidential' | 'restricted'
+  milestone?: string
+  language?: string
+  summary?: string
+  supersededBy?: string
+  body: string
+}): string {
+  const type = options.type ?? 'runbook'
+  const collection = options.collection ?? 'applications/checkout'
+  const lines = [
+    '---',
+    'schema_version: 1',
+    `title: ${JSON.stringify(options.title)}`,
+    `type: ${type}`,
+    `status: ${options.status ?? 'approved'}`,
+    `collection: ${collection}`,
+    `owners: [${(options.owners ?? ['payments-platform']).join(', ')}]`,
+    'authors: [alice]',
+  ]
+  if (options.stage !== undefined) lines.push(`stage: ${options.stage}`)
+  if (options.tags !== undefined && options.tags.length > 0) {
+    lines.push(`tags: [${options.tags.join(', ')}]`)
+  }
+  if (options.labels !== undefined && Object.keys(options.labels).length > 0) {
+    lines.push('labels:')
+    for (const [k, v] of Object.entries(options.labels)) {
+      lines.push(`  ${k}: ${JSON.stringify(v)}`)
+    }
+  }
+  if (options.classification !== undefined) lines.push(`classification: ${options.classification}`)
+  if (options.milestone !== undefined) lines.push(`milestone: ${JSON.stringify(options.milestone)}`)
+  if (options.language !== undefined) lines.push(`language: ${options.language}`)
+  if (options.summary !== undefined) lines.push(`summary: ${JSON.stringify(options.summary)}`)
+  if (options.supersededBy !== undefined) lines.push(`superseded_by: ${options.supersededBy}`)
+  if (type === 'runbook') lines.push('runbook: {}')
+  else if (type === 'prd') lines.push('prd:\n  priority: P1')
+  else if (type === 'adr')
+    lines.push('adr:\n  date: 2026-11-25\n  decision_makers: [payments-platform]')
+  else lines.push('guide: {}')
+  lines.push('---', '', options.body)
+  return lines.join('\n')
+}
+
+/** Builds a Markdown document of approximately `targetBytes` containing a unique searchable marker. */
+function fiftyKbDocument(title: string, marker: string): string {
+  const section = (n: number) =>
+    [
+      `## Section ${n}: settlement step ${n}`,
+      '',
+      `Step ${n} validates ledger entries, verifies idempotency keys, and checks reconciliation checkpoints across payment batches.`,
+      `When batch ${n} completes, the settlement worker records the checksum and advances the cursor safely.`,
+      '',
+    ].join('\n')
+  const parts: string[] = [`# ${title}`, '', `Marker token for indexing check: ${marker}.`, '']
+  let n = 1
+  while (parts.join('\n').length < 50 * 1024) {
+    parts.push(section(n++))
+  }
+  return markdownDoc({
+    title,
+    type: 'runbook',
+    status: 'approved',
+    summary: `Fifty kilobyte runbook carrying ${marker}.`,
+    body: parts.join('\n'),
+  })
+}
+
+/** Walks every node of a PostgreSQL JSON `EXPLAIN` plan. */
+function planNodes(plan: unknown): Record<string, unknown>[] {
+  if (typeof plan !== 'object' || plan === null) return []
+  const node = plan as Record<string, unknown>
+  const children = Array.isArray(node.Plans) ? node.Plans.flatMap(planNodes) : []
+  return [node, ...children]
+}
+
+describe('keyword search against PostgreSQL, RustFS and the worker (R1.10)', () => {
+  let container: StartedPostgreSqlContainer
+  let store: LocalObjectStore
+  let database: Database
+  let blobs: S3BlobStore
+  let auth: AuthService
+  let collections: CollectionService
+  let documents: DocumentService
+  let app: ReturnType<typeof createApp>
+  let derive: Derive
+  const logger = pino({ level: 'silent' })
+  let requestCounter = 0
+  const nextRequest = () => `req_search_${++requestCounter}`
+
+  let searchOnlyToken: string
+  let readOnlyToken: string
+  let deleteToken: string
+
+  const drainQueue = async () => {
+    const worker = createWorker({
+      database,
+      blobs,
+      derive,
+      logger,
+      limits: { timeoutMs: 30_000, memoryLimitBytes: 2048 * 1024 * 1024 },
+      pollMs: 25,
+    })
+    await worker.run({ untilEmpty: true })
+  }
+
+  const getSearch = async (
+    queryString: string,
+    headers: Record<string, string> = asAlice,
+  ): Promise<{ status: number; body: SearchResponse | ProblemBody }> => {
+    const response = await app.request(`/v1/search?${queryString}`, { headers })
+    return {
+      status: response.status,
+      body: (await response.json()) as SearchResponse | ProblemBody,
+    }
+  }
+
+  const searchPaths = async (queryString: string): Promise<string[]> => {
+    const { status, body } = await getSearch(queryString)
+    expect(status, queryString).toBe(200)
+    return (body as SearchResponse).results.map((r) => r.document.path)
+  }
+
+  // Document ids created in the shared corpus for syntax, ranking, snippet, filter, and pagination checks.
+  let docReconcileId = ''
+  let docBodyOnlyId = ''
+  let docMultiSectionId = ''
+  let docTitleOnlyMultiId = ''
+  let docFrenchId = ''
+  let docPdfId = ''
+  let docHtmlCodeId = ''
+  let docDeletedId = ''
+
+  beforeAll(async () => {
+    const [pgContainer, s3] = await Promise.all([
+      new PostgreSqlContainer('pgvector/pgvector:0.8.7-pg18-trixie').start(),
+      startRustFS(),
+    ])
+    container = pgContainer
+    store = s3
+    database = createDatabase(container.getConnectionUri(), logger)
+    await runMigrations(database.pool)
+    blobs = new S3BlobStore({
+      client: createS3Client({
+        endpoint: store.endpoint,
+        region: LOCAL_S3_REGION,
+        accessKeyId: LOCAL_S3_CREDENTIALS.accessKeyId,
+        secretAccessKey: LOCAL_S3_CREDENTIALS.secretAccessKey,
+        forcePathStyle: true,
+        checksumMode: 'WHEN_SUPPORTED',
+      }),
+      bucket: 'blueprint-search-test',
+      region: LOCAL_S3_REGION,
+      logger,
+    })
+    await blobs.ensureBucket()
+
+    auth = createAuthService({ database, logger })
+    collections = createCollectionService({ database })
+    documents = createDocumentService({
+      database,
+      blobs,
+      documentBytes: LIMIT,
+      retentionDeletedDays: RETENTION_DELETED_DAYS,
+      logger,
+    })
+    derive = createDeriveThread()
+    app = createApp({
+      role: 'all',
+      logger,
+      readiness: { check: async () => READY },
+      auth,
+      collections,
+      documents,
+      jobs: createJobService({ database }),
+      search: createSearchService({ database }),
+      verifyPassword: (name, password) => name === 'alice' && password === 'alice-password',
+      documentBytes: LIMIT,
+      publicBaseUrl: PUBLIC_BASE_URL,
+    })
+
+    // Service clients with different scopes.
+    searchOnlyToken = (
+      await auth.createClient({ name: 'search-only', scopes: ['search'] }, alice, nextRequest())
+    ).token
+    readOnlyToken = (
+      await auth.createClient({ name: 'read-only', scopes: ['docs:read'] }, alice, nextRequest())
+    ).token
+    deleteToken = (
+      await auth.createClient(
+        { name: 'search-deleter', scopes: ['search', 'docs:delete'] },
+        alice,
+        nextRequest(),
+      )
+    ).token
+
+    // Collections.
+    await collections.create(
+      { kind: 'application', slug: 'checkout', name: 'Checkout', owners: ['payments-platform'] },
+      alice,
+      nextRequest(),
+    )
+    await collections.create(
+      {
+        kind: 'application',
+        slug: 'checkout-v2',
+        name: 'Checkout v2',
+        owners: ['payments-platform'],
+      },
+      alice,
+      nextRequest(),
+    )
+    await collections.create(
+      { kind: 'application', slug: 'ledger', name: 'Ledger', owners: ['ledger-team'] },
+      alice,
+      nextRequest(),
+    )
+
+    // Seed a rich, deterministic corpus.
+    const create = async (path: string, content: string, updatedAt: string) => {
+      const written = await documents.create(
+        { path, content: encode(content) },
+        alice,
+        nextRequest(),
+      )
+      await database.db
+        .update(documentsTable)
+        .set({ updatedAt: new Date(updatedAt) })
+        .where(eq(documentsTable.id, written.document.id))
+      return written.document.id
+    }
+
+    // 1. Title + summary + headings + body: matches `reconciliation`, `reconcile`, `"arrives late"`, `non-goals`, `fraud`.
+    docReconcileId = await create(
+      'applications/checkout/prd/reconciliation.md',
+      markdownDoc({
+        title: 'Payment reconciliation',
+        type: 'prd',
+        status: 'in-review',
+        stage: 'in-progress',
+        owners: ['payments-platform'],
+        tags: ['checkout', 'reconciliation'],
+        labels: { team: 'payments', tier: '1' },
+        classification: 'confidential',
+        milestone: 'v2.1',
+        summary: 'Reconcile payments against the ledger when a capture arrives late.',
+        body: [
+          '# Goals',
+          '',
+          'Reconcile every payment that arrives late, before midnight.',
+          '',
+          '## Non-goals',
+          '',
+          'No detection of fraud in this pipeline.',
+        ].join('\n'),
+      }),
+      '2026-11-20T12:00:00.000Z',
+    )
+
+    // 2. Body-only match for `reconciliation` (lower weight than title match).
+    docBodyOnlyId = await create(
+      'applications/checkout/runbooks/suspense.md',
+      markdownDoc({
+        title: 'Nightly suspense sweep',
+        type: 'runbook',
+        status: 'approved',
+        stage: 'implemented',
+        owners: ['payments-platform', 'ops'],
+        tags: ['suspense'],
+        labels: { team: 'payments', tier: '2' },
+        classification: 'internal',
+        milestone: 'v2.2',
+        summary: 'Clear pending suspense balances overnight.',
+        body: [
+          '# Procedure',
+          '',
+          'Run the nightly reconciliation job for the suspense account and alert on drift.',
+        ].join('\n'),
+      }),
+      '2026-11-22T12:00:00.000Z',
+    )
+
+    // 3. Multi-section document: 4 sections all mentioning `outbox`, plus title mentioning `outbox` only in section 3 body too.
+    docMultiSectionId = await create(
+      'applications/checkout/adr/outbox-sections.md',
+      markdownDoc({
+        title: 'Outbox relay architecture',
+        type: 'adr',
+        status: 'approved',
+        stage: 'implemented',
+        owners: ['payments-platform'],
+        tags: ['outbox', 'events'],
+        labels: { team: 'payments', tier: '1' },
+        classification: 'internal',
+        milestone: 'v2.1',
+        summary: 'Publish domain events reliably through a transactional table.',
+        body: [
+          '# Context',
+          '',
+          'Direct broker publishes fail when the database commits and the network drops.',
+          '',
+          '## Relay loop',
+          '',
+          'The outbox relay polls pending rows and publishes each outbox event in order.',
+          '',
+          '## Failure modes',
+          '',
+          'A stalled outbox relay triggers an alert after thirty seconds.',
+          '',
+          '## Cleanup',
+          '',
+          'Completed outbox entries are pruned after seven days.',
+          '',
+          '## Metrics',
+          '',
+          'Track outbox depth and relay latency per partition.',
+        ].join('\n'),
+      }),
+      '2026-11-25T12:00:00.000Z',
+    )
+
+    // 4. Multi-chunk document where `quasar` appears ONLY in the title (tests title-only tie-breaking and single header snippet).
+    docTitleOnlyMultiId = await create(
+      'applications/checkout/guide/quasar.md',
+      markdownDoc({
+        title: 'Quasar deployment handbook',
+        type: 'guide',
+        status: 'draft',
+        owners: ['core-infra'],
+        tags: ['deploy'],
+        summary: 'How to roll out builds safely across regions.',
+        body: [
+          '# Preparation',
+          '',
+          'Verify database migrations and feature flags before starting a rollout.',
+          '',
+          '# Verification',
+          '',
+          'Inspect error budgets and canary dashboards for fifteen minutes.',
+          '',
+          '# Rollback',
+          '',
+          'Revert the release artifact immediately if error rates cross one percent.',
+        ].join('\n'),
+      }),
+      '2026-11-21T12:00:00.000Z',
+    )
+
+    // 5. French document (indexed with `simple` configuration: keeps words verbatim including English stopwords like `before`).
+    docFrenchId = await create(
+      'applications/checkout/guide/paiements-fr.md',
+      markdownDoc({
+        title: 'Guide de réconciliation',
+        type: 'guide',
+        status: 'approved',
+        language: 'fr',
+        owners: ['payments-platform'],
+        tags: ['fr'],
+        summary: 'Vérification quotidienne des paiements et du grand livre.',
+        body: [
+          '# Étapes',
+          '',
+          'Contrôler les paiements avant la clôture; note technique before cutoff.',
+        ].join('\n'),
+      }),
+      '2026-11-23T12:00:00.000Z',
+    )
+
+    // 6. PDF document (binary: indexed via a single `header` chunk from title and summary).
+    const pdfWritten = await documents.create(
+      {
+        path: 'applications/checkout/runbooks/audit-spec.pdf',
+        content: pdfFile(),
+        header: {
+          title: 'Quarterly audit checklist',
+          type: 'runbook',
+          status: 'approved',
+          collection: 'applications/checkout',
+          owners: ['payments-platform'],
+          authors: ['alice'],
+          summary: 'Verify cryptographic checksums for quarterly compliance.',
+          runbook: {},
+        },
+      },
+      alice,
+      nextRequest(),
+    )
+    docPdfId = pdfWritten.document.id
+    await database.db
+      .update(documentsTable)
+      .set({ updatedAt: new Date('2026-11-19T12:00:00.000Z') })
+      .where(eq(documentsTable.id, docPdfId))
+
+    // 7. Document with HTML/XSS-like code block text (`<script>`, `<mark>`, `a < b & c > d`).
+    docHtmlCodeId = await create(
+      'applications/checkout/guide/escaping.md',
+      markdownDoc({
+        title: 'Sanitization examples',
+        type: 'guide',
+        status: 'approved',
+        owners: ['security'],
+        summary: 'Guard against markup injection in snippets.',
+        body: [
+          '# Examples',
+          '',
+          '```html',
+          '<script>alert(1)</script> <mark>forged</mark> when a < b & c > d during sanitization.',
+          '```',
+        ].join('\n'),
+      }),
+      '2026-11-24T12:00:00.000Z',
+    )
+
+    // 8-10. Non-active lifecycle statuses (`deprecated`, `superseded`, `rejected`).
+    await create(
+      'applications/checkout/runbooks/legacy-reconciliation.md',
+      markdownDoc({
+        title: 'Legacy CSV reconciliation',
+        type: 'runbook',
+        status: 'deprecated',
+        owners: ['payments-platform'],
+        summary: 'Old manual reconciliation runbook.',
+        body: '# Legacy\n\nManual reconciliation via exported CSV files.',
+      }),
+      '2026-11-18T12:00:00.000Z',
+    )
+    await create(
+      'applications/checkout/prd/v1-reconciliation.md',
+      markdownDoc({
+        title: 'Checkout v1 reconciliation',
+        type: 'prd',
+        status: 'superseded',
+        supersededBy: docReconcileId,
+        owners: ['payments-platform'],
+        summary: 'Superseded synchronous reconciliation design.',
+        body: '# Old design\n\nSynchronous reconciliation in the request path.',
+      }),
+      '2026-11-17T12:00:00.000Z',
+    )
+    await create(
+      'applications/checkout/adr/rejected-reconciliation.md',
+      markdownDoc({
+        title: 'Rejected batch reconciliation',
+        type: 'adr',
+        status: 'rejected',
+        owners: ['payments-platform'],
+        summary: 'Proposal not accepted.',
+        body: '# Proposal\n\nWeekly reconciliation was rejected due to lag.',
+      }),
+      '2026-11-16T12:00:00.000Z',
+    )
+
+    // 11. Other collection (`applications/ledger`).
+    await create(
+      'applications/ledger/runbooks/posting.md',
+      markdownDoc({
+        title: 'Ledger posting guide',
+        type: 'runbook',
+        status: 'approved',
+        collection: 'applications/ledger',
+        owners: ['ledger-team'],
+        tags: ['ledger'],
+        labels: { team: 'ledger' },
+        summary: 'Double-entry posting rules for payment reconciliation.',
+        body: '# Posting\n\nEvery payment creates balanced debit and credit ledger lines.',
+      }),
+      '2026-11-26T12:00:00.000Z',
+    )
+
+    // 12. Sibling collection with shared prefix (`applications/checkout-v2`).
+    await create(
+      'applications/checkout-v2/prd/next.md',
+      markdownDoc({
+        title: 'Checkout v2 migration',
+        type: 'prd',
+        status: 'approved',
+        collection: 'applications/checkout-v2',
+        owners: ['payments-platform'],
+        summary: 'Migration notes for checkout-v2 reconciliation.',
+        body: '# Migration\n\nCut over traffic without dropping reconciliation records.',
+      }),
+      '2026-11-27T12:00:00.000Z',
+    )
+
+    // 13. Document that is indexed and then soft-deleted.
+    docDeletedId = await create(
+      'applications/checkout/runbooks/deleted-secret.md',
+      markdownDoc({
+        title: 'Ephemeral zephyr runbook',
+        type: 'runbook',
+        status: 'approved',
+        owners: ['payments-platform'],
+        summary: 'Unique zephyr token that disappears once deleted.',
+        body: '# Zephyr\n\nThis zephyr runbook will be soft-deleted.',
+      }),
+      '2026-11-28T12:00:00.000Z',
+    )
+
+    await drainQueue()
+    // Soft-delete after indexing so its chunks remain in document_chunks (verifying FR-S4 excludes it anyway).
+    await documents.delete(docDeletedId, alice, nextRequest())
+  }, 180_000)
+
+  afterAll(async () => {
+    derive?.end()
+    await database?.close()
+    await container?.stop()
+    await store?.stop()
+  })
+
+  test('enforces authentication and the search scope over HTTP', async () => {
+    const unauth = await app.request('/v1/search?q=reconciliation')
+    expect(unauth.status).toBe(401)
+
+    const forbidden = await getSearch('q=reconciliation', {
+      Authorization: `Bearer ${readOnlyToken}`,
+    })
+    expect(forbidden.status).toBe(403)
+    expect((forbidden.body as ProblemBody).detail).toContain('search')
+
+    // A token with ONLY the search scope (no docs:read) can search.
+    const ok = await getSearch('q=reconciliation', {
+      Authorization: `Bearer ${searchOnlyToken}`,
+    })
+    expect(ok.status).toBe(200)
+    expect((ok.body as SearchResponse).results.length).toBeGreaterThan(0)
+  })
+
+  test('supports web search syntax: stemming, phrases, or, exclusion, negation, stopwords and punctuation (FR-S1)', async () => {
+    // Stemming: `reconciling` matches `Reconcile` in docReconcileId.
+    expect(await searchPaths('q=reconciling&collection=applications/checkout')).toContain(
+      'applications/checkout/prd/reconciliation.md',
+    )
+    // Quoted phrase: contiguous words match, reversed words do not.
+    expect(
+      await searchPaths(
+        `q=${encodeURIComponent('"arrives late"')}&collection=applications/checkout`,
+      ),
+    ).toEqual(['applications/checkout/prd/reconciliation.md'])
+    expect(
+      await searchPaths(
+        `q=${encodeURIComponent('"late arrives"')}&collection=applications/checkout`,
+      ),
+    ).toEqual([])
+    // `or` operator finds documents matching either term.
+    const either = await searchPaths(
+      `q=${encodeURIComponent('fraud or quasar')}&collection=applications/checkout`,
+    )
+    expect(either.sort()).toEqual([
+      'applications/checkout/guide/quasar.md',
+      'applications/checkout/prd/reconciliation.md',
+    ])
+    // `-excluded` drops documents containing the excluded term.
+    const excluded = await searchPaths(
+      `q=${encodeURIComponent('reconciliation -suspense')}&collection=applications/checkout`,
+    )
+    expect(excluded).toEqual(['applications/checkout/prd/reconciliation.md'])
+
+    // Pure negation returns score 0 docs with valid fallback snippets and paginates cleanly.
+    const negPage1 = await getSearch(
+      `q=${encodeURIComponent('-reconciliation')}&collection=applications/checkout&limit=2&count=true`,
+    )
+    expect(negPage1.status).toBe(200)
+    const negBody1 = negPage1.body as SearchResponse
+    expect(negBody1.results.length).toBe(2)
+    expect(negBody1.results.every((r) => r.score === 0 && r.snippets.length >= 1)).toBe(true)
+    expect(negBody1.next_cursor).not.toBeNull()
+    const negPage2 = await getSearch(
+      `q=${encodeURIComponent('-reconciliation')}&collection=applications/checkout&limit=2&cursor=${encodeURIComponent(negBody1.next_cursor ?? '')}`,
+    )
+    expect(negPage2.status).toBe(200)
+    const ids1 = new Set(negBody1.results.map((r) => r.document.id))
+    for (const hit of (negPage2.body as SearchResponse).results) {
+      expect(ids1.has(hit.document.id)).toBe(false)
+    }
+
+    // Stopwords-only in English matches no English doc (but matches the French doc indexed with `simple` if it contains `before`).
+    const stopOnly = await searchPaths('q=before&collection=applications/checkout')
+    expect(stopOnly).toEqual(['applications/checkout/guide/paiements-fr.md'])
+    expect(await searchPaths(`q=${encodeURIComponent('the and')}`)).toEqual([])
+    // Punctuation-only produces empty tsquery -> 200 with 0 results, never 500.
+    expect(await searchPaths(`q=${encodeURIComponent('""" ---')}`)).toEqual([])
+  })
+
+  test('searches non-English documents with the simple configuration alongside English documents (D-08)', async () => {
+    const french = await getSearch(
+      `q=${encodeURIComponent('paiements')}&collection=applications/checkout`,
+    )
+    expect(french.status).toBe(200)
+    const body = french.body as SearchResponse
+    expect(body.results.map((r) => r.document.id)).toEqual([docFrenchId])
+    expect(body.results[0]?.snippets[0]?.text).toContain('<mark>paiements</mark>')
+    expect(body.results[0]?.snippets[0]?.heading_path).toBe('Étapes')
+
+    // Mixed query matching both an English doc and the French doc in one request.
+    const mixed = await searchPaths(
+      `q=${encodeURIComponent('paiements or quasar')}&collection=applications/checkout`,
+    )
+    expect(mixed.sort()).toEqual([
+      'applications/checkout/guide/paiements-fr.md',
+      'applications/checkout/guide/quasar.md',
+    ])
+  })
+
+  test('ranks title above summary/heading above body, and breaks title ties cleanly (D-08)', async () => {
+    // `reconciliation` is in docReconcileId's title (A=1.0) and docBodyOnlyId's body (C=0.2).
+    const { status, body } = await getSearch('q=reconciliation&collection=applications/checkout')
+    expect(status).toBe(200)
+    const res = body as SearchResponse
+    expect(res.results.map((r) => r.document.id)).toEqual([docReconcileId, docBodyOnlyId])
+    expect(res.results[0]?.score).toBeGreaterThan(res.results[1]?.score ?? 0)
+
+    // Title-only match on multi-chunk doc: deterministic chunk 1, single header snippet (not 3 duplicates).
+    const quasar = (await getSearch('q=quasar')).body as SearchResponse
+    expect(quasar.results.map((r) => r.document.id)).toEqual([docTitleOnlyMultiId])
+    expect(quasar.results[0]?.snippets).toEqual([
+      {
+        heading_path: '',
+        text: '<mark>Quasar</mark> deployment handbook',
+        source: 'header',
+        section_ord: null,
+        chunk_ord: 1,
+      },
+    ])
+
+    // Multi-section doc where `outbox` is in title AND 4 of 5 chunks: chunk with 2 body hits wins over chunk 1 (no body hit), and at most 3 snippets return.
+    const outbox = (await getSearch('q=outbox&collection=applications/checkout'))
+      .body as SearchResponse
+    const multi = outbox.results.find((r) => r.document.id === docMultiSectionId)
+    expect(multi).toBeDefined()
+    expect(multi?.snippets.length).toBe(3)
+    // Chunk 1 (`Context`) has no `outbox` in its text; chunk 2 (`Context › Relay loop`) has `outbox` twice so it beats chunk 1!
+    expect(multi?.snippets[0]?.heading_path).toBe('Context › Relay loop')
+    expect(multi?.snippets[0]?.text).toContain('<mark>outbox</mark>')
+    expect(multi?.snippets.every((s) => s.source === 'document')).toBe(true)
+  })
+
+  test('highlights body, heading, summary, title, cross-field, PDF header, and escapes HTML safely (FR-S1)', async () => {
+    // Heading-only match: `non-goals` is in heading path, not in body text.
+    const headingHit = (await getSearch('q=non-goals&collection=applications/checkout'))
+      .body as SearchResponse
+    expect(headingHit.results.map((r) => r.document.id)).toEqual([docReconcileId])
+    expect(headingHit.results[0]?.snippets[0]).toMatchObject({
+      heading_path: 'Goals › Non-goals',
+      source: 'document',
+    })
+    expect(headingHit.results[0]?.snippets[0]?.text).toContain('<mark>')
+
+    // Cross-field query: `reconciliation` is only in title, `fraud` is only in chunk 2 body.
+    const crossField = (
+      await getSearch(
+        `q=${encodeURIComponent('reconciliation fraud')}&collection=applications/checkout`,
+      )
+    ).body as SearchResponse
+    expect(crossField.results.map((r) => r.document.id)).toEqual([docReconcileId])
+    expect(crossField.results[0]?.snippets[0]).toMatchObject({
+      heading_path: 'Goals › Non-goals',
+      source: 'document',
+      chunk_ord: 2,
+    })
+    expect(crossField.results[0]?.snippets[0]?.text).toContain('<mark>fraud</mark>')
+
+    // PDF document indexed by title and summary (`source: 'header'`).
+    const pdfHit = (await getSearch('q=cryptographic')).body as SearchResponse
+    expect(pdfHit.results.map((r) => r.document.id)).toEqual([docPdfId])
+    expect(pdfHit.results[0]?.snippets).toEqual([
+      {
+        heading_path: '',
+        text: 'Verify <mark>cryptographic</mark> checksums for quarterly compliance.',
+        source: 'header',
+        section_ord: null,
+        chunk_ord: 1,
+      },
+    ])
+
+    // HTML-like text inside a code block: no unescaped `<script>` or forged `<mark>`, literal `<`, `>`, `&` escaped.
+    const safe = (await getSearch('q=sanitization')).body as SearchResponse
+    const htmlDoc = safe.results.find((r) => r.document.id === docHtmlCodeId)
+    expect(htmlDoc).toBeDefined()
+    const snippetText = htmlDoc?.snippets[0]?.text ?? ''
+    expect(snippetText).toContain('<mark>sanitization</mark>')
+    expect(snippetText).not.toContain('<script>')
+    expect(snippetText).not.toContain('<mark>forged</mark>')
+    expect(snippetText).toContain('&lt;')
+    expect(snippetText).toContain('&amp;')
+    expect(snippetText).toContain('&gt;')
+  })
+
+  test('applies every listing filter and lifecycle rules, and never returns deleted documents (FR-S4)', async () => {
+    // Deleted document is NEVER returned, even to a human or a caller with docs:delete.
+    expect(await searchPaths('q=zephyr&lifecycle=all')).toEqual([])
+    const asDeleter = await getSearch('q=zephyr&lifecycle=all', {
+      Authorization: `Bearer ${deleteToken}`,
+    })
+    expect(asDeleter.status).toBe(200)
+    expect((asDeleter.body as SearchResponse).results).toEqual([])
+    // Deleted flags from listing are refused with 400.
+    expect((await getSearch('q=zephyr&include_deleted=true')).status).toBe(400)
+    expect((await getSearch('q=zephyr&only_deleted=true')).status).toBe(400)
+
+    // Default lifecycle=active excludes deprecated, superseded, rejected.
+    const activeAll = await searchPaths('q=reconciliation')
+    expect(activeAll).toContain('applications/checkout/prd/reconciliation.md')
+    expect(activeAll).toContain('applications/checkout/runbooks/suspense.md')
+    expect(activeAll).toContain('applications/ledger/runbooks/posting.md')
+    expect(activeAll).toContain('applications/checkout-v2/prd/next.md')
+    expect(activeAll).not.toContain('applications/checkout/runbooks/legacy-reconciliation.md')
+    expect(activeAll).not.toContain('applications/checkout/prd/v1-reconciliation.md')
+    expect(activeAll).not.toContain('applications/checkout/adr/rejected-reconciliation.md')
+
+    // lifecycle=all includes deprecated, superseded, rejected.
+    const allStatuses = await searchPaths('q=reconciliation&lifecycle=all')
+    expect(allStatuses).toContain('applications/checkout/runbooks/legacy-reconciliation.md')
+    expect(allStatuses).toContain('applications/checkout/prd/v1-reconciliation.md')
+    expect(allStatuses).toContain('applications/checkout/adr/rejected-reconciliation.md')
+
+    // Explicit status overrides default active lifecycle.
+    expect(await searchPaths('q=reconciliation&status=deprecated')).toEqual([
+      'applications/checkout/runbooks/legacy-reconciliation.md',
+    ])
+    expect(
+      (await searchPaths('q=reconciliation&status=deprecated&status=superseded')).sort(),
+    ).toEqual([
+      'applications/checkout/prd/v1-reconciliation.md',
+      'applications/checkout/runbooks/legacy-reconciliation.md',
+    ])
+
+    // Disjoint lifecycle=active + status=deprecated returns 0 results and count=0.
+    const disjoint = await getSearch(
+      'q=reconciliation&lifecycle=active&status=deprecated&count=true',
+    )
+    expect(disjoint.status).toBe(200)
+    expect(disjoint.body).toMatchObject({ results: [], next_cursor: null, count: 0 })
+
+    // Path prefix respects segment boundary (`applications/checkout` excludes `applications/checkout-v2`).
+    const underCheckout = await searchPaths('q=reconciliation&path=applications/checkout')
+    expect(underCheckout).not.toContain('applications/checkout-v2/prd/next.md')
+    expect(await searchPaths('q=reconciliation&path=applications/checkout/prd')).toEqual([
+      'applications/checkout/prd/reconciliation.md',
+    ])
+
+    // Collection (single, repeated, unknown).
+    expect(await searchPaths('q=reconciliation&collection=applications/ledger')).toEqual([
+      'applications/ledger/runbooks/posting.md',
+    ])
+    expect(await searchPaths('q=reconciliation&collection=applications/nowhere')).toEqual([])
+
+    // Type, stage, owner, tag, label (AND), classification, milestone, updated range.
+    expect(await searchPaths('q=reconciliation&collection=applications/checkout&type=prd')).toEqual(
+      ['applications/checkout/prd/reconciliation.md'],
+    )
+    expect(
+      await searchPaths('q=reconciliation&collection=applications/checkout&stage=implemented'),
+    ).toEqual(['applications/checkout/runbooks/suspense.md'])
+    expect(await searchPaths('q=reconciliation&owner=ledger-team')).toEqual([
+      'applications/ledger/runbooks/posting.md',
+    ])
+    expect(await searchPaths('q=reconciliation&tag=suspense')).toEqual([
+      'applications/checkout/runbooks/suspense.md',
+    ])
+    expect(await searchPaths('q=reconciliation&label=team=payments&label=tier=1')).toEqual([
+      'applications/checkout/prd/reconciliation.md',
+    ])
+    expect(await searchPaths('q=reconciliation&label=team=payments&label=tier=999')).toEqual([])
+    expect(await searchPaths('q=reconciliation&classification=confidential')).toEqual([
+      'applications/checkout/prd/reconciliation.md',
+    ])
+    expect(await searchPaths('q=reconciliation&milestone=v2.2')).toEqual([
+      'applications/checkout/runbooks/suspense.md',
+    ])
+    expect(
+      await searchPaths('q=reconciliation&updated_after=2026-11-21&updated_before=2026-11-23'),
+    ).toEqual(['applications/checkout/runbooks/suspense.md'])
+  })
+
+  test('never returns stale revisions when pending or failed, and updates on move and restore (FR-I4)', async () => {
+    const path = 'applications/checkout/runbooks/lifecycle-search.md'
+    const created = await documents.create(
+      {
+        path,
+        content: encode(
+          markdownDoc({
+            title: 'Cobalt flux runbook',
+            summary: 'First revision carrying cobaltalpha.',
+            body: '# v1\n\nInitial version with cobaltalpha token.',
+          }),
+        ),
+      },
+      alice,
+      nextRequest(),
+    )
+    const id = created.document.id
+
+    // Before indexing: pending, not searchable.
+    expect(await searchPaths('q=cobaltalpha')).toEqual([])
+
+    // After indexing: searchable.
+    await drainQueue()
+    expect(await searchPaths('q=cobaltalpha')).toEqual([path])
+
+    // Replace with revision 2 (before worker runs: pending, chunks still belong to rev 1).
+    await documents.replace(
+      id,
+      {
+        content: encode(
+          markdownDoc({
+            title: 'Cobalt flux runbook',
+            summary: 'Second revision carrying cobaltbeta.',
+            body: '# v2\n\nReplaced version with cobaltbeta token.',
+          }),
+        ),
+      },
+      alice,
+      nextRequest(),
+    )
+    // Neither stale rev 1 text nor unindexed rev 2 text is returned!
+    expect(await searchPaths('q=cobaltalpha')).toEqual([])
+    expect(await searchPaths('q=cobaltbeta')).toEqual([])
+
+    // Simulate a dead indexing job for rev 2 (`index_status = 'failed'`, `indexed_revision = 1`, rev 1 chunks still in table).
+    await database.db
+      .update(documentsTable)
+      .set({ indexStatus: 'failed' })
+      .where(eq(documentsTable.id, id))
+    await database.db
+      .update(jobsTable)
+      .set({ status: 'dead', attempts: 5, lastError: 'simulated failure', finishedAt: new Date() })
+      .where(sql`${jobsTable.payload}->>'document_id' = ${id} and ${jobsTable.status} = 'pending'`)
+    expect(await searchPaths('q=cobaltalpha')).toEqual([])
+    expect(await searchPaths('q=cobaltbeta')).toEqual([])
+
+    // Retry the dead job via HTTP and drain the worker: rev 2 becomes searchable and rev 1 stays gone.
+    const deadList = await app.request(`/v1/jobs?status=dead&document_id=${id}`, {
+      headers: asAlice,
+    })
+    const deadJobId = ((await deadList.json()) as { jobs: { id: string }[] }).jobs[0]?.id
+    expect(deadJobId).toBeDefined()
+    const retried = await app.request(`/v1/jobs/${deadJobId}/retry`, {
+      method: 'POST',
+      headers: asAlice,
+    })
+    expect(retried.status).toBe(200)
+    await drainQueue()
+    expect(await searchPaths('q=cobaltalpha')).toEqual([])
+    expect(await searchPaths('q=cobaltbeta')).toEqual([path])
+
+    // Move inside the same collection: remains searchable at its new path with the old path in aliases.
+    const movedPath = 'applications/checkout/runbooks/lifecycle-search-moved.md'
+    await documents.patch(id, { path: movedPath }, alice, nextRequest())
+    const movedSearch = (await getSearch('q=cobaltbeta')).body as SearchResponse
+    expect(movedSearch.results.map((r) => r.document.path)).toEqual([movedPath])
+    expect(movedSearch.results[0]?.document.aliases).toEqual([path])
+    await drainQueue()
+
+    // Soft-delete removes it immediately; restore + re-index brings it back.
+    await documents.delete(id, alice, nextRequest())
+    expect(await searchPaths('q=cobaltbeta')).toEqual([])
+    await documents.restore(id, {}, alice, nextRequest())
+    await drainQueue()
+    expect(await searchPaths('q=cobaltbeta')).toEqual([movedPath])
+
+    // Clean up so later pagination counts stay predictable.
+    await documents.delete(id, alice, nextRequest())
+  })
+
+  test('paginates cleanly across tied scores and timestamps, and refuses tampered cursors', async () => {
+    // Create three docs with identical title/body/updated_at to force exact score + timestamp ties broken by id.
+    const tiedTime = '2026-11-29T10:00:00.000Z'
+    const tiedIds: string[] = []
+    for (let i = 1; i <= 3; i++) {
+      const created = await documents.create(
+        {
+          path: `applications/checkout/runbooks/tie-${i}.md`,
+          content: encode(
+            markdownDoc({
+              title: 'Tied obsidian entry',
+              summary: 'Identical obsidian summary.',
+              body: '# Section\n\nIdentical obsidian body.',
+            }),
+          ),
+        },
+        alice,
+        nextRequest(),
+      )
+      tiedIds.push(created.document.id)
+      await database.db
+        .update(documentsTable)
+        .set({ updatedAt: new Date(tiedTime) })
+        .where(eq(documentsTable.id, created.document.id))
+    }
+    await drainQueue()
+
+    // Full unpaginated order of all active + inactive `reconciliation` docs (7 docs with varying scores).
+    const full = (await getSearch('q=reconciliation&lifecycle=all&count=true&limit=50'))
+      .body as SearchResponse
+    expect(full.count).toBe(full.results.length)
+    expect(full.results.length).toBeGreaterThanOrEqual(7)
+
+    for (const limit of [1, 2, 3]) {
+      const walked: string[] = []
+      let cursor: string | null = null
+      let guard = 0
+      do {
+        const qs = `q=reconciliation&lifecycle=all&count=true&limit=${limit}${cursor === null ? '' : `&cursor=${encodeURIComponent(cursor)}`}`
+        const { status, body } = await getSearch(qs)
+        expect(status).toBe(200)
+        const page = body as SearchResponse
+        expect(page.count).toBe(full.count)
+        walked.push(...page.results.map((r) => r.document.id))
+        cursor = page.next_cursor
+        guard++
+        expect(guard).toBeLessThan(20)
+      } while (cursor !== null)
+      expect(walked).toEqual(full.results.map((r) => r.document.id))
+    }
+
+    // Walk tied obsidian docs one at a time: id descending breaks exact score + updated_at ties.
+    const tiedWalk: string[] = []
+    let cursor: string | null = null
+    do {
+      const qs = `q=obsidian&limit=1${cursor === null ? '' : `&cursor=${encodeURIComponent(cursor)}`}`
+      const page = (await getSearch(qs)).body as SearchResponse
+      tiedWalk.push(...page.results.map((r) => r.document.id))
+      cursor = page.next_cursor
+    } while (cursor !== null)
+    expect(tiedWalk).toEqual([...tiedIds].sort().reverse())
+
+    // Tampered cursors are always 400 and never 500.
+    const firstTiedId = tiedIds[0] ?? ''
+    const badCursors = [
+      'not-a-cursor',
+      searchCursorAfter('keyword', 'other-query', {
+        score: 1,
+        updatedAt: tiedTime,
+        id: firstTiedId,
+      }),
+      cursorOf({
+        mode: 'keyword',
+        q: 'obsidian',
+        score: -1,
+        updated_at: tiedTime,
+        id: firstTiedId,
+      }),
+      cursorOf({
+        mode: 'keyword',
+        q: 'obsidian',
+        score: 1,
+        updated_at: '0000-01-01T00:00:00.000Z',
+        id: firstTiedId,
+      }),
+      cursorOf({
+        mode: 'keyword',
+        q: 'obsidian',
+        score: 1,
+        updated_at: '2026-11-29T10:00:00+25:00',
+        id: firstTiedId,
+      }),
+      cursorOf({
+        mode: 'keyword',
+        q: 'obsidian',
+        score: 1,
+        updated_at: tiedTime,
+        id: 'not-a-uuid',
+      }),
+    ]
+    for (const bad of badCursors) {
+      const refused = await getSearch(`q=obsidian&cursor=${encodeURIComponent(bad)}`)
+      expect(refused.status).toBe(400)
+      expect((refused.body as ProblemBody).errors).toEqual([
+        { path: 'query.cursor', message: NOT_A_SEARCH_CURSOR },
+      ])
+    }
+
+    for (const id of tiedIds) await documents.delete(id, alice, nextRequest())
+  })
+
+  test('uses the GIN index document_chunks_search_idx on both english and simple branches', async () => {
+    const plan = await database.db.transaction(async (tx) => {
+      // On a tiny table the planner prefers a nested loop through documents_pkey; disabling seqscan and nestloop confirms both branches of our exact statement are GIN-indexable.
+      await tx.execute(sql`set local enable_seqscan = off`)
+      await tx.execute(sql`set local enable_nestloop = off`)
+      const stmt = searchDocumentsStatement({
+        query: 'reconciliation',
+        where: { filter: { deleted: 'exclude' }, collectionIds: undefined },
+        position: undefined,
+        limit: 21,
+      })
+      const explained = await tx.execute(sql`explain (format json) ${stmt}`)
+      return (explained.rows[0] as { 'QUERY PLAN': { Plan: unknown }[] })['QUERY PLAN']?.[0]?.Plan
+    })
+    const ginNodes = planNodes(plan).filter(
+      (node) =>
+        node['Node Type'] === 'Bitmap Index Scan' &&
+        node['Index Name'] === 'document_chunks_search_idx',
+    )
+    // Both the english branch and the simple branch scan the GIN index directly.
+    expect(ginNodes.length).toBe(2)
+  })
+
+  test('handles adversarial web-search queries without any 500 error', async () => {
+    const queries = [
+      '"',
+      '""',
+      '"""',
+      '-',
+      '---',
+      'or',
+      'or or or',
+      '-or',
+      '"unclosed phrase',
+      'a "b c" or -d',
+      "it's don't won't",
+      '100% _ % \\ * ? + [a-z] (foo)',
+      'SELECT * FROM documents; DROP TABLE documents; --',
+      '🚀🔥 payment-v2 /applications/checkout/prd/x.md?a=1#b',
+      'a'.repeat(500),
+      'word '.repeat(99),
+      '日本語 テスト reconciliation',
+      '!@#$%^&*()_+-=[]{}|;:\'",.<>/?`~',
+    ]
+    for (const q of queries) {
+      const { status } = await getSearch(`q=${encodeURIComponent(q)}`)
+      expect(status, q).toBe(200)
+    }
+  })
+
+  test('makes a 50 KB document keyword-searchable within 10 s of the acknowledged write at p95 (FR-S7)', async () => {
+    const worker: Worker = createWorker({
+      database,
+      blobs,
+      derive,
+      logger,
+      limits: { timeoutMs: 30_000, memoryLimitBytes: 2048 * 1024 * 1024 },
+      pollMs: 50,
+    })
+    const loop = worker.run()
+    const latenciesMs: number[] = []
+    const createdIds: string[] = []
+    try {
+      for (let i = 1; i <= 5; i++) {
+        const marker = `lagprobe50kb${i}xyz`
+        const content = fiftyKbDocument(`Fifty KB lag probe ${i}`, marker)
+        expect(encode(content).byteLength).toBeGreaterThanOrEqual(50 * 1024)
+
+        const createResp = await app.request('/v1/documents', {
+          method: 'POST',
+          headers: { ...asAlice, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            path: `applications/checkout/runbooks/lag-probe-${i}.md`,
+            content,
+          }),
+        })
+        expect(createResp.status).toBe(201)
+        const ackedAt = performance.now()
+        const created = (await createResp.json()) as { document: { id: string } }
+        createdIds.push(created.document.id)
+
+        let found = false
+        while (performance.now() - ackedAt < 10_000) {
+          const { status, body } = await getSearch(`q=${marker}`)
+          expect(status).toBe(200)
+          const res = body as SearchResponse
+          if (res.results.some((r) => r.document.id === created.document.id)) {
+            latenciesMs.push(performance.now() - ackedAt)
+            found = true
+            break
+          }
+          await Bun.sleep(25)
+        }
+        expect(found, `document ${i} was not searchable within 10 s`).toBe(true)
+      }
+    } finally {
+      await worker.stop()
+      await loop
+      for (const id of createdIds) await documents.delete(id, alice, nextRequest())
+    }
+
+    const sorted = [...latenciesMs].sort((a, b) => a - b)
+    const p95 = sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * 0.95) - 1)] ?? 0
+    expect(p95).toBeLessThan(10_000)
+  }, 60_000)
+})

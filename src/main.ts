@@ -11,6 +11,7 @@ import { createAuthService } from './services/auth/service'
 import { createCollectionService } from './services/collection/service'
 import { createDocumentService } from './services/document/service'
 import { createJobService } from './services/job/service'
+import { createSearchService } from './services/search/service'
 import { S3BlobStore } from './storage/blob/s3'
 import { createS3Client } from './storage/blob/s3-client'
 import { createDatabase, type Database } from './storage/db'
@@ -200,6 +201,7 @@ async function main(): Promise<void> {
     collections,
     documents,
     jobs: createJobService({ database }),
+    search: createSearchService({ database }),
     verifyPassword,
     documentBytes: config.limits.documentBytes,
     publicBaseUrl: config.publicBaseUrl,

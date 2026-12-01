@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { cursorOf } from '../domain/cursor'
 import { MAX_JOB_ATTEMPTS } from '../domain/jobs'
 import { checkedAgainst, requestExample } from '../domain/reference'
+import { searchCursorAfter } from '../domain/search'
 import { withHeaderFields } from '../markdown/header'
 
 // For the routes, which give their parameters and bodies their examples.
@@ -598,6 +599,63 @@ export const EXAMPLES = {
       cursor: cursorOf({ id: 'ffffffff-7e42-8a6b-8f2d-ffffffffffff' }),
     },
     answer: { jobs: [DEAD_JOB], next_cursor: null },
+  },
+  /**
+   * Keyword search over the document of the examples, once indexed: searching
+   * for `ledger` matches both its summary and its Problem section, under every
+   * listing filter and a cursor positioned above its score so the page starts
+   * with it.
+   */
+  search: {
+    request: {
+      q: 'ledger',
+      mode: 'keyword',
+      lifecycle: 'active',
+      collection: LISTING_FILTERS.collection,
+      path: LISTING_FILTERS.path,
+      type: LISTING_FILTERS.type,
+      status: LISTING_FILTERS.status,
+      stage: LISTING_FILTERS.stage,
+      owner: LISTING_FILTERS.owner,
+      tag: LISTING_FILTERS.tag,
+      label: LISTING_FILTERS.label,
+      classification: LISTING_FILTERS.classification,
+      milestone: LISTING_FILTERS.milestone,
+      updated_after: LISTING_FILTERS.updated_after,
+      updated_before: LISTING_FILTERS.updated_before,
+      limit: 20,
+      cursor: searchCursorAfter('keyword', 'ledger', {
+        score: 10,
+        updatedAt: '2026-11-29T20:00:00.000Z',
+        id: 'ffffffff-7e41-9a6b-8f2d-ffffffffffff',
+      }),
+      count: 'true',
+    },
+    answer: {
+      query: 'ledger',
+      mode: 'keyword',
+      results: [
+        {
+          document: {
+            ...DOCUMENT_FIRST,
+            index_status: 'indexed',
+            indexed_revision: 1,
+          },
+          score: 0.8,
+          snippets: [
+            {
+              heading_path: 'Checkout v2: asynchronous payment reconciliation › Problem',
+              text: 'The checkout waits for the <mark>ledger</mark> when a payment is captured, and a slow <mark>ledger</mark> slows every capture.',
+              source: 'document',
+              section_ord: 2,
+              chunk_ord: 1,
+            },
+          ],
+        },
+      ],
+      next_cursor: null,
+      count: 1,
+    },
   },
 } as const
 

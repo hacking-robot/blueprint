@@ -232,7 +232,7 @@ class ApprovalRefused extends Error {
  * that had it, so the copy in `header` could name a path that was no longer
  * its former path, or that was its path (found in the review of R1.6).
  */
-function toView(record: DocumentRecord, aliases: readonly string[]): DocumentView {
+export function toDocumentView(record: DocumentRecord, aliases: readonly string[]): DocumentView {
   const formerPaths = [...aliases]
   return {
     id: record.id,
@@ -250,6 +250,8 @@ function toView(record: DocumentRecord, aliases: readonly string[]): DocumentVie
     header: { ...record.header, aliases: formerPaths },
   }
 }
+
+const toView = toDocumentView
 
 /** A document as a list shows it: the document, and when it was deleted. */
 function toListed(record: DocumentRecord, aliases: readonly string[]): ListedDocument {

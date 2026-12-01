@@ -9,6 +9,7 @@ import { createAuthService } from '../../src/services/auth/service'
 import { createCollectionService } from '../../src/services/collection/service'
 import { createDocumentService } from '../../src/services/document/service'
 import { createJobService } from '../../src/services/job/service'
+import { createSearchService } from '../../src/services/search/service'
 import { S3BlobStore } from '../../src/storage/blob/s3'
 import { createS3Client } from '../../src/storage/blob/s3-client'
 import { createDatabase, type Database } from '../../src/storage/db'
@@ -110,6 +111,7 @@ describe('the developer guide', () => {
               logger,
             }),
             jobs: createJobService({ database: current.database }),
+            search: createSearchService({ database: current.database }),
             documentBytes: DOCUMENT_BYTES,
             verifyPassword: account
               ? createPasswordVerifier([{ name: 'alice', password: parseStoredPassword(account) }])
@@ -138,6 +140,7 @@ describe('the developer guide', () => {
       expect(pages).toContain('docs/guide/versions.md')
       expect(pages).toContain('docs/guide/lifecycle.md')
       expect(pages).toContain('docs/guide/listing.md')
+      expect(pages).toContain('docs/guide/search.md')
       expect(pages).toContain('docs/guide/jobs.md')
       for (const [index, page] of pages.entries()) {
         values.clear()

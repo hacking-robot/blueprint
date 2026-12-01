@@ -11,10 +11,11 @@ The pages are written with the code they describe, in the repository, and they c
 | [Documents](documents.md) | A file with a header at a path: creating a Markdown document and one of another type, reading its metadata and its content, resolving a reference to it, and what is refused |
 | [Versions](versions.md) | Changing a document that exists: replacing its file with `If-Match`, a write that changes nothing, a change of the header without the file, listing the versions and reading one, writing an older version again, and that only a person may approve |
 | [Listing](listing.md) | Asking for the documents that meet filters: a filter sent more than once, a label, a folder, the order and its stable ties, the pages and their cursor, the count, the folders of a collection one level at a time, the documents that are deleted for a client that may delete, and what is refused |
+| [Search](search.md) | Keyword search over title, summary, headings and body: web search syntax (phrases, `or`, `-excluded`), highlights, `lifecycle` and listing filters, cursor pagination, freshness, deleted documents, and scopes |
 | [Jobs and the index](jobs.md) | What the worker does with the job every write makes: a document from `pending` to `indexed`, a job that is dead with its last error, putting it back on the queue, the pages of the list, and the queue in `/readyz` |
 | [Move, rename, delete and restore](lifecycle.md) | A document keeps its id: renaming it and moving it to another folder or collection, with every former path still resolving to it; what a deletion keeps, for how long a document can be restored, and what happens when its path was taken meanwhile |
 
-Still to come in release R1: credentials and scopes in depth; the header field by field; search; assets; errors and what to do about them; how to generate a typed client from the OpenAPI document.
+Still to come in release R1: credentials and scopes in depth; the header field by field; assets; errors and what to do about them; how to generate a typed client from the OpenAPI document.
 
 The other documents of Blueprint are the [product requirements](../prd.md), the [architecture](../architecture.md), and the [user manual](../manual/index.md) for the people who use the portal.
 

@@ -7,7 +7,7 @@ import * as schema from './schema'
 export type Db = NodePgDatabase<typeof schema>
 
 /** Anything that runs queries: the database, or a transaction inside one. */
-export type Executor = Pick<Db, 'select' | 'insert' | 'update' | 'delete'>
+export type Executor = Pick<Db, 'select' | 'insert' | 'update' | 'delete' | 'execute'>
 
 export interface Database {
   pool: Pool

@@ -6,6 +6,7 @@ import { fakeAuthService } from './auth'
 import { fakeCollectionService } from './collection'
 import { fakeDocumentService } from './document'
 import { fakeJobService } from './job'
+import { fakeSearchService } from './search'
 
 /** The human accounts of the tests. */
 export const HUMANS = {
@@ -64,6 +65,7 @@ export function createTestApp(overrides: Partial<AppDeps> = {}) {
   const collections = fakeCollectionService()
   const documents = fakeDocumentService()
   const jobs = fakeJobService()
+  const search = fakeSearchService()
   const passwords: Record<string, string> = HUMANS
   const verifyPassword = (name: string, password: string) => passwords[name] === password
   const app = createApp({
@@ -74,10 +76,11 @@ export function createTestApp(overrides: Partial<AppDeps> = {}) {
     collections: collections.service,
     documents: documents.service,
     jobs: jobs.service,
+    search: search.service,
     verifyPassword,
     documentBytes: DOCUMENT_BYTES,
     publicBaseUrl: PUBLIC_BASE_URL,
     ...overrides,
   })
-  return { app, auth, collections, documents, jobs, verifyPassword }
+  return { app, auth, collections, documents, jobs, search, verifyPassword }
 }

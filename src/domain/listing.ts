@@ -97,7 +97,7 @@ function anyOf<T extends z.ZodType>(value: T) {
 }
 
 /** A parameter that is read as `true` or `false`, as a query string carries it. */
-const flag = z.enum(['true', 'false'])
+export const flag = z.enum(['true', 'false'])
 
 // ---- The filters ----
 
@@ -381,7 +381,7 @@ const TIME_OF_A_CURSOR = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
  * reached the store: an offset beyond 15:59 and the year 0000 were a 500
  * (found in the review of R1.7).
  */
-function timeOfACursor(key: string): boolean {
+export function timeOfACursor(key: string): boolean {
   if (!TIME_OF_A_CURSOR.test(key) || key.startsWith('0000')) return false
   const time = new Date(key)
   return !Number.isNaN(time.getTime()) && time.toISOString() === key
@@ -686,7 +686,7 @@ function takesSeveral(schema: { _zod: { def: { type: string } } }): boolean {
 
 type AnySchema = { _zod: { def: { type: string } } }
 
-const repeatedIn = (query: { shape: object }) =>
+export const repeatedIn = (query: { shape: object }): readonly string[] =>
   Object.entries(query.shape)
     .filter(([, shape]) => takesSeveral(shape as AnySchema))
     .map(([name]) => name)
@@ -720,7 +720,7 @@ export type FoldersExamples = Partial<Record<keyof typeof listFoldersQuery.shape
  * here cannot drift from the query: forget a parameter, or a rule that spans
  * two of them.
  */
-function showing<Q extends z.ZodObject<z.ZodRawShape>>(
+export function showing<Q extends z.ZodObject<z.ZodRawShape>>(
   query: Q,
   examples: Partial<Record<keyof Q['shape'], unknown>>,
   checks: readonly ((ctx: QueryContext) => void)[],
