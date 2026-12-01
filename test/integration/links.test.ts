@@ -634,4 +634,101 @@ describe('link rewriting on read and document links against real stores', () => 
     ).text()
     expect(contentAfterMove).toContain('[sibling](./sibling.md)')
   }, 60_000)
+
+  test('same-collection move and restore to another path withhold stale links while index_status is not indexed', async () => {
+    const sibling = await createDoc(
+      'applications/checkout/move-a/sibling.md',
+      markdown('Move A Sibling', '# Sibling\n\nTarget.\n'),
+    )
+    const doc = await createDoc(
+      'applications/checkout/move-a/referrer.md',
+      markdown('Referrer', 'See [sibling](./sibling.md#sibling).\n'),
+    )
+    await drainQueue()
+
+    // Indexed at move-a: resolves to sibling.
+    const indexed = (await (
+      await app.request(`/v1/documents/${doc.id}/links`, { headers: readerHeaders })
+    ).json()) as DocumentLinksView
+    expect(indexed.index_status).toBe('indexed')
+    expect(indexed.indexed_revision).toBe(1)
+    expect(indexed.links[0]?.resolved_document_id).toBe(sibling.id)
+
+    // Move within the same collection to move-b: revision and indexed_revision stay 1, index_status becomes pending.
+    const moved = await app.request(`/v1/documents/${doc.id}`, {
+      method: 'PATCH',
+      headers: { ...alice, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: 'applications/checkout/move-b/referrer.md' }),
+    })
+    expect(moved.status).toBe(200)
+
+    // Before re-indexing: /links must withhold stale move-a links and ?links=resolved must return stored bytes untouched.
+    const pendingAfterMove = (await (
+      await app.request(`/v1/documents/${doc.id}/links`, { headers: readerHeaders })
+    ).json()) as DocumentLinksView
+    expect(pendingAfterMove).toEqual({
+      document_id: doc.id,
+      current_revision: 1,
+      index_status: 'pending',
+      indexed_revision: 1,
+      links: [],
+    })
+    const contentPendingMove = await (
+      await app.request(`/v1/documents/${doc.id}/content?links=resolved`, {
+        headers: readerHeaders,
+      })
+    ).text()
+    expect(contentPendingMove).toContain('[sibling](./sibling.md#sibling)')
+    expect(contentPendingMove).not.toContain(sibling.id)
+
+    // Move back to move-a and index so it resolves to sibling again before testing restore.
+    const movedBack = await app.request(`/v1/documents/${doc.id}`, {
+      method: 'PATCH',
+      headers: { ...alice, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: 'applications/checkout/move-a/referrer.md' }),
+    })
+    expect(movedBack.status).toBe(200)
+    await drainQueue()
+
+    // Soft-delete and restore to move-b (revision and indexed_revision stay 1, index_status becomes pending).
+    expect(
+      (await app.request(`/v1/documents/${doc.id}`, { method: 'DELETE', headers: alice })).status,
+    ).toBe(204)
+    expect(
+      (
+        await app.request(`/v1/documents/${doc.id}/restore`, {
+          method: 'POST',
+          headers: { ...alice, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: 'applications/checkout/move-b/restored.md' }),
+        })
+      ).status,
+    ).toBe(200)
+
+    const pendingAfterRestore = (await (
+      await app.request(`/v1/documents/${doc.id}/links`, { headers: readerHeaders })
+    ).json()) as DocumentLinksView
+    expect(pendingAfterRestore).toEqual({
+      document_id: doc.id,
+      current_revision: 1,
+      index_status: 'pending',
+      indexed_revision: 1,
+      links: [],
+    })
+    const contentPendingRestore = await (
+      await app.request(`/v1/documents/${doc.id}/content?links=resolved`, {
+        headers: readerHeaders,
+      })
+    ).text()
+    expect(contentPendingRestore).toContain('[sibling](./sibling.md#sibling)')
+    expect(contentPendingRestore).not.toContain(sibling.id)
+
+    // Once re-indexed at move-b, links report indexed with unresolved ./sibling.md.
+    await drainQueue()
+    const indexedAfterRestore = (await (
+      await app.request(`/v1/documents/${doc.id}/links`, { headers: readerHeaders })
+    ).json()) as DocumentLinksView
+    expect(indexedAfterRestore.index_status).toBe('indexed')
+    expect(indexedAfterRestore.links).toHaveLength(1)
+    expect(indexedAfterRestore.links[0]?.resolved_document_id).toBeNull()
+  }, 60_000)
 })

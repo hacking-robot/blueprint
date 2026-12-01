@@ -1153,7 +1153,7 @@ export function createDocumentService(deps: DocumentDependencies): DocumentServi
         if (found === undefined) return undefined
         const view = await viewOf(tx, found)
         const liveLinks =
-          found.indexedRevision === found.currentRevision
+          found.indexStatus === 'indexed' && found.indexedRevision === found.currentRevision
             ? await listLiveLinks(tx, id, found.currentRevision)
             : []
         return { found, view, liveLinks }
@@ -1185,7 +1185,7 @@ export function createDocumentService(deps: DocumentDependencies): DocumentServi
         const found = await findLiveDocument(tx, { id })
         if (found === undefined) return undefined
         const rows =
-          found.indexedRevision === found.currentRevision
+          found.indexStatus === 'indexed' && found.indexedRevision === found.currentRevision
             ? await listLiveLinks(tx, id, found.currentRevision)
             : []
         return {

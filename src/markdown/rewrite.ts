@@ -72,27 +72,36 @@ function formatReplacement(bytes: Uint8Array, link: RewritableLink, url: string)
 }
 
 function escapeHtmlAttribute(url: string, quote: '"' | "'"): string {
-  let out = url.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+  // Escape HTML delimiters, pipes (so rewriting inside a GFM table cell never splits the row) and CR/LF (so decoded newline entities never split inline HTML or inject Markdown blocks).
+  let out = url
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('|', '&#124;')
+    .replaceAll('\r', '&#13;')
+    .replaceAll('\n', '&#10;')
   out = quote === '"' ? out.replaceAll('"', '&quot;') : out.replaceAll("'", '&#39;')
   return out
 }
 
 function escapeAngleDestination(url: string): string {
-  // Inside `<...>`, CommonMark forbids unescaped `<`, `>`, CR and LF, and decodes backslash escapes and HTML entities.
+  // Inside `<...>`, CommonMark forbids unescaped `<`, `>`, CR and LF, decodes backslash escapes and HTML entities, and GFM tables split on unescaped `|`.
   return url
     .replaceAll('\\', '\\\\')
     .replaceAll('<', '\\<')
     .replaceAll('>', '\\>')
+    .replaceAll('|', '\\|')
     .replace(CHAR_REF, (match) => `\\${match}`)
     .replace(/[\r\n]/g, percentEncodeChar)
 }
 
 function escapeBareDestination(url: string): string {
-  // Bare CommonMark destinations forbid ASCII whitespace/controls, unbalanced `(`/`)` and unescaped `<`, and decode backslash escapes and HTML entities.
+  // Bare CommonMark destinations forbid ASCII whitespace/controls, unbalanced `(`/`)` and unescaped `<`, decode backslash escapes and HTML entities, and GFM tables split on unescaped `|`.
   const escaped = url
     .replaceAll('\\', '\\\\')
     .replaceAll('(', '\\(')
     .replaceAll(')', '\\)')
+    .replaceAll('|', '\\|')
     .replace(CHAR_REF, (match) => `\\${match}`)
   let out = ''
   for (let index = 0; index < escaped.length; index++) {

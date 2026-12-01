@@ -293,4 +293,88 @@ describe('rewriteLinks', () => {
     )
     expect(rewrittenHtml).toBe(`"${BASE}/v1/documents/${TARGET_A}"`)
   })
+
+  test('escapes CR and LF entities inside HTML attributes so rewriting never breaks tags or injects blocks', async () => {
+    const md = [
+      '<a href="a.md#line1&#10;&#10;# Injected">dq</a>',
+      "<a href='a.md#line1&#13;&#10;&#13;&#10;p2'>sq</a>",
+      '<a href=a.md#line1&#10;&#10;p2>uq</a>',
+      '',
+      '| A | B |',
+      '|---|---|',
+      '| <a href="a.md#p&#10;q">t1</a> | <a href="a.md#r&#13;s">t2</a> |',
+      '',
+    ].join('\n')
+    const bytes = encode(md)
+    const derived = await deriveFile({ bytes, file: MD_FILE })
+    expect(derived.links).toHaveLength(5)
+    expect(derived.sections).toHaveLength(0)
+
+    const rewritten = rewriteLinks(
+      bytes,
+      derived.links.map((link) => ({ ...link, resolvedDocumentId: TARGET_A })),
+      BASE,
+    )
+    const text = decode(rewritten)
+    expect(text).toContain(
+      `<a href="${BASE}/v1/documents/${TARGET_A}#line1&#10;&#10;# Injected">dq</a>`,
+    )
+    expect(text).toContain(
+      `<a href='${BASE}/v1/documents/${TARGET_A}#line1&#13;&#10;&#13;&#10;p2'>sq</a>`,
+    )
+    expect(text).toContain(`<a href="${BASE}/v1/documents/${TARGET_A}#line1&#10;&#10;p2">uq</a>`)
+    expect(text).toContain(
+      `| <a href="${BASE}/v1/documents/${TARGET_A}#p&#10;q">t1</a> | <a href="${BASE}/v1/documents/${TARGET_A}#r&#13;s">t2</a> |`,
+    )
+
+    const reparsed = await deriveFile({ bytes: rewritten, file: MD_FILE })
+    expect(reparsed.sections).toHaveLength(0)
+    expect(reparsed.links).toHaveLength(5)
+    expect(reparsed.links.map((link) => link.kind)).toEqual([
+      'html',
+      'html',
+      'html',
+      'html',
+      'html',
+    ])
+    expect(reparsed.links.map((link) => link.fragment)).toEqual([
+      'line1\n\n# Injected',
+      'line1\r\n\r\np2',
+      'line1\n\np2',
+      'p\nq',
+      'r\rs',
+    ])
+  })
+
+  test('escapes pipes in Markdown and HTML destinations so rewriting never splits GFM table cells', async () => {
+    const md = [
+      'Outside [b](a.md#p\\|q) [ang](<a.md#p\\|q>) [bsp](a.md#p\\\\\\|q) <a href="a.md#p|q">h</a>.',
+      '',
+      '| Kind | Link |',
+      '|---|---|',
+      '| bare-esc | [bare](a.md#foo\\|bar) |',
+      '| bare-ent | [ent](a.md#foo&#124;bar) |',
+      '| angle | [ang](<a.md#foo\\|bar>) |',
+      '| bs-pipe | [bsp](a.md#foo\\\\\\|bar) |',
+      '| html-dq | <a href="a.md#foo&#124;bar">dq</a> |',
+      "| html-sq | <a href='a.md#foo&#124;bar'>sq</a> |",
+      '| html-uq | <a href=a.md#foo&#124;bar>uq</a> |',
+      '',
+    ].join('\n')
+    const bytes = encode(md)
+    const derived = await deriveFile({ bytes, file: MD_FILE })
+    expect(derived.links).toHaveLength(11)
+
+    const rewritten = rewriteLinks(
+      bytes,
+      derived.links.map((link) => ({ ...link, resolvedDocumentId: TARGET_A })),
+      BASE,
+    )
+    const reparsed = await deriveFile({ bytes: rewritten, file: MD_FILE })
+    expect(reparsed.links).toHaveLength(derived.links.length)
+    expect(reparsed.links.map((link) => link.kind)).toEqual(derived.links.map((link) => link.kind))
+    expect(reparsed.links.map((link) => link.fragment)).toEqual(
+      derived.links.map((link) => link.fragment),
+    )
+  })
 })

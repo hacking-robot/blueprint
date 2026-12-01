@@ -22,7 +22,6 @@ const BODY = [
   '',
 ].join('\n')
 
-const TARGET_START = new TextEncoder().encode(BODY).indexOf('target.md#goals'.charCodeAt(0))
 const SAMPLE_LINK: DocumentLinkView = {
   ord: 1,
   kind: 'link',
@@ -41,8 +40,6 @@ const SAMPLE_LINK: DocumentLinkView = {
   line: 10,
   column: 14,
 }
-
-void TARGET_START
 
 describe('GET /v1/documents/:id/content?links=…', () => {
   test('defaults to original and forwards links=original and links=resolved with accurate Content-Length', async () => {

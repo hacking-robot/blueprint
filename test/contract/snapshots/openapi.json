@@ -2797,14 +2797,14 @@
                 "type": "null"
               }
             ],
-            "description": "The revision the index holds, or null before the first indexing. Links are returned only when this equals `current_revision`."
+            "description": "The revision the index holds, or null before the first indexing. Links are returned only when `index_status` is `indexed` and this equals `current_revision`."
           },
           "links": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/DocumentLink"
             },
-            "description": "Outgoing references of the current revision in file order. Empty until the current revision is indexed."
+            "description": "Outgoing references of the current revision in file order. Empty until the current revision and path are indexed (`index_status` is `indexed`)."
           }
         },
         "required": [
@@ -8412,7 +8412,7 @@
       "get": {
         "operationId": "getV1DocumentsByIdLinks",
         "summary": "List the outgoing links of a document",
-        "description": "The outgoing references extracted from the document's current revision in file order (FR-K1, FR-K2, FR-K6): Markdown links, images, reference definitions, autolinks, wiki links and raw HTML `src`/`href` attributes. Each entry reports its raw and decoded target, target kind, fragment, byte offsets, 1-based line and column, and live resolution state (`resolved_document_id`, `resolved_document_path`, `resolved_document_title`, `resolved_url`). Links pointing to soft-deleted documents report null resolution fields. Links are returned only when `indexed_revision` equals `current_revision`; until the current revision is indexed, `links` is empty and `index_status` / `indexed_revision` report the current state. A service client needs the docs:read scope to call this.",
+        "description": "The outgoing references extracted from the document's current revision in file order (FR-K1, FR-K2, FR-K6): Markdown links, images, reference definitions, autolinks, wiki links and raw HTML `src`/`href` attributes. Each entry reports its raw and decoded target, target kind, fragment, byte offsets, 1-based line and column, and live resolution state (`resolved_document_id`, `resolved_document_path`, `resolved_document_title`, `resolved_url`). Links pointing to soft-deleted documents report null resolution fields. Links are returned only when `index_status` is `indexed` and `indexed_revision` equals `current_revision`; until indexing (including re-indexing after a move or restore) completes, `links` is empty and `index_status` / `indexed_revision` report the current state. A service client needs the docs:read scope to call this.",
         "tags": [
           "Derived data"
         ],
@@ -8450,7 +8450,7 @@
                       "resolved_document_title": "Use outbox for events",
                       "resolved_url": "http://localhost:3000/v1/documents/01a228c1-4000-7e41-9a6b-2a3b4c5d6e7f#decision",
                       "start_offset": 612,
-                      "end_offset": 660,
+                      "end_offset": 663,
                       "line": 29,
                       "column": 24
                     }

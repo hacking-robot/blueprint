@@ -420,7 +420,7 @@ export const EXAMPLES = {
         resolved_url:
           'http://localhost:3000/v1/documents/01a228c1-4000-7e41-9a6b-2a3b4c5d6e7f#decision',
         start_offset: 612,
-        end_offset: 660,
+        end_offset: 663,
         line: 29,
         column: 24,
       },

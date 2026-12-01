@@ -146,12 +146,12 @@ export const documentLinksSchema = z
       .min(1)
       .nullable()
       .describe(
-        'The revision the index holds, or null before the first indexing. Links are returned only when this equals `current_revision`.',
+        'The revision the index holds, or null before the first indexing. Links are returned only when `index_status` is `indexed` and this equals `current_revision`.',
       ),
     links: z
       .array(documentLinkSchema)
       .describe(
-        'Outgoing references of the current revision in file order. Empty until the current revision is indexed.',
+        'Outgoing references of the current revision in file order. Empty until the current revision and path are indexed (`index_status` is `indexed`).',
       ),
   })
   .meta({ ref: 'DocumentLinks' })
