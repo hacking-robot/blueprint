@@ -18,8 +18,16 @@ const bytes = (text: string) => new TextEncoder().encode(text)
 const GENEROUS: DeriveLimits = { timeoutMs: 60_000, memoryLimitBytes: 2048 * MiB }
 /** 200,000 pairs of brackets: the parser takes more than four minutes on it (architecture.md, D-04). */
 const BRACKETS = bytes(`${'['.repeat(200_000)}${']'.repeat(200_000)}`)
-/** 100,000 headings in 600 KB: the parser grows the process by about 690 MB on it. */
+/**
+ * 100,000 headings in 600 KB. In a new thread the parser grows the memory of the
+ * process by 930 to 1,020 MB on them, and the heap of their thread by about as
+ * much (969 to 1,113 MB): macOS and Linux, Bun 1.4.5, 2026-11-30.
+ */
 const HEADINGS = bytes('## h\n\n'.repeat(100_000))
+/** 15,000 headings in 88 KB: the thread is kept after them, since its heap is under 256 MB once collected. */
+const HEADINGS_KEPT = bytes('## h\n\n'.repeat(15_000))
+/** 20,000 headings in 117 KB: in a new thread they grow the memory of the process by 205 to 275 MB. */
+const HEADINGS_AFTER = bytes('## h\n\n'.repeat(20_000))
 const GOALS = bytes(
   '# Goals\n\nReconcile the payments of a day [daily](./daily.md) and report every difference.\n',
 )
@@ -108,16 +116,39 @@ describe('the thread that parses', () => {
   )
 
   test(
-    'ends a job whose heap grew past the limit although the memory of the process did not',
+    'ends a job that takes, with what its thread kept, more than the memory limit, although the memory of the process grows by less than it',
     async () => {
-      // 100,000 headings: the process grows by about 700 to 800 MB on them, under a limit of 900 MB, and the heap of the thread by about 1,200 MB, over it.
+      // The first job keeps its thread. The job after is measured from where that one left the
+      // heap, and reuses most of it. Measured under Bun 1.4.5 on 2026-11-30, in this file's order:
+      // the heap of the thread reads 230 to 250 MB on Linux and 268 to 289 MB on macOS, while the
+      // memory of the process grows by 50 to 66 MB there and by nothing to 9 MB here. A limit of
+      // 144 MB lies between the two on both, by at least 78 MB on either side.
+      // The test this replaces gave 100,000 headings a limit of 900 MB, between numbers read on the
+      // laptop alone: in a new thread the process grows by about as much as the heap of the thread
+      // holds, so on Linux the job was ended by the reading in the process, which proved nothing
+      // about the reading in the thread, and on the runner of GitHub both were under 900 MB, and
+      // the test failed.
       const thread = createDeriveThread()
+      const first = await thread.derive({ bytes: HEADINGS_KEPT, file: markdown }, GENEROUS)
+      expect(first.kind).toBe('derived')
+      const limit = 144 * MiB
+      // How much the memory of the process grows while the job runs, read five times as often as the worker reads it.
+      const before = process.memoryUsage().rss
+      let peak = before
+      const watch = setInterval(() => {
+        peak = Math.max(peak, process.memoryUsage().rss)
+      }, 5)
       const outcome = await thread.derive(
-        { bytes: HEADINGS, file: markdown },
-        { timeoutMs: 60_000, memoryLimitBytes: 900 * MiB },
+        { bytes: HEADINGS_AFTER, file: markdown },
+        { timeoutMs: 60_000, memoryLimitBytes: limit },
       )
+      clearInterval(watch)
       expect(outcome.kind).toBe('memory')
-      if (outcome.kind === 'memory') expect(outcome.bytes).toBeGreaterThan(900 * MiB)
+      if (outcome.kind !== 'memory') return
+      // Over the limit by what the heap of the thread holds.
+      expect(outcome.bytes).toBeGreaterThan(limit)
+      // And under it by what the memory of the process grew: the reading in the worker's thread had nothing to end the job for. With the reading in the thread removed from the entry, this job is derived, on macOS and on Linux.
+      expect(peak - before).toBeLessThan(limit)
       // The thread that held that heap was ended with the job.
       const after = await thread.derive({ bytes: GOALS, file: markdown }, GENEROUS)
       expect(after.kind).toBe('derived')

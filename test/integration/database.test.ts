@@ -107,4 +107,34 @@ describe('the pool against a real PostgreSQL', () => {
       await database.close()
     }
   }, 30_000)
+
+  test('a connection that dies while its client is idle is logged once, and the pool makes good the client it lost', async () => {
+    const database = createDatabase(container.getConnectionUri(), logger)
+    // The client that ends the connection, given back at the end however it goes: the pool cannot close over one that is kept.
+    let killer: PoolClient | undefined
+    try {
+      const client = await database.pool.connect()
+      const pid = (await client.query<{ pid: number }>('select pg_backend_pid() as pid')).rows[0]
+        ?.pid
+      if (pid === undefined) throw new Error('the store did not say which connection it is')
+      // The pool hands out the client given back last, so the query that ends the connection holds one of its own.
+      killer = await database.pool.connect()
+      // Given back: from here the pool watches it, and it is idle.
+      client.release()
+      lines.length = 0
+      await killer.query('select pg_terminate_backend($1)', [pid])
+      await until(
+        async () => lines.some((line) => line.includes('database client error')),
+        'the error of the connection to be logged',
+      )
+      // The pool hears the client, and speaks after it: what it has to say is given a moment. Before the third review of R1.9 the error was logged twice, once by the pool and once by the client.
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      expect(lines.filter((line) => line.includes('database client error'))).toHaveLength(1)
+      // The pool goes on with the connections it has, and makes good the one it lost.
+      await database.ping()
+    } finally {
+      killer?.release()
+      await database.close()
+    }
+  }, 30_000)
 })

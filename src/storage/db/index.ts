@@ -28,17 +28,21 @@ export function createDatabase(connectionString: string, logger: Logger): Databa
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: CONNECTION_TIMEOUT_MS,
   })
-  // An idle client can fail on its own, for example when the server restarts. Without a
+  // A client can fail on its own, for example when the server restarts. Without a
   // listener that error would be thrown as an uncaught exception and stop the process.
-  pool.on('error', (error) => logger.error({ err: error }, 'database client error'))
   // The pool listens for that only while a client is idle, and takes its listener off while
   // the client is checked out. A connection that dies with a query in flight, or in the
   // middle of a transaction, then emits its error on the client with nobody to hear it,
   // which ends the process as surely: a restart or a failover of the database took the
-  // service down with it. Each client keeps a listener of its own for as long as it lives.
-  pool.on('connect', (client) =>
-    client.on('error', (error) => logger.error({ err: error }, 'database client error')),
-  )
+  // service down with it. So the error of a client is logged by a listener of its own, kept
+  // for as long as the client lives, checked out or idle.
+  const clientError = (error: Error): void => logger.error({ err: error }, 'database client error')
+  // The pool hears an idle client too, drops it, and says the same error again. Its listener
+  // is there for that: without one, emitting the error throws. It logs nothing, since the
+  // error was logged when the client said it. Before the third review of R1.9 both logged,
+  // and a connection that died idle was in the log twice.
+  pool.on('error', () => undefined)
+  pool.on('connect', (client) => client.on('error', clientError))
   return {
     pool,
     db: drizzle(pool, { schema }),

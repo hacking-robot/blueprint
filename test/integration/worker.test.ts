@@ -1254,7 +1254,7 @@ describe('the worker', () => {
   }, 60_000)
 
   test('a file that passes its memory limit is stopped, and says so', async () => {
-    // 100,000 headings in 600 KB: the parser grows the process by about 700 MB on them, and the heap of its thread by about 1,200 MB.
+    // 100,000 headings in 600 KB: in a new thread the parser grows the memory of the process by 930 to 1,020 MB, and the heap of their thread by about as much.
     const doc = await createMarkdown(
       'applications/checkout/prd/worker-heavy.md',
       'Worker heavy',
