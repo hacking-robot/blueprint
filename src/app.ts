@@ -13,6 +13,7 @@ import { problemResponse, problems, toProblem } from './domain/problems'
 import { SERVICE_VERSION } from './domain/service'
 import { requestLogging } from './obs/http'
 import type { Logger } from './obs/logger'
+import { assetRoutes } from './routes/assets'
 import { authenticate, type PasswordVerifier } from './routes/auth'
 import { clientRoutes } from './routes/clients'
 import { collectionRoutes } from './routes/collections'
@@ -23,6 +24,7 @@ import { internalProblem, jsonContent, securitySchemes } from './routes/openapi'
 import { searchRoutes } from './routes/search'
 import { bodyWithin } from './routes/validation'
 import { whoamiRoute } from './routes/whoami'
+import type { AssetService } from './services/asset/service'
 import type { AuthService } from './services/auth/service'
 import type { CollectionService } from './services/collection/service'
 import type { DocumentService } from './services/document/service'
@@ -32,6 +34,9 @@ import type { Readiness } from './storage/readiness'
 
 /** A request that has not been answered after this long gets a 503. */
 export const REQUEST_TIMEOUT_MS = 30_000
+
+const ASSET_UPLOAD_PATH = /^\/v1\/documents\/[^/]+\/assets$/
+const ASSET_ITEM_PATH = /^\/v1\/documents\/[^/]+\/assets\/[^/]+$/
 
 /**
  * Scalar's script, loaded by the browser from a CDN. The version is the one
@@ -46,11 +51,14 @@ export interface AppDeps {
   auth: AuthService
   collections: CollectionService
   documents: DocumentService
+  assets: AssetService
   jobs: JobService
   search: SearchService
   verifyPassword: PasswordVerifier
-  /** The most the file of a document may be, in bytes. The limit of a request body follows from it. */
+  /** The most the file of a document may be, in bytes. The limit of a non-asset request body follows from it. */
   documentBytes: number
+  /** The most one asset file may be, in bytes (`MAX_ASSET_BYTES`). Asset upload and replace body limits follow from it. */
+  assetBytes: number
   /** The address the service is reached at. The reference names it as its server. */
   publicBaseUrl: string
   /** Defaults to `REQUEST_TIMEOUT_MS`. Tests pass a shorter one. */
@@ -135,11 +143,23 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
   // document above stays public because it was registered first.
   app.use('/v1/*', authenticate({ auth: deps.auth, verifyPassword: deps.verifyPassword }))
   // After the credentials, so that a body nobody may send is never read, and before any route that reads one (D-02).
-  app.use('/v1/*', bodyWithin(requestBodyLimit(deps.documentBytes)))
+  // Asset upload and replace routes enforce their own limits derived from `MAX_ASSET_BYTES` right after scope checks (R1.12).
+  const documentBodyLimit = bodyWithin(requestBodyLimit(deps.documentBytes))
+  app.use('/v1/*', async (c, next) => {
+    const method = c.req.method
+    if (
+      (method === 'POST' && ASSET_UPLOAD_PATH.test(c.req.path)) ||
+      (method === 'PATCH' && ASSET_ITEM_PATH.test(c.req.path))
+    ) {
+      return await next()
+    }
+    return documentBodyLimit(c, next)
+  })
   app.route('/', whoamiRoute())
   app.route('/', clientRoutes({ auth: deps.auth }))
   app.route('/', collectionRoutes({ collections: deps.collections }))
   app.route('/', documentRoutes({ documents: deps.documents }))
+  app.route('/', assetRoutes({ assets: deps.assets, assetBytes: deps.assetBytes }))
   app.route('/', jobRoutes({ jobs: deps.jobs }))
   app.route('/', searchRoutes({ search: deps.search }))
 

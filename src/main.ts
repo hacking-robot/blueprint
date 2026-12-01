@@ -7,6 +7,7 @@ import { problemResponse, problems } from './domain/problems'
 import { createDeriveThread, type Derive } from './indexing/derive-thread'
 import { createWorker, type Worker, type WorkerSummary } from './indexing/worker'
 import { createLogger, type Logger } from './obs/logger'
+import { createAssetService } from './services/asset/service'
 import { createAuthService } from './services/auth/service'
 import { createCollectionService } from './services/collection/service'
 import { createDocumentService } from './services/document/service'
@@ -169,6 +170,13 @@ async function main(): Promise<void> {
     publicBaseUrl: config.publicBaseUrl,
     logger,
   })
+  const assets = createAssetService({
+    database,
+    blobs,
+    assetBytes: config.limits.assetBytes,
+    retentionDeletedDays: config.retentionDeletedDays,
+    logger,
+  })
   // The worker that takes jobs from the queue and indexes documents (D-11): a process of its own with ROLE=worker, inside the API with ROLE=all, and never with ROLE=api.
   const derive = createDeriveThread()
   const worker =
@@ -201,10 +209,12 @@ async function main(): Promise<void> {
     auth,
     collections,
     documents,
+    assets,
     jobs: createJobService({ database }),
     search: createSearchService({ database }),
     verifyPassword,
     documentBytes: config.limits.documentBytes,
+    assetBytes: config.limits.assetBytes,
     publicBaseUrl: config.publicBaseUrl,
   })
 
@@ -215,8 +225,11 @@ async function main(): Promise<void> {
       : Bun.serve({
           port: config.port,
           idleTimeout: IDLE_TIMEOUT_SECONDS,
-          // A backstop above the limit the application sets itself (D-02). Above it Bun answers 413 on its own, without problem details.
-          maxRequestBodySize: serverBodyLimit(config.limits.documentBytes),
+          // A backstop above the document and asset upload limits the application sets itself (D-02). Above it Bun answers 413 on its own, without problem details.
+          maxRequestBodySize: serverBodyLimit(
+            config.limits.documentBytes,
+            config.limits.assetBytes,
+          ),
           fetch: app.fetch,
           // Errors here never reached the application, for example a request that is not valid HTTP.
           error: (error) => {

@@ -32,6 +32,8 @@ const SAMPLE_LINK: DocumentLinkView = {
   resolved_document_id: TARGET_ID,
   resolved_document_path: 'applications/checkout/prd/target.md',
   resolved_document_title: 'Target',
+  resolved_asset_id: null,
+  resolved_asset_name: null,
   resolved_url: `${PUBLIC_BASE_URL}/v1/documents/${TARGET_ID}#goals`,
   start_offset: new TextEncoder().encode(BODY.slice(0, BODY.indexOf('target.md#goals'))).byteLength,
   end_offset:

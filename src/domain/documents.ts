@@ -329,9 +329,14 @@ export function requestBodyLimit(documentBytes: number): number {
   return 6 * documentBytes + 128 * 1024
 }
 
-/** The largest body `Bun.serve` accepts at all: above the limit the application sets, and never below 64 MiB. Above it Bun answers 413 on its own, without problem details. */
-export function serverBodyLimit(documentBytes: number): number {
-  return Math.max(64 * 1024 * 1024, requestBodyLimit(documentBytes) + 1024 * 1024)
+/**
+ * The largest body `Bun.serve` accepts at all: strictly above the application's
+ * document and asset upload limits, and never below 64 MiB. Above it Bun
+ * answers 413 on its own, without problem details.
+ */
+export function serverBodyLimit(documentBytes: number, assetBytes = 0): number {
+  const assetLimit = assetBytes > 0 ? 4 * assetBytes + 128 * 1024 + 1024 * 1024 : 0
+  return Math.max(64 * 1024 * 1024, requestBodyLimit(documentBytes) + 1024 * 1024, assetLimit)
 }
 
 // ---- Reading ----

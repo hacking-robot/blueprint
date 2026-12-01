@@ -2,6 +2,8 @@ import { describe, expect, test } from 'bun:test'
 import { getTableName } from 'drizzle-orm'
 import { getTableConfig } from 'drizzle-orm/pg-core'
 import {
+  assets,
+  assetVersions,
   auditEvents,
   clients,
   collections,
@@ -420,20 +422,23 @@ describe('the tables of what the indexer derives', () => {
       'target_kind',
       'fragment',
       'resolved_document_id',
+      'resolved_asset_id',
       'start_offset',
       'end_offset',
       'line',
       'column',
     ])
     expect(primaryKeyOf(documentLinks)).toEqual(['document_id', 'ord'])
-    expect(indexesOf(documentLinks)).toEqual([])
+    expect(indexesOf(documentLinks).map((index) => index?.name)).toEqual([
+      'document_links_resolved_asset_idx',
+    ])
     const of = (name: string) =>
       getTableConfig(documentLinks).columns.find((column) => column.name === name)?.enumValues
     expect(of('kind')).toEqual(['link', 'image', 'definition', 'autolink', 'wiki', 'html'])
     expect(of('target_kind')).toEqual(['external', 'fragment', 'id', 'path'])
   })
 
-  test('exist only because their document does: their rows go with it when it is purged, and a link stops naming a document that is gone', () => {
+  test('exist only because their document does: their rows go with it when it is purged, and a link stops naming a document or asset that is gone', () => {
     const onDelete = (table: Parameters<typeof getTableConfig>[0]) =>
       getTableConfig(table).foreignKeys.map((key) => {
         const reference = key.reference()
@@ -448,6 +453,47 @@ describe('the tables of what the indexer derives', () => {
     expect(onDelete(documentLinks)).toEqual([
       ['document_id', 'documents', 'cascade'],
       ['resolved_document_id', 'documents', 'set null'],
+      ['resolved_asset_id', 'assets', 'set null'],
+    ])
+  })
+})
+
+describe('the assets and asset_versions tables', () => {
+  test('have the columns, unique partial live-name index and primary key of architecture.md section 5.1', () => {
+    expect(columnsOf(assets)).toEqual([
+      'id',
+      'document_id',
+      'name',
+      'content_type',
+      'current_version',
+      'sha256',
+      'size_bytes',
+      'deleted_at',
+      'created_at',
+      'updated_at',
+    ])
+    expect(foreignKeysOf(assets)).toEqual([['document_id', 'documents', 'id']])
+    const assetIndexes = indexesOf(assets)
+    expect(assetIndexes.map((index) => index?.name)).toEqual([
+      'assets_live_name_key',
+      'assets_document_idx',
+    ])
+    expect(assetIndexes.find((i) => i?.name === 'assets_live_name_key')?.unique).toBe(true)
+
+    expect(columnsOf(assetVersions)).toEqual([
+      'asset_id',
+      'version',
+      'sha256',
+      'size_bytes',
+      'content_type',
+      'author',
+      'author_client_id',
+      'created_at',
+    ])
+    expect(primaryKeyOf(assetVersions)).toEqual(['asset_id', 'version'])
+    expect(foreignKeysOf(assetVersions)).toEqual([
+      ['asset_id', 'assets', 'id'],
+      ['author_client_id', 'clients', 'id'],
     ])
   })
 })

@@ -5,6 +5,7 @@ import { createApp } from '../../src/app'
 import type { Principal } from '../../src/domain/auth/principal'
 import { cursorOf } from '../../src/domain/cursor'
 import { etagOf } from '../../src/domain/documents'
+import { createAssetService } from '../../src/services/asset/service'
 import { type AuthService, createAuthService } from '../../src/services/auth/service'
 import {
   type CollectionService,
@@ -18,7 +19,7 @@ import { S3BlobStore } from '../../src/storage/blob/s3'
 import { createS3Client } from '../../src/storage/blob/s3-client'
 import { createDatabase, type Database } from '../../src/storage/db'
 import { runMigrations } from '../../src/storage/db/migrate'
-import { PUBLIC_BASE_URL, READY, RETENTION_DELETED_DAYS } from '../helpers/app'
+import { ASSET_BYTES, PUBLIC_BASE_URL, READY, RETENTION_DELETED_DAYS } from '../helpers/app'
 import { basicCredentials } from '../helpers/auth'
 import { hostileFiles, pdfFile } from '../helpers/binary-files'
 import {
@@ -183,12 +184,20 @@ describe('the writes on a document against PostgreSQL and the object store', () 
       auth,
       collections,
       documents: service,
+      assets: createAssetService({
+        database,
+        blobs,
+        assetBytes: ASSET_BYTES,
+        retentionDeletedDays: RETENTION_DELETED_DAYS,
+        logger,
+      }),
       jobs: createJobService({ database }),
       search: createSearchService({ database }),
       verifyPassword: (name, password) =>
         (name === 'alice' && password === 'alice-password') ||
         (name === 'bob' && password === 'bob-password'),
       documentBytes,
+      assetBytes: ASSET_BYTES,
       publicBaseUrl: PUBLIC_BASE_URL,
     })
 

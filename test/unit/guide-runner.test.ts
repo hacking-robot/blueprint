@@ -332,6 +332,20 @@ describe('the examples of the guide', () => {
       expect(requests).toHaveLength(1)
       expect(commands).toHaveLength(1)
     }
+    // Multipart blocks written with LF in Markdown are sent with CRLF framing as RFC 7578 requires.
+    const multipartPage = [
+      block(
+        'http',
+        'POST /v1/documents/1/assets\nContent-Type: multipart/form-data; boundary=b\n\n--b\nContent-Disposition: form-data; name="file"; filename="a.txt"\n\nhi\n--b--',
+      ),
+      block(
+        'http',
+        '200 OK\nContent-Type: application/json\n\n{\n  "name": "ci",\n  "id": "<id>"\n}',
+      ),
+    ].join('\n')
+    const mp = fake()
+    expect(await checkGuidePage('p.md', multipartPage, mp.handlers)).toEqual([])
+    expect(mp.requests[0]?.body).toContain('\r\n--b--')
   })
 
   test('do not take a line for a fence of backticks when its information string holds a backtick', async () => {

@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm'
 import {
   customType,
   index,
@@ -9,6 +10,7 @@ import {
   uuid,
 } from 'drizzle-orm/pg-core'
 import { chunkSources, linkKinds, targetKinds } from '../../../domain/derived'
+import { assets } from './assets'
 import { documents } from './documents'
 
 /**
@@ -113,6 +115,15 @@ export const documentLinks = pgTable(
     resolvedDocumentId: uuid('resolved_document_id').references(() => documents.id, {
       onDelete: 'set null',
     }),
+    /**
+     * The live asset of this document that the target named, looked up before
+     * document paths when indexing and kept in sync when the document's assets
+     * change (R1.12; architecture.md, section 6.4). Soft-deleted assets keep
+     * their row and readers check liveness; purged assets clear this column.
+     */
+    resolvedAssetId: uuid('resolved_asset_id').references(() => assets.id, {
+      onDelete: 'set null',
+    }),
     /** Byte offsets of the target in the stored file: where it starts, and one past where it ends. */
     startOffset: integer('start_offset').notNull(),
     endOffset: integer('end_offset').notNull(),
@@ -120,7 +131,12 @@ export const documentLinks = pgTable(
     line: integer('line').notNull(),
     column: integer('column').notNull(),
   },
-  (table) => [primaryKey({ columns: [table.documentId, table.ord] })],
+  (table) => [
+    primaryKey({ columns: [table.documentId, table.ord] }),
+    index('document_links_resolved_asset_idx')
+      .on(table.resolvedAssetId)
+      .where(sql`${table.resolvedAssetId} is not null`),
+  ],
 )
 
 export type DocumentSectionRow = typeof documentSections.$inferSelect

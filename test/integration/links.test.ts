@@ -8,6 +8,7 @@ import type { DocumentLinksView } from '../../src/domain/links'
 import { createDeriveThread, type Derive } from '../../src/indexing/derive-thread'
 import { deriveFile } from '../../src/indexing/pipeline'
 import { createWorker } from '../../src/indexing/worker'
+import { createAssetService } from '../../src/services/asset/service'
 import { createAuthService } from '../../src/services/auth/service'
 import { createCollectionService } from '../../src/services/collection/service'
 import { createDocumentService, type DocumentService } from '../../src/services/document/service'
@@ -18,7 +19,7 @@ import { S3BlobStore } from '../../src/storage/blob/s3'
 import { createS3Client } from '../../src/storage/blob/s3-client'
 import { createDatabase, type Database } from '../../src/storage/db'
 import { runMigrations } from '../../src/storage/db/migrate'
-import { DOCUMENT_BYTES, READY, RETENTION_DELETED_DAYS } from '../helpers/app'
+import { ASSET_BYTES, DOCUMENT_BYTES, READY, RETENTION_DELETED_DAYS } from '../helpers/app'
 import { basicCredentials } from '../helpers/auth'
 import { pdfFile } from '../helpers/binary-files'
 import {
@@ -125,10 +126,18 @@ describe('link rewriting on read and document links against real stores', () => 
       auth,
       collections,
       documents,
+      assets: createAssetService({
+        database,
+        blobs,
+        assetBytes: ASSET_BYTES,
+        retentionDeletedDays: RETENTION_DELETED_DAYS,
+        logger,
+      }),
       jobs: createJobService({ database }),
       search: createSearchService({ database }),
       verifyPassword: (name, password) => name === 'alice' && password === 'alice-password',
       documentBytes: DOCUMENT_BYTES,
+      assetBytes: ASSET_BYTES,
       publicBaseUrl: PUBLIC_BASE,
     })
 

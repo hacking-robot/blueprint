@@ -29,6 +29,7 @@ import { newId } from '../../domain/ids'
 import {
   type ContentLinksMode,
   type DocumentLinksView,
+  resolvedAssetUrl,
   resolvedDocumentUrl,
 } from '../../domain/links'
 import {
@@ -1164,7 +1165,8 @@ export function createDocumentService(deps: DocumentDependencies): DocumentServi
         (link) =>
           link.targetKind !== 'external' &&
           link.targetKind !== 'fragment' &&
-          link.resolvedDocumentId !== null,
+          (link.resolvedDocumentId !== null ||
+            (link.resolvedAssetId !== null && link.resolvedAssetName !== null)),
       )
       if (!hasRewritable) {
         const blob = await blobs.get(blobKey(found.currentSha256))
@@ -1172,7 +1174,7 @@ export function createDocumentService(deps: DocumentDependencies): DocumentServi
         return { view, body: blob.body, sizeBytes: found.currentSizeBytes }
       }
       const bytes = await bytesOf(id, found.currentSha256)
-      const rewritten = rewriteLinks(bytes, liveLinks, publicBaseUrl)
+      const rewritten = rewriteLinks(bytes, liveLinks, publicBaseUrl, id)
       return {
         view,
         body: rewritten,
@@ -1203,12 +1205,16 @@ export function createDocumentService(deps: DocumentDependencies): DocumentServi
             resolved_document_id: row.resolvedDocumentId,
             resolved_document_path: row.resolvedDocumentPath,
             resolved_document_title: row.resolvedDocumentTitle,
+            resolved_asset_id: row.resolvedAssetId,
+            resolved_asset_name: row.resolvedAssetName,
             resolved_url:
-              row.targetKind === 'external' ||
-              row.targetKind === 'fragment' ||
-              row.resolvedDocumentId === null
+              row.targetKind === 'external' || row.targetKind === 'fragment'
                 ? null
-                : resolvedDocumentUrl(publicBaseUrl, row.resolvedDocumentId, row.fragment),
+                : row.resolvedDocumentId !== null
+                  ? resolvedDocumentUrl(publicBaseUrl, row.resolvedDocumentId, row.fragment)
+                  : row.resolvedAssetId !== null && row.resolvedAssetName !== null
+                    ? resolvedAssetUrl(publicBaseUrl, found.id, row.resolvedAssetName, row.fragment)
+                    : null,
             start_offset: row.startOffset,
             end_offset: row.endOffset,
             line: row.line,

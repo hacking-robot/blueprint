@@ -30,6 +30,8 @@ describe('database migrations', () => {
         "select table_name from information_schema.tables where table_schema = 'public' order by table_name",
       )
       expect(tables.rows.map((row) => row.table_name)).toEqual([
+        'asset_versions',
+        'assets',
         'audit_events',
         'clients',
         'collections',
@@ -207,6 +209,7 @@ describe('database migrations', () => {
         ['document_chunks', 'document_chunks_id_key', true, false, false],
         ['document_chunks', 'document_chunks_search_idx', false, true, true],
         ['document_links', 'document_links_document_id_ord_pk', true, false, false],
+        ['document_links', 'document_links_resolved_asset_idx', false, false, false],
         ['document_sections', 'document_sections_document_id_ord_pk', true, false, false],
       ])
       const derivedKeys = await pool.query(
@@ -227,6 +230,11 @@ describe('database migrations', () => {
         },
         {
           on_table: 'document_links',
+          conname: 'document_links_resolved_asset_id_assets_id_fk',
+          confdeltype: 'n',
+        },
+        {
+          on_table: 'document_links',
           conname: 'document_links_resolved_document_id_documents_id_fk',
           confdeltype: 'n',
         },
@@ -237,11 +245,27 @@ describe('database migrations', () => {
         },
       ])
 
+      // The ninth migration creates `assets` with a unique partial index on live names per document, and `asset_versions`.
+      const assetIndexes = await pool.query(
+        "select indexname, indexdef from pg_indexes where tablename = 'assets' order by indexname",
+      )
+      expect(
+        assetIndexes.rows.map((row) => [
+          row.indexname,
+          /create unique index/i.test(row.indexdef),
+          / where /i.test(row.indexdef),
+        ]),
+      ).toEqual([
+        ['assets_document_idx', false, false],
+        ['assets_live_name_key', true, true],
+        ['assets_pkey', true, false],
+      ])
+
       const applied = () =>
         pool.query('select hash from drizzle.__drizzle_migrations order by id').then((r) => r.rows)
-      expect(await applied()).toHaveLength(8)
+      expect(await applied()).toHaveLength(9)
       await runMigrations(pool)
-      expect(await applied()).toHaveLength(8)
+      expect(await applied()).toHaveLength(9)
     } finally {
       await pool.end()
       await container.stop()
@@ -261,9 +285,7 @@ describe('database migrations', () => {
       // The migrations after the listing, from the derived tables on, are left out with it.
       const tags = journal.entries
         .map((entry) => entry.tag)
-        .filter(
-          (tag) => !tag.startsWith('0005_') && !tag.startsWith('0006_') && !tag.startsWith('0007_'),
-        )
+        .filter((tag) => Number(tag.slice(0, 4)) < 5)
       expect(tags).toHaveLength(5)
       mkdirSync(join(earlier, 'meta'))
       for (const tag of tags)
@@ -329,9 +351,9 @@ describe('database migrations', () => {
       // Once more, nothing happens.
       const applied = () =>
         pool.query('select hash from drizzle.__drizzle_migrations order by id').then((r) => r.rows)
-      expect(await applied()).toHaveLength(8)
+      expect(await applied()).toHaveLength(9)
       await runMigrations(pool)
-      expect(await applied()).toHaveLength(8)
+      expect(await applied()).toHaveLength(9)
     } finally {
       rmSync(earlier, { recursive: true, force: true })
       await pool.end()
@@ -351,7 +373,7 @@ describe('database migrations', () => {
       ) as { entries: { tag: string; when: number }[] }
       const tags = journal.entries
         .map((entry) => entry.tag)
-        .filter((tag) => !tag.startsWith('0007_'))
+        .filter((tag) => Number(tag.slice(0, 4)) < 7)
       expect(tags).toHaveLength(7)
       mkdirSync(join(earlier, 'meta'))
       for (const tag of tags)
@@ -417,9 +439,9 @@ describe('database migrations', () => {
       }
       const applied = () =>
         pool.query('select hash from drizzle.__drizzle_migrations order by id').then((r) => r.rows)
-      expect(await applied()).toHaveLength(8)
+      expect(await applied()).toHaveLength(9)
       await runMigrations(pool)
-      expect(await applied()).toHaveLength(8)
+      expect(await applied()).toHaveLength(9)
     } finally {
       rmSync(earlier, { recursive: true, force: true })
       await pool.end()

@@ -1,9 +1,9 @@
 import type { LinkKind, TargetKind } from '../domain/derived'
-import { resolvedDocumentUrl } from '../domain/links'
+import { resolvedAssetUrl, resolvedDocumentUrl } from '../domain/links'
 
 /**
- * Rewrites resolved internal document links in place using the UTF-8 byte
- * offsets stored in `document_links` (prd.md, FR-K1; architecture.md,
+ * Rewrites resolved internal document and asset links in place using the UTF-8
+ * byte offsets stored in `document_links` (prd.md, FR-K1; architecture.md,
  * section 6.5).
  *
  * The read path never parses Markdown: it splices the replacement URLs directly
@@ -18,6 +18,8 @@ export interface RewritableLink {
   readonly targetKind: TargetKind
   readonly fragment: string | null
   readonly resolvedDocumentId: string | null
+  readonly resolvedAssetId?: string | null
+  readonly resolvedAssetName?: string | null
   readonly startOffset: number
   readonly endOffset: number
 }
@@ -119,20 +121,37 @@ function percentEncodeChar(ch: string): string {
   return `%${ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`
 }
 
+/** Computes the replacement URL for a link, or `undefined` when the link is not rewritten. */
+function targetUrlOf(
+  link: RewritableLink,
+  publicBaseUrl: string,
+  documentId?: string,
+): string | undefined {
+  if (link.targetKind === 'external' || link.targetKind === 'fragment') return undefined
+  if (link.resolvedDocumentId !== null) {
+    return resolvedDocumentUrl(publicBaseUrl, link.resolvedDocumentId, link.fragment)
+  }
+  if (documentId !== undefined && link.resolvedAssetId != null && link.resolvedAssetName != null) {
+    return resolvedAssetUrl(publicBaseUrl, documentId, link.resolvedAssetName, link.fragment)
+  }
+  return undefined
+}
+
 /**
- * Rewrites every resolved internal document link in `bytes` to its absolute API
- * URL under `publicBaseUrl`. Returns `bytes` unchanged (without copying) when
- * no link qualifies for rewriting.
+ * Rewrites every resolved internal document or asset link in `bytes` to its
+ * absolute API URL under `publicBaseUrl`. Returns `bytes` unchanged (without
+ * copying) when no link qualifies for rewriting.
  */
 export function rewriteLinks(
   bytes: Uint8Array,
   links: readonly RewritableLink[],
   publicBaseUrl: string,
+  documentId?: string,
 ): Uint8Array {
-  const candidates: RewritableLink[] = []
+  const candidates: { link: RewritableLink; url: string }[] = []
   for (const link of links) {
-    if (link.targetKind === 'external' || link.targetKind === 'fragment') continue
-    if (link.resolvedDocumentId === null) continue
+    const url = targetUrlOf(link, publicBaseUrl, documentId)
+    if (url === undefined) continue
     if (
       link.startOffset < 0 ||
       link.startOffset > link.endOffset ||
@@ -140,19 +159,18 @@ export function rewriteLinks(
     ) {
       continue
     }
-    candidates.push(link)
+    candidates.push({ link, url })
   }
   if (candidates.length === 0) return bytes
 
-  candidates.sort((left, right) => left.startOffset - right.startOffset)
+  candidates.sort((left, right) => left.link.startOffset - right.link.startOffset)
 
   const edits: { start: number; end: number; replacement: Uint8Array }[] = []
   let cursor = 0
   let totalBytes = bytes.byteLength
-  for (const link of candidates) {
+  for (const { link, url } of candidates) {
     // Guard against overlapping ranges so bytes are never duplicated or corrupted.
     if (link.startOffset < cursor) continue
-    const url = resolvedDocumentUrl(publicBaseUrl, link.resolvedDocumentId as string, link.fragment)
     const replacement = encoder.encode(formatReplacement(bytes, link, url))
     edits.push({ start: link.startOffset, end: link.endOffset, replacement })
     totalBytes += replacement.byteLength - (link.endOffset - link.startOffset)

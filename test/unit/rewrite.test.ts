@@ -377,4 +377,50 @@ describe('rewriteLinks', () => {
       derived.links.map((link) => link.fragment),
     )
   })
+
+  test('rewrites resolved asset links alongside document links across Markdown, HTML and wiki syntax', async () => {
+    const DOC_ID = '01950000-0000-7000-8000-000000000099'
+    const ASSET_ID = '01950000-0000-7000-8000-0000000000aa'
+    const md = [
+      '![Flow](flow.png) [PDF](./spec.pdf#page=2) <img src="flow.png"> ![[flow.png]] [Doc](other.md)',
+      '',
+    ].join('\n')
+    const bytes = encode(md)
+    const derived = await deriveFile({ bytes, file: MD_FILE })
+    expect(derived.links).toHaveLength(5)
+
+    const links = derived.links.map((link) => {
+      if (link.rawTarget === 'other.md') {
+        return {
+          ...link,
+          resolvedDocumentId: TARGET_A,
+          resolvedAssetId: null,
+          resolvedAssetName: null,
+        }
+      }
+      if (link.rawTarget.includes('spec.pdf')) {
+        return {
+          ...link,
+          resolvedDocumentId: null,
+          resolvedAssetId: ASSET_ID,
+          resolvedAssetName: 'spec.pdf',
+        }
+      }
+      return {
+        ...link,
+        resolvedDocumentId: null,
+        resolvedAssetId: ASSET_ID,
+        resolvedAssetName: 'flow.png',
+      }
+    })
+    const rewritten = rewriteLinks(bytes, links, BASE, DOC_ID)
+    expect(decode(rewritten)).toBe(
+      `![Flow](${BASE}/v1/documents/${DOC_ID}/assets/flow.png) [PDF](${BASE}/v1/documents/${DOC_ID}/assets/spec.pdf#page=2) <img src="${BASE}/v1/documents/${DOC_ID}/assets/flow.png"> ![[${BASE}/v1/documents/${DOC_ID}/assets/flow.png]] [Doc](${BASE}/v1/documents/${TARGET_A})\n`,
+    )
+    // Without documentId, asset links are left untouched while document links still rewrite.
+    const withoutDocId = rewriteLinks(bytes, links, BASE)
+    expect(decode(withoutDocId)).toBe(
+      `![Flow](flow.png) [PDF](./spec.pdf#page=2) <img src="flow.png"> ![[flow.png]] [Doc](${BASE}/v1/documents/${TARGET_A})\n`,
+    )
+  })
 })

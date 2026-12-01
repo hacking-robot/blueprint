@@ -14,6 +14,7 @@ import {
 } from '../../src/indexing/derive-thread'
 import { deriveFile } from '../../src/indexing/pipeline'
 import { createWorker, type Worker, type WorkerDependencies } from '../../src/indexing/worker'
+import { createAssetService } from '../../src/services/asset/service'
 import { createAuthService } from '../../src/services/auth/service'
 import { createCollectionService } from '../../src/services/collection/service'
 import { createDocumentService, type DocumentService } from '../../src/services/document/service'
@@ -37,7 +38,7 @@ import {
 } from '../../src/storage/db/jobs'
 import { runMigrations } from '../../src/storage/db/migrate'
 import { createReadiness } from '../../src/storage/readiness'
-import { PUBLIC_BASE_URL, READY } from '../helpers/app'
+import { PUBLIC_BASE_URL, READY, RETENTION_DELETED_DAYS } from '../helpers/app'
 import { basicCredentials } from '../helpers/auth'
 import { pdfFile } from '../helpers/binary-files'
 import {
@@ -333,10 +334,18 @@ beforeAll(async () => {
     auth,
     collections,
     documents,
+    assets: createAssetService({
+      database,
+      blobs,
+      assetBytes: 25 * 1024 * 1024,
+      retentionDeletedDays: RETENTION_DELETED_DAYS,
+      logger,
+    }),
     jobs: createJobService({ database }),
     search: createSearchService({ database }),
     verifyPassword: (name, password) => name === 'alice' && password === 'alice-password',
     documentBytes: LIMIT,
+    assetBytes: 25 * 1024 * 1024,
     publicBaseUrl: PUBLIC_BASE_URL,
   })
 }, 180_000)
@@ -2386,10 +2395,18 @@ describe('the jobs as administrators see them, and readiness', () => {
       auth,
       collections,
       documents,
+      assets: createAssetService({
+        database,
+        blobs,
+        assetBytes: 25 * 1024 * 1024,
+        retentionDeletedDays: RETENTION_DELETED_DAYS,
+        logger,
+      }),
       jobs: createJobService({ database }),
       search: createSearchService({ database }),
       verifyPassword: (name, password) => name === 'alice' && password === 'alice-password',
       documentBytes: LIMIT,
+      assetBytes: 25 * 1024 * 1024,
       publicBaseUrl: PUBLIC_BASE_URL,
     })
     const notReady = await lagging.request('/readyz')

@@ -152,8 +152,12 @@ async function checkRequest(
       return say(request.line, `a value is asked for that no answer gave yet`)
     headers[line.slice(0, colon).trim().toLowerCase()] = value
   }
-  const body = replacePlaceholders(lines.body, values)
-  if (body === undefined) return say(request.line, 'a value is asked for that no answer gave yet')
+  const rawBody = replacePlaceholders(lines.body, values)
+  if (rawBody === undefined)
+    return say(request.line, 'a value is asked for that no answer gave yet')
+  // Markdown code blocks use LF line endings, whereas RFC 7578 multipart/form-data requires CRLF framing.
+  const isMultipart = /^multipart\/form-data\b/i.test(headers['content-type'] ?? '')
+  const body = isMultipart ? rawBody.replace(/\r?\n/g, '\r\n') : rawBody
 
   const got = await handlers.request({ method, path, headers, ...(body === '' ? {} : { body }) })
   const shownStatus = Number(STATUS_LINE.exec(firstLine(answer.code))?.[1])

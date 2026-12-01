@@ -86,11 +86,11 @@ export const DOCUMENT_MEDIA_TYPES =
   'Send the document as JSON, with a Content-Type of application/json, or as multipart/form-data.'
 
 /** For a route that reads a body that is JSON or multipart: anything else is refused before the body is parsed. */
-export function jsonOrMultipart(): MiddlewareHandler<AppEnv> {
+export function jsonOrMultipart(detail = DOCUMENT_MEDIA_TYPES): MiddlewareHandler<AppEnv> {
   return async (c, next) => {
     const type = c.req.header('Content-Type') ?? ''
     if (!JSON_TYPE.test(type) && !MULTIPART_TYPE.test(type)) {
-      throw problems.unsupportedMediaType(DOCUMENT_MEDIA_TYPES)
+      throw problems.unsupportedMediaType(detail)
     }
     await next()
   }

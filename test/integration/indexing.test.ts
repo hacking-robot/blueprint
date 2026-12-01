@@ -309,9 +309,10 @@ The referrer reconciles nothing itself.
       ['document_chunks', 'document_chunks_id_key', true, false, false],
       ['document_chunks', 'document_chunks_search_idx', false, true, true],
       ['document_links', 'document_links_document_id_ord_pk', true, false, false],
+      ['document_links', 'document_links_resolved_asset_idx', false, false, false],
       ['document_sections', 'document_sections_document_id_ord_pk', true, false, false],
     ])
-    // The rows exist only because the document does; a link stops naming a document that is gone.
+    // The rows exist only because the document does; a link stops naming a document or asset that is gone.
     const keys = await database.pool.query(
       "select conrelid::regclass::text as on_table, conname, confdeltype from pg_constraint where contype = 'f' and conrelid::regclass::text in ('document_chunks', 'document_links', 'document_sections') order by on_table, conname",
     )
@@ -325,6 +326,11 @@ The referrer reconciles nothing itself.
         on_table: 'document_links',
         conname: 'document_links_document_id_documents_id_fk',
         confdeltype: 'c',
+      },
+      {
+        on_table: 'document_links',
+        conname: 'document_links_resolved_asset_id_assets_id_fk',
+        confdeltype: 'n',
       },
       {
         on_table: 'document_links',

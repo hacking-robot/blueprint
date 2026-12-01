@@ -62,6 +62,21 @@ export function resolvedDocumentUrl(
   return fragment === null ? base : `${base}#${fragment}`
 }
 
+/**
+ * The absolute API URL a resolved asset link points to (architecture.md,
+ * section 6.5): `<PUBLIC_BASE_URL>/v1/documents/<documentId>/assets/<name>`,
+ * with `#<fragment>` when the link carried a fragment.
+ */
+export function resolvedAssetUrl(
+  publicBaseUrl: string,
+  documentId: string,
+  assetName: string,
+  fragment: string | null,
+): string {
+  const base = `${normalizePublicBaseUrl(publicBaseUrl)}/v1/documents/${documentId}/assets/${encodeURIComponent(assetName)}`
+  return fragment === null ? base : `${base}#${fragment}`
+}
+
 // ---- Outgoing links response (`GET /v1/documents/{id}/links`) ----
 
 /** One outgoing link extracted from a document, with its live resolution state. */
@@ -105,6 +120,17 @@ export const documentLinkSchema = z
       .string()
       .nullable()
       .describe('The current title of the resolved live document, or null.'),
+    resolved_asset_id: z
+      .string()
+      .uuid()
+      .nullable()
+      .describe(
+        'The live asset of this document that this reference resolves to, or null when it does not resolve to an asset.',
+      ),
+    resolved_asset_name: z
+      .string()
+      .nullable()
+      .describe('The current name of the resolved live asset, or null.'),
     resolved_url: z
       .string()
       .nullable()

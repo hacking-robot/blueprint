@@ -3,6 +3,7 @@ import { z } from 'zod'
 import type { DocumentView } from '../../src/domain/documents'
 import { EXAMPLES, jsonContent, requestExample } from '../../src/routes/openapi'
 import { createTestApp, HUMANS } from '../helpers/app'
+import { anAsset } from '../helpers/asset'
 import { basicCredentials } from '../helpers/auth'
 import { aCollection } from '../helpers/collection'
 import { aDocument } from '../helpers/document'
@@ -200,7 +201,7 @@ describe('the reference', () => {
   })
 
   test('answers with the shape of each example when the example is what is sent', async () => {
-    const { app, auth, collections, documents } = createTestApp()
+    const { app, auth, collections, documents, assets } = createTestApp()
     // A client for the list; the example of the create creates "my-pipeline", so this one has another name.
     auth.add('docs-bot', ['docs:read'])
     const revoked = auth.add('ci', ['docs:read'])
@@ -222,13 +223,24 @@ describe('the reference', () => {
       ),
       links: heldLinks,
     }
+    const seedAsset = () => {
+      assets.clear()
+      assets.add(
+        anAsset(
+          held.view.id,
+          { ...EXAMPLES.asset, document_id: held.view.id },
+          new TextEncoder().encode(EXAMPLES.assetContent),
+        ),
+      )
+    }
     documents.add(held)
+    seedAsset()
     const whole = await document()
     const paths = (whole as { paths: unknown }).paths as Record<string, Record<string, Operation>>
     let checked = 0
     for (const [path, methods] of Object.entries(paths)) {
       for (const [method, operation] of Object.entries(methods)) {
-        // The document the test holds is put back before each operation, since one of them deletes it.
+        // The document and its asset are put back before each operation, since some rename or delete them.
         documents.add({
           ...aDocument(
             held.view as unknown as Partial<DocumentView>,
@@ -236,28 +248,45 @@ describe('the reference', () => {
           ),
           links: heldLinks,
         })
+        seedAsset()
         const success = Object.entries(operation.responses ?? {}).find(([status]) =>
           status.startsWith('2'),
         )
         if (success === undefined) throw new Error(`No success described for ${method} ${path}`)
         const [status, response] = success
         const name = `${method.toUpperCase()} ${path}`
-        const body = exampleOf(Object.values(operation.requestBody?.content ?? {})[0] ?? {}, whole)
-        // Every parameter takes its example, but an invented identifier would find no row to act on: the clients take a client the test holds, and the jobs the jobs the stand-in holds, the done one to be read and the dead one to be put back.
+        const firstRequestMedia = Object.entries(operation.requestBody?.content ?? {})[0]
+        const body =
+          firstRequestMedia === undefined ? undefined : exampleOf(firstRequestMedia[1], whole)
+        // Every parameter takes its example, but an invented identifier would find no row to act on: the clients take a client the test holds, and the jobs/assets take the ids the stand-ins hold.
         const known =
           path === '/v1/jobs/{id}'
             ? { id: EXAMPLES.job.id }
             : path === '/v1/jobs/{id}/retry'
               ? { id: EXAMPLES.deadJob.id }
-              : { id: revoked.view.id }
+              : path === '/v1/assets/{id}/restore'
+                ? { id: EXAMPLES.asset.id }
+                : { id: revoked.view.id }
         const address = addressOf(operation, path, whole, known)
+        let requestBody: string | FormData | undefined
+        const headers: Record<string, string> = {
+          Authorization: basicCredentials('alice', HUMANS.alice),
+        }
+        if (firstRequestMedia?.[0] === 'multipart/form-data' && body !== undefined) {
+          const form = new FormData()
+          const multipart = body as { files?: { name: string; content: string }[] }
+          for (const file of multipart.files ?? []) {
+            form.append('files', new File([file.content], file.name))
+          }
+          requestBody = form
+        } else if (body !== undefined) {
+          headers['Content-Type'] = 'application/json'
+          requestBody = JSON.stringify(body)
+        }
         const answer = await app.request(address, {
           method: method.toUpperCase(),
-          headers: {
-            Authorization: basicCredentials('alice', HUMANS.alice),
-            ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
-          },
-          body: body === undefined ? undefined : JSON.stringify(body),
+          headers,
+          body: requestBody,
         })
         expect(answer.status, name).toBe(Number(status))
         const example = Object.values(response.content ?? {})
@@ -269,7 +298,7 @@ describe('the reference', () => {
           continue
         }
         expect(text, name).not.toBe('')
-        // An answer that is text, such as the content of a document, must be its example exactly: the stored bytes come back unchanged.
+        // An answer that is text, such as the content of a document or an SVG asset, must be its example exactly: the stored bytes come back unchanged.
         if (typeof example === 'string') {
           expect(text, name).toBe(example)
           checked += 1
@@ -280,7 +309,41 @@ describe('the reference', () => {
       }
     }
     // Every operation with an example of its answer: a 204 is its own example and adds none.
-    expect(checked).toBe(28)
+    expect(checked).toBe(35)
+  })
+
+  test('answers the multipart example of replacing an asset with the shape of the answer', async () => {
+    const { app, auth, assets } = createTestApp()
+    const docId = auth.add('asset-doc', ['docs:read']).view.id
+    assets.add(
+      anAsset(
+        docId,
+        { ...EXAMPLES.asset, document_id: docId },
+        new TextEncoder().encode(EXAMPLES.assetContent),
+      ),
+    )
+    const whole = await document()
+    const paths = (whole as { paths: unknown }).paths as Record<
+      string,
+      Record<string, { requestBody: { content: Record<string, { example?: unknown }> } }>
+    >
+    const shown =
+      paths['/v1/documents/{id}/assets/{name}']?.patch?.requestBody?.content['multipart/form-data']
+        ?.example
+    expect(shown).toEqual(EXAMPLES.replaceAsset.multipart)
+    const { file } = shown as { file: { name: string; content: string } }
+    const form = new FormData()
+    form.set('file', new File([file.content], file.name, { type: 'image/svg+xml' }))
+    const response = await app.request(`/v1/documents/${docId}/assets/${EXAMPLES.asset.name}`, {
+      method: 'PATCH',
+      headers: { Authorization: basicCredentials('alice', HUMANS.alice) },
+      body: form,
+    })
+    expect(response.status).toBe(200)
+    const body = (await response.json()) as { asset: Json & Record<string, Json> }
+    expect(fits(EXAMPLES.replaceAsset.after as unknown as Json, body.asset)).toEqual([])
+    expect(body.asset.current_version).toBe(2)
+    expect(body.asset.content_type).toBe('image/svg+xml')
   })
 
   test('answers the multipart example with the shape of the answer when it is sent as multipart', async () => {

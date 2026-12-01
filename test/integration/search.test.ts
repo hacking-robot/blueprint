@@ -18,6 +18,7 @@ import {
 } from '../../src/domain/search'
 import { createDeriveThread, type Derive } from '../../src/indexing/derive-thread'
 import { createWorker, type Worker } from '../../src/indexing/worker'
+import { createAssetService } from '../../src/services/asset/service'
 import { type AuthService, createAuthService } from '../../src/services/auth/service'
 import {
   type CollectionService,
@@ -262,10 +263,18 @@ describe('keyword search against PostgreSQL, RustFS and the worker (R1.10)', () 
       auth,
       collections,
       documents,
+      assets: createAssetService({
+        database,
+        blobs,
+        assetBytes: 25 * 1024 * 1024,
+        retentionDeletedDays: RETENTION_DELETED_DAYS,
+        logger,
+      }),
       jobs: createJobService({ database }),
       search: createSearchService({ database }),
       verifyPassword: (name, password) => name === 'alice' && password === 'alice-password',
       documentBytes: LIMIT,
+      assetBytes: 25 * 1024 * 1024,
       publicBaseUrl: PUBLIC_BASE_URL,
     })
 

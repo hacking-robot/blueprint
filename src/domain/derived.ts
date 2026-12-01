@@ -67,11 +67,17 @@ export interface LinkRow {
 export interface ResolvedLink extends LinkRow {
   /**
    * The document that is not deleted and has this id, has this path, or had
-   * it. Null when none does, and for a target that names no document. How it
-   * was found is read from the document at any time after: its id, its path,
-   * or a path it no longer has.
+   * it. Null when none does, and for a target that names an asset or no
+   * document. How it was found is read from the document at any time after:
+   * its id, its path, or a path it no longer has.
    */
   readonly resolvedDocumentId: string | null
+  /**
+   * The live asset of the referring document whose name matches the target
+   * (architecture.md, section 6.4). Null when the target resolves to a
+   * document, is external/fragment, or matches no live asset.
+   */
+  readonly resolvedAssetId: string | null
 }
 
 // ---- Chunks ----

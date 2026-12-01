@@ -4,6 +4,7 @@ import { cursorOf } from '../domain/cursor'
 import { MAX_JOB_ATTEMPTS } from '../domain/jobs'
 import { checkedAgainst, requestExample } from '../domain/reference'
 import { withHeaderFields } from '../markdown/header'
+import { sha256Hex } from '../storage/blob/keys'
 
 // For the routes, which give their parameters and bodies their examples.
 export { requestExample }
@@ -109,6 +110,52 @@ function stamped(file: string, written: { updated: string; revision: number }): 
 
 /** The document of the examples: its id, and the times of its writes. */
 const DOCUMENT_ID = '01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a'
+/** The asset of the examples: a small SVG diagram attached to the document of the examples. */
+const ASSET_ID = '01a228c5-7100-7e41-9a6b-3c4d5e6f7a8b'
+const ASSET_CREATED_AT = '2026-11-29T19:26:00.000Z'
+const ASSET_UPDATED_AT = '2026-11-29T19:33:00.000Z'
+const ASSET_CONTENT =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 40"><text x="8" y="24">Checkout</text></svg>\n'
+const ASSET_CONTENT_V2 =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 140 40"><text x="8" y="24">Checkout v2</text></svg>\n'
+const ASSET_BYTES = new TextEncoder().encode(ASSET_CONTENT)
+const ASSET_BYTES_V2 = new TextEncoder().encode(ASSET_CONTENT_V2)
+const ASSET_SHA256 = sha256Hex(ASSET_BYTES)
+const ASSET_SHA256_V2 = sha256Hex(ASSET_BYTES_V2)
+
+const ASSET_FIRST = {
+  id: ASSET_ID,
+  document_id: DOCUMENT_ID,
+  name: 'checkout-flow.svg',
+  content_type: 'image/svg+xml',
+  size_bytes: ASSET_BYTES.byteLength,
+  sha256: ASSET_SHA256,
+  current_version: 1,
+  referenced: true,
+  created_at: ASSET_CREATED_AT,
+  updated_at: ASSET_CREATED_AT,
+  deleted_at: null,
+} as const
+
+const ASSET_VERSION_1 = {
+  version: 1,
+  content_type: 'image/svg+xml',
+  size_bytes: ASSET_BYTES.byteLength,
+  sha256: ASSET_SHA256,
+  author: 'alice',
+  author_client_id: null,
+  created_at: ASSET_CREATED_AT,
+} as const
+
+const ASSET_VERSION_2 = {
+  version: 2,
+  content_type: 'image/svg+xml',
+  size_bytes: ASSET_BYTES_V2.byteLength,
+  sha256: ASSET_SHA256_V2,
+  author: 'alice',
+  author_client_id: null,
+  created_at: ASSET_UPDATED_AT,
+} as const
 const CREATED_AT = '2026-11-29T19:24:05.000Z'
 /** When its content was replaced, which made revision 2. */
 const REPLACED_AT = '2026-11-29T19:31:12.000Z'
@@ -417,6 +464,8 @@ export const EXAMPLES = {
         resolved_document_id: '01a228c1-4000-7e41-9a6b-2a3b4c5d6e7f',
         resolved_document_path: 'applications/checkout/adr/2026-11-12-use-outbox-for-events.md',
         resolved_document_title: 'Use outbox for events',
+        resolved_asset_id: null,
+        resolved_asset_name: null,
         resolved_url:
           'http://localhost:3000/v1/documents/01a228c1-4000-7e41-9a6b-2a3b4c5d6e7f#decision',
         start_offset: 612,
@@ -684,6 +733,70 @@ export const EXAMPLES = {
       ],
       next_cursor: null,
       count: 1,
+    },
+  },
+  /** An asset of the document of the examples: an SVG diagram served as an attachment with the sandboxing policy. */
+  asset: ASSET_FIRST,
+  assetContent: ASSET_CONTENT,
+  assetVersion: ASSET_VERSION_1,
+  assetsList: {
+    request: {
+      include_deleted: 'false' as const,
+      only_deleted: 'false' as const,
+    },
+    answer: {
+      document_id: DOCUMENT_ID,
+      assets: [ASSET_FIRST],
+    },
+  },
+  uploadAssets: {
+    multipart: {
+      files: [{ name: 'checkout-flow-upload.svg', content: ASSET_CONTENT }],
+    },
+    answer: {
+      assets: [ASSET_FIRST],
+    },
+  },
+  replaceAsset: {
+    multipart: {
+      file: { name: 'checkout-flow.svg', content: ASSET_CONTENT_V2 },
+    },
+    after: {
+      ...ASSET_FIRST,
+      size_bytes: ASSET_BYTES_V2.byteLength,
+      sha256: ASSET_SHA256_V2,
+      current_version: 2,
+      updated_at: ASSET_UPDATED_AT,
+    },
+  },
+  renameAsset: {
+    request: { name: 'checkout-flow-v2.svg' },
+    ifMatch: `"${ASSET_ID}-v1"`,
+    after: {
+      ...ASSET_FIRST,
+      name: 'checkout-flow-v2.svg',
+      updated_at: ASSET_UPDATED_AT,
+    },
+  },
+  deleteAsset: {
+    ifMatch: `"${ASSET_ID}-v1"`,
+  },
+  assetVersions: {
+    request: { limit: 50, cursor: cursorOf({ version: 3 }) },
+    list: {
+      asset_id: ASSET_ID,
+      name: 'checkout-flow.svg',
+      current_version: 2,
+      versions: [ASSET_VERSION_2, ASSET_VERSION_1],
+      next_cursor: null,
+    },
+  },
+  restoreAsset: {
+    request: { name: 'checkout-flow-restored.svg' },
+    ifMatch: `"${ASSET_ID}-v1"`,
+    after: {
+      ...ASSET_FIRST,
+      name: 'checkout-flow-restored.svg',
     },
   },
 } as const

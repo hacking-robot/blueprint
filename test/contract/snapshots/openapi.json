@@ -2711,6 +2711,26 @@
               "null"
             ]
           },
+          "resolved_asset_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The live asset of this document that this reference resolves to, or null when it does not resolve to an asset."
+          },
+          "resolved_asset_name": {
+            "description": "The current name of the resolved live asset, or null.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "resolved_url": {
             "description": "The absolute API URL this link rewrites to under `links=resolved`, or null when it is not rewritten.",
             "type": [
@@ -2753,6 +2773,8 @@
           "resolved_document_id",
           "resolved_document_path",
           "resolved_document_title",
+          "resolved_asset_id",
+          "resolved_asset_name",
           "resolved_url",
           "start_offset",
           "end_offset",
@@ -4678,6 +4700,277 @@
           "resolved_by"
         ],
         "additionalProperties": false
+      },
+      "Asset": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+            "description": "Immutable asset identifier (UUIDv7). Used to restore a deleted asset."
+          },
+          "document_id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+            "description": "The document that owns this asset."
+          },
+          "name": {
+            "type": "string",
+            "description": "Basename of the asset within its document."
+          },
+          "content_type": {
+            "type": "string",
+            "description": "Media type detected from the stored bytes, without parameters."
+          },
+          "size_bytes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Size of the current version in bytes."
+          },
+          "sha256": {
+            "type": "string",
+            "description": "SHA-256 checksum of the current version, as 64 lowercase hex characters."
+          },
+          "current_version": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991,
+            "description": "Current version number, starting at 1."
+          },
+          "referenced": {
+            "type": "boolean",
+            "description": "Whether the document’s indexed current revision references this live asset. Always false for deleted assets and while the document is unindexed."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+          },
+          "deleted_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the asset was soft-deleted, or null while live."
+          }
+        },
+        "required": [
+          "id",
+          "document_id",
+          "name",
+          "content_type",
+          "size_bytes",
+          "sha256",
+          "current_version",
+          "referenced",
+          "created_at",
+          "updated_at",
+          "deleted_at"
+        ],
+        "additionalProperties": false
+      },
+      "AssetList": {
+        "type": "object",
+        "properties": {
+          "document_id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+            "description": "The document whose assets are listed."
+          },
+          "assets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Asset"
+            },
+            "description": "Assets of the document, ordered by name (byte order), live before deleted."
+          }
+        },
+        "required": [
+          "document_id",
+          "assets"
+        ],
+        "additionalProperties": false
+      },
+      "UploadedAssets": {
+        "type": "object",
+        "properties": {
+          "assets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Asset"
+            },
+            "description": "The newly created assets, in the order they were sent."
+          }
+        },
+        "required": [
+          "assets"
+        ],
+        "additionalProperties": false
+      },
+      "SingleAsset": {
+        "type": "object",
+        "properties": {
+          "asset": {
+            "$ref": "#/components/schemas/Asset"
+          }
+        },
+        "required": [
+          "asset"
+        ],
+        "additionalProperties": false
+      },
+      "RenameAssetRequest": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "New basename for the asset within its document. Must be free among live assets."
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "additionalProperties": false,
+        "examples": [
+          {
+            "name": "checkout-flow-v2.svg"
+          }
+        ]
+      },
+      "AssetVersion": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991,
+            "description": "Version number, starting at 1."
+          },
+          "content_type": {
+            "type": "string",
+            "description": "Media type detected from the bytes of this version."
+          },
+          "size_bytes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Size of this version in bytes."
+          },
+          "sha256": {
+            "type": "string",
+            "description": "SHA-256 checksum of this version, as 64 lowercase hex characters."
+          },
+          "author": {
+            "type": "string",
+            "description": "The human account or service client that uploaded this version."
+          },
+          "author_client_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Service client id that uploaded this version, or null for a human account."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+            "description": "When this version was uploaded."
+          }
+        },
+        "required": [
+          "version",
+          "content_type",
+          "size_bytes",
+          "sha256",
+          "author",
+          "author_client_id",
+          "created_at"
+        ],
+        "additionalProperties": false
+      },
+      "AssetVersionList": {
+        "type": "object",
+        "properties": {
+          "asset_id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+            "description": "Identifier of the asset."
+          },
+          "name": {
+            "type": "string",
+            "description": "Current basename of the asset."
+          },
+          "current_version": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991,
+            "description": "Latest version number of the asset."
+          },
+          "versions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AssetVersion"
+            },
+            "description": "Versions of this page, newest first."
+          },
+          "next_cursor": {
+            "description": "Cursor for the next page when more versions follow, or null after the last page.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "asset_id",
+          "name",
+          "current_version",
+          "versions",
+          "next_cursor"
+        ],
+        "additionalProperties": false
+      },
+      "RestoreAssetRequest": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "description": "Optional replacement basename when a live asset has taken the deleted asset’s original name.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        },
+        "additionalProperties": false,
+        "examples": [
+          {
+            "name": "checkout-flow-restored.svg"
+          }
+        ]
       },
       "Job": {
         "type": "object",
@@ -8044,7 +8337,7 @@
       "get": {
         "operationId": "getV1DocumentsByIdContent",
         "summary": "Read the content of a document",
-        "description": "The file of the current revision (FR-D2, FR-K1). By default (`links=original`), the response is byte for byte as it is stored: for a Markdown document, the file as sent with the service-owned fields stamped into its header and every byte after it untouched. With `links=resolved`, resolved internal document links in the indexed current revision are rewritten in place to absolute API URLs under `PUBLIC_BASE_URL` using the stored byte offsets, leaving every byte outside those URL ranges unchanged; external links, fragment links, unresolved links and links to deleted documents are left as written. Markdown and text are read in the browser; every other type is a download, since nothing active is served inline. The answer carries the ETag of the revision. A service client needs the docs:read scope to call this.",
+        "description": "The file of the current revision (FR-D2, FR-K1). By default (`links=original`), the response is byte for byte as it is stored: for a Markdown document, the file as sent with the service-owned fields stamped into its header and every byte after it untouched. With `links=resolved`, resolved internal document and asset links in the indexed current revision are rewritten in place to absolute API URLs under `PUBLIC_BASE_URL` using the stored byte offsets, leaving every byte outside those URL ranges unchanged; external links, fragment links, unresolved links and links to deleted documents or assets are left as written. Markdown and text are read in the browser; every other type is a download, since nothing active is served inline. The answer carries the ETag of the revision. A service client needs the docs:read scope to call this.",
         "tags": [
           "Documents"
         ],
@@ -8412,7 +8705,7 @@
       "get": {
         "operationId": "getV1DocumentsByIdLinks",
         "summary": "List the outgoing links of a document",
-        "description": "The outgoing references extracted from the document's current revision in file order (FR-K1, FR-K2, FR-K6): Markdown links, images, reference definitions, autolinks, wiki links and raw HTML `src`/`href` attributes. Each entry reports its raw and decoded target, target kind, fragment, byte offsets, 1-based line and column, and live resolution state (`resolved_document_id`, `resolved_document_path`, `resolved_document_title`, `resolved_url`). Links pointing to soft-deleted documents report null resolution fields. Links are returned only when `index_status` is `indexed` and `indexed_revision` equals `current_revision`; until indexing (including re-indexing after a move or restore) completes, `links` is empty and `index_status` / `indexed_revision` report the current state. A service client needs the docs:read scope to call this.",
+        "description": "The outgoing references extracted from the document's current revision in file order (FR-K1, FR-K2, FR-K6): Markdown links, images, reference definitions, autolinks, wiki links and raw HTML `src`/`href` attributes. Each entry reports its raw and decoded target, target kind, fragment, byte offsets, 1-based line and column, and live resolution state (`resolved_document_id`, `resolved_document_path`, `resolved_document_title`, `resolved_asset_id`, `resolved_asset_name`, `resolved_url`). Links pointing to soft-deleted documents or assets report null resolution fields. Links are returned only when `index_status` is `indexed` and `indexed_revision` equals `current_revision`; until indexing (including re-indexing after a move or restore) completes, `links` is empty and `index_status` / `indexed_revision` report the current state. A service client needs the docs:read scope to call this.",
         "tags": [
           "Derived data"
         ],
@@ -8448,6 +8741,8 @@
                       "resolved_document_id": "01a228c1-4000-7e41-9a6b-2a3b4c5d6e7f",
                       "resolved_document_path": "applications/checkout/adr/2026-11-12-use-outbox-for-events.md",
                       "resolved_document_title": "Use outbox for events",
+                      "resolved_asset_id": null,
+                      "resolved_asset_name": null,
                       "resolved_url": "http://localhost:3000/v1/documents/01a228c1-4000-7e41-9a6b-2a3b4c5d6e7f#decision",
                       "start_offset": 612,
                       "end_offset": 663,
@@ -9329,6 +9624,1235 @@
             "description": "A document id, its path, or a former path of it. A path may start with a slash, as a header writes it, and anything from a # on is left out: it names a part of the document."
           }
         ]
+      }
+    },
+    "/v1/documents/{id}/assets": {
+      "get": {
+        "operationId": "getV1DocumentsByIdAssets",
+        "summary": "List assets of a document",
+        "description": "Lists the assets attached to a document with their media type, byte size, SHA-256 checksum, current version and whether the indexed current revision of the document references each asset (FR-A6). Soft-deleted assets are omitted unless a caller with the docs:delete scope sends `include_deleted=true` (and optionally `only_deleted=true`). A service client needs the docs:read scope to call this.",
+        "tags": [
+          "Assets"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Assets of the document, ordered by name.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssetList"
+                },
+                "example": {
+                  "document_id": "01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a",
+                  "assets": [
+                    {
+                      "id": "01a228c5-7100-7e41-9a6b-3c4d5e6f7a8b",
+                      "document_id": "01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a",
+                      "name": "checkout-flow.svg",
+                      "content_type": "image/svg+xml",
+                      "size_bytes": 102,
+                      "sha256": "e24588b9269e9c07ec266fd2c3db6f517355ec1e666e44cf82940c187b7e7ee5",
+                      "current_version": 1,
+                      "referenced": true,
+                      "created_at": "2026-11-29T19:26:00.000Z",
+                      "updated_at": "2026-11-29T19:26:00.000Z",
+                      "deleted_at": null
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The document identifier is not a UUID, a query parameter is invalid, unknown or repeated, or only_deleted=true was sent without include_deleted=true.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or credentials that are not recognised.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is valid, but is not allowed to use this route.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No document that is not deleted has this identifier.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+              "examples": [
+                "01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a"
+              ]
+            },
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "include_deleted",
+            "schema": {
+              "examples": [
+                "false"
+              ],
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            },
+            "description": "Include soft-deleted assets still in the table. Requires the docs:delete scope (human accounts always have it)."
+          },
+          {
+            "in": "query",
+            "name": "only_deleted",
+            "schema": {
+              "examples": [
+                "false"
+              ],
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            },
+            "description": "Return only soft-deleted assets. Requires include_deleted=true and the docs:delete scope."
+          }
+        ]
+      },
+      "post": {
+        "operationId": "postV1DocumentsByIdAssets",
+        "summary": "Upload one or more assets to a document",
+        "description": "Uploads one or more files attached to a document as multipart/form-data (FR-A1, FR-A2). Each file's media type is detected from its bytes, never from the client's Content-Type header; executables, scripts and HTML/XHTML are refused (422), and each file must be at most MAX_ASSET_BYTES (25 MiB by default). Asset names come from each part's filename and must be unique among live assets of the document (409 if taken; use PATCH to replace an existing asset). A service client needs the assets:write scope to call this.",
+        "tags": [
+          "Assets"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "One or more uploaded files in parts named file or files.",
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "files": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "format": "binary"
+                    },
+                    "description": "One or more files to upload (at most 20 per request). Parts may be named files or file."
+                  }
+                },
+                "required": [
+                  "files"
+                ]
+              },
+              "example": {
+                "files": [
+                  {
+                    "name": "checkout-flow-upload.svg",
+                    "content": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 120 40\"><text x=\"8\" y=\"24\">Checkout</text></svg>\n"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The newly created assets at version 1.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadedAssets"
+                },
+                "example": {
+                  "assets": [
+                    {
+                      "id": "01a228c5-7100-7e41-9a6b-3c4d5e6f7a8b",
+                      "document_id": "01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a",
+                      "name": "checkout-flow.svg",
+                      "content_type": "image/svg+xml",
+                      "size_bytes": 102,
+                      "sha256": "e24588b9269e9c07ec266fd2c3db6f517355ec1e666e44cf82940c187b7e7ee5",
+                      "current_version": 1,
+                      "referenced": true,
+                      "created_at": "2026-11-29T19:26:00.000Z",
+                      "updated_at": "2026-11-29T19:26:00.000Z",
+                      "deleted_at": null
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The path, the query or the body does not match the schema.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or credentials that are not recognised.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is valid, but is not allowed to use this route.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No document that is not deleted has this identifier.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A live asset on this document already has one of the uploaded names.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "An uploaded file exceeds MAX_ASSET_BYTES, or the multipart request body exceeds the upload body limit.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Upload assets as multipart/form-data with one or more file parts named file or files.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "One or more files have a disallowed type (executable, script, HTML) or unrecognised bytes.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+              "examples": [
+                "01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a"
+              ]
+            },
+            "required": true
+          }
+        ]
+      }
+    },
+    "/v1/documents/{id}/assets/{name}": {
+      "get": {
+        "operationId": "getV1DocumentsByIdAssetsByName",
+        "summary": "Download the current version of an asset",
+        "description": "Streams the stored bytes of the current version of a live asset (FR-A3). Carries the detected Content-Type, Content-Length, ETag, Cache-Control: private, no-cache, X-Content-Type-Options: nosniff and Content-Security-Policy: sandbox; default-src 'none'. Only safe raster images and plain text/data formats are served inline; active content such as SVG and all other formats are served as an attachment. A service client needs the docs:read scope to call this.",
+        "tags": [
+          "Assets"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The stored asset bytes. Active content such as SVG carries Content-Disposition: attachment.",
+            "content": {
+              "image/svg+xml": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 120 40\"><text x=\"8\" y=\"24\">Checkout</text></svg>\n"
+              }
+            }
+          },
+          "400": {
+            "description": "The document identifier is not a UUID, or the asset name is invalid.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or credentials that are not recognised.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is valid, but is not allowed to use this route.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No document that is not deleted has this identifier, or it has no live asset with this name.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+              "examples": [
+                "01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a"
+              ]
+            },
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "examples": [
+                "checkout-flow.svg"
+              ]
+            },
+            "required": true,
+            "description": "The asset basename within its document, as checkout-flow.png or architecture.svg. Unique among live assets of the document."
+          }
+        ]
+      },
+      "patch": {
+        "operationId": "patchV1DocumentsByIdAssetsByName",
+        "summary": "Replace or rename an asset",
+        "description": "Replaces a live asset's content when sent as multipart/form-data (creating a new asset version unless the bytes and type are unchanged, FR-A4), or renames the asset within its document when sent as application/json with `{ \"name\": \"...\" }` (without creating a new version). Honours `If-Match` on the asset's ETag. A service client needs the assets:write scope to call this.",
+        "tags": [
+          "Assets"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "description": "The ETag of the asset version the client read, `\"<asset_id>-v<version>\"`, or `*`. Without it the write is unconditional; a mismatch returns 412.",
+            "schema": {
+              "type": "string",
+              "examples": [
+                "\"01a228c5-7100-7e41-9a6b-3c4d5e6f7a8b-v1\""
+              ]
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+              "examples": [
+                "01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a"
+              ]
+            },
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "examples": [
+                "checkout-flow.svg"
+              ]
+            },
+            "required": true,
+            "description": "The asset basename within its document, as checkout-flow.png or architecture.svg. Unique among live assets of the document."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "Send application/json with a new name to rename, or multipart/form-data with a file part to upload a new version.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenameAssetRequest"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "file"
+                ],
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "The replacement file bytes. Creates a new asset version unless identical."
+                  }
+                }
+              },
+              "example": {
+                "file": {
+                  "name": "checkout-flow.svg",
+                  "content": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 140 40\"><text x=\"8\" y=\"24\">Checkout v2</text></svg>\n"
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The updated or renamed asset.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SingleAsset"
+                },
+                "example": {
+                  "asset": {
+                    "id": "01a228c5-7100-7e41-9a6b-3c4d5e6f7a8b",
+                    "document_id": "01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a",
+                    "name": "checkout-flow-v2.svg",
+                    "content_type": "image/svg+xml",
+                    "size_bytes": 102,
+                    "sha256": "e24588b9269e9c07ec266fd2c3db6f517355ec1e666e44cf82940c187b7e7ee5",
+                    "current_version": 1,
+                    "referenced": true,
+                    "created_at": "2026-11-29T19:26:00.000Z",
+                    "updated_at": "2026-11-29T19:33:00.000Z",
+                    "deleted_at": null
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The path, the query or the body does not match the schema.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or credentials that are not recognised.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is valid, but is not allowed to use this route.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No document that is not deleted has this identifier, or it has no live asset with this name.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Another live asset on this document already has the target name.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "If-Match does not hold the ETag of the current asset version. Read the asset again and send its current ETag.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The replacement file or request body exceeds its limit.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Send multipart/form-data with a file part to replace the asset, or application/json with { \"name\": \"...\" } to rename it.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The replacement bytes have a disallowed or unrecognised type, or the new name is incompatible with the asset type.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteV1DocumentsByIdAssetsByName",
+        "summary": "Delete an asset",
+        "description": "Soft-deletes a live asset (FR-A5). The asset leaves lists and stops resolving in links immediately while its row and versions stay restorable during retention (30 days by default). Its name becomes free for a new upload. Honours `If-Match` on the asset's ETag. A service client needs the docs:delete scope to call this.",
+        "tags": [
+          "Assets"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "description": "The ETag of the asset version the client read, `\"<asset_id>-v<version>\"`, or `*`. Without it the write is unconditional; a mismatch returns 412.",
+            "schema": {
+              "type": "string",
+              "examples": [
+                "\"01a228c5-7100-7e41-9a6b-3c4d5e6f7a8b-v1\""
+              ]
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+              "examples": [
+                "01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a"
+              ]
+            },
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "examples": [
+                "checkout-flow.svg"
+              ]
+            },
+            "required": true,
+            "description": "The asset basename within its document, as checkout-flow.png or architecture.svg. Unique among live assets of the document."
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The asset is deleted. There is no body."
+          },
+          "400": {
+            "description": "The document identifier is not a UUID, or the asset name is invalid.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or credentials that are not recognised.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is valid, but is not allowed to use this route.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No document that is not deleted has this identifier, or it has no live asset with this name.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "If-Match does not hold the ETag of the current asset version. Read the asset again and send its current ETag.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/documents/{id}/assets/{name}/versions": {
+      "get": {
+        "operationId": "getV1DocumentsByIdAssetsByNameVersions",
+        "summary": "List versions of an asset",
+        "description": "Lists the immutable versions of a live asset, newest first, with keyset pagination (FR-A4). Each version records its number, detected media type, size, SHA-256 checksum, author and timestamp. A service client needs the docs:read scope to call this.",
+        "tags": [
+          "Assets"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of asset versions, newest first.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssetVersionList"
+                },
+                "example": {
+                  "asset_id": "01a228c5-7100-7e41-9a6b-3c4d5e6f7a8b",
+                  "name": "checkout-flow.svg",
+                  "current_version": 2,
+                  "versions": [
+                    {
+                      "version": 2,
+                      "content_type": "image/svg+xml",
+                      "size_bytes": 105,
+                      "sha256": "04f2837ba8be6c1dd408a15e663bcf1a4418e1a85da4df21c6da9b84a6aa20d8",
+                      "author": "alice",
+                      "author_client_id": null,
+                      "created_at": "2026-11-29T19:33:00.000Z"
+                    },
+                    {
+                      "version": 1,
+                      "content_type": "image/svg+xml",
+                      "size_bytes": 102,
+                      "sha256": "e24588b9269e9c07ec266fd2c3db6f517355ec1e666e44cf82940c187b7e7ee5",
+                      "author": "alice",
+                      "author_client_id": null,
+                      "created_at": "2026-11-29T19:26:00.000Z"
+                    }
+                  ],
+                  "next_cursor": null
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The document identifier is not a UUID, the asset name is invalid, or a query parameter or cursor is invalid.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or credentials that are not recognised.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is valid, but is not allowed to use this route.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No document that is not deleted has this identifier, or it has no live asset with this name.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+              "examples": [
+                "01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a"
+              ]
+            },
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "examples": [
+                "checkout-flow.svg"
+              ]
+            },
+            "required": true,
+            "description": "The asset basename within its document, as checkout-flow.png or architecture.svg. Unique among live assets of the document."
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "examples": [
+                50
+              ],
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            },
+            "description": "How many versions to return, newest first. 50 when omitted; 200 at most."
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "examples": [
+                "eyJ2ZXJzaW9uIjozfQ"
+              ],
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Cursor returned in next_cursor by the previous page."
+          }
+        ]
+      }
+    },
+    "/v1/documents/{id}/assets/{name}/versions/{n}": {
+      "get": {
+        "operationId": "getV1DocumentsByIdAssetsByNameVersionsByN",
+        "summary": "Download a specific version of an asset",
+        "description": "Streams the stored bytes of version `n` of a live asset with the download and sandboxing headers of FR-A3 (FR-A4). A service client needs the docs:read scope to call this.",
+        "tags": [
+          "Assets"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The stored bytes of that asset version.",
+            "content": {
+              "image/svg+xml": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 120 40\"><text x=\"8\" y=\"24\">Checkout</text></svg>\n"
+              }
+            }
+          },
+          "400": {
+            "description": "The document identifier is not a UUID, the asset name is invalid, or the version number is not a positive integer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or credentials that are not recognised.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is valid, but is not allowed to use this route.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No document that is not deleted has this identifier, it has no live asset with this name, or the asset has no version with this number.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+              "examples": [
+                "01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a"
+              ]
+            },
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "examples": [
+                "checkout-flow.svg"
+              ]
+            },
+            "required": true,
+            "description": "The asset basename within its document, as checkout-flow.png or architecture.svg. Unique among live assets of the document."
+          },
+          {
+            "in": "path",
+            "name": "n",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647,
+              "examples": [
+                1
+              ]
+            },
+            "required": true
+          }
+        ]
+      }
+    },
+    "/v1/assets/{id}/restore": {
+      "post": {
+        "operationId": "postV1AssetsByIdRestore",
+        "summary": "Restore a deleted asset",
+        "description": "Brings a soft-deleted asset back by its immutable id during retention (FR-A5). Refused with 409 when retention has passed, when the parent document is deleted, or when a live asset has taken its name — unless the optional JSON body supplies another free `name` compatible with its content type. Honours `If-Match` on the asset's ETag. A service client needs the docs:delete scope to call this.",
+        "tags": [
+          "Assets"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "description": "The ETag of the asset version the client read, `\"<asset_id>-v<version>\"`, or `*`. Without it the write is unconditional; a mismatch returns 412.",
+            "schema": {
+              "type": "string",
+              "examples": [
+                "\"01a228c5-7100-7e41-9a6b-3c4d5e6f7a8b-v1\""
+              ]
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+              "examples": [
+                "01a228c5-7100-7e41-9a6b-3c4d5e6f7a8b"
+              ]
+            },
+            "required": true
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "description": "Optional replacement name when a live asset has taken the deleted asset’s original name. Omit the body to restore at its original name.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RestoreAssetRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The restored asset.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SingleAsset"
+                },
+                "example": {
+                  "asset": {
+                    "id": "01a228c5-7100-7e41-9a6b-3c4d5e6f7a8b",
+                    "document_id": "01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a",
+                    "name": "checkout-flow-restored.svg",
+                    "content_type": "image/svg+xml",
+                    "size_bytes": 102,
+                    "sha256": "e24588b9269e9c07ec266fd2c3db6f517355ec1e666e44cf82940c187b7e7ee5",
+                    "current_version": 1,
+                    "referenced": true,
+                    "created_at": "2026-11-29T19:26:00.000Z",
+                    "updated_at": "2026-11-29T19:26:00.000Z",
+                    "deleted_at": null
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The path, the query or the body does not match the schema.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or credentials that are not recognised.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is valid, but is not allowed to use this route.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No asset has this identifier.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Retention has passed, the owning document is deleted, or a live asset already has this name.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "If-Match does not hold the ETag of the current asset version. Read the asset again and send its current ETag.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body was not sent as JSON.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The replacement name is incompatible with the asset type.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/v1/jobs": {

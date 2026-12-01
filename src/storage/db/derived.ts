@@ -1,5 +1,6 @@
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
+import { assetNameIn } from '../../domain/assets'
 import {
   type ChunkRow,
   chunkId,
@@ -12,6 +13,7 @@ import {
 import { pathTargetIn } from '../../domain/documents'
 import type { Executor } from './index'
 import {
+  assets,
   documentAliases,
   documentChunks,
   documentLinks,
@@ -86,7 +88,7 @@ export async function replaceDerived(
   if (document.deletedAt !== null) return 'deleted'
   if (document.currentRevision !== revision) return 'superseded'
 
-  const links = await resolveLinks(db, document.path, derived.links)
+  const links = await resolveLinks(db, documentId, document.path, derived.links)
   await db.delete(documentChunks).where(eq(documentChunks.documentId, documentId))
   await db.delete(documentLinks).where(eq(documentLinks.documentId, documentId))
   await db.delete(documentSections).where(eq(documentSections.documentId, documentId))
@@ -146,17 +148,41 @@ function searchVector(config: string, title: string, summary: string | null, chu
  */
 async function resolveLinks(
   db: Executor,
+  documentId: string,
   documentPath: string,
   links: readonly LinkRow[],
 ): Promise<ResolvedLink[]> {
   const ids = new Set<string>()
-  const paths = new Set<string>()
+  const assetNames = new Set<string>()
   for (const link of links) {
     if (link.targetKind === 'id') ids.add(link.target.split('#', 1)[0]?.toLowerCase() ?? '')
     else if (link.targetKind === 'path') {
-      const path = pathTargetIn(link.target, documentPath)
-      if (!path.includes('\u0000')) paths.add(path)
+      const candidate = assetNameIn(link.target)
+      if (candidate !== undefined) assetNames.add(candidate)
     }
+  }
+  const byAssetName = new Map<string, string>()
+  for (const batch of batches([...assetNames])) {
+    const rows = await db
+      .select({ id: assets.id, name: assets.name })
+      .from(assets)
+      .where(
+        and(
+          eq(assets.documentId, documentId),
+          isNull(assets.deletedAt),
+          inArray(assets.name, batch),
+        ),
+      )
+    for (const row of rows) byAssetName.set(row.name, row.id)
+  }
+
+  const paths = new Set<string>()
+  for (const link of links) {
+    if (link.targetKind !== 'path') continue
+    const candidate = assetNameIn(link.target)
+    if (candidate !== undefined && byAssetName.has(candidate)) continue
+    const path = pathTargetIn(link.target, documentPath)
+    if (!path.includes('\u0000')) paths.add(path)
   }
   const byId = new Set<string>()
   const byPath = new Map<string, string>()
@@ -185,15 +211,75 @@ async function resolveLinks(
     }
   }
   return links.map((link) => {
-    let found: string | undefined
     if (link.targetKind === 'id') {
       const id = link.target.split('#', 1)[0]?.toLowerCase() ?? ''
-      if (byId.has(id)) found = id
-    } else if (link.targetKind === 'path') {
-      found = byPath.get(pathTargetIn(link.target, documentPath))
+      return { ...link, resolvedDocumentId: byId.has(id) ? id : null, resolvedAssetId: null }
     }
-    return { ...link, resolvedDocumentId: found ?? null }
+    if (link.targetKind === 'path') {
+      // Step 1 (architecture.md, section 6.4): a live asset of the referring document wins over a sibling document path.
+      const candidate = assetNameIn(link.target)
+      const assetId = candidate === undefined ? undefined : byAssetName.get(candidate)
+      if (assetId !== undefined) {
+        return { ...link, resolvedDocumentId: null, resolvedAssetId: assetId }
+      }
+      const docId = byPath.get(pathTargetIn(link.target, documentPath))
+      return { ...link, resolvedDocumentId: docId ?? null, resolvedAssetId: null }
+    }
+    return { ...link, resolvedDocumentId: null, resolvedAssetId: null }
   })
+}
+
+/**
+ * Re-resolves `path` links of an already-indexed document's current revision
+ * after one of its assets is uploaded, renamed, deleted or restored. Keeps
+ * `document_links.resolved_asset_id` (and any document-path fallback) exact
+ * without forcing a full re-parse and re-chunk of the parent document.
+ */
+export async function syncDocumentAssetLinks(
+  db: Executor,
+  document: {
+    readonly id: string
+    readonly path: string
+    readonly currentRevision: number
+    readonly indexStatus: string
+    readonly indexedRevision: number | null
+  },
+): Promise<void> {
+  if (document.indexStatus !== 'indexed' || document.indexedRevision !== document.currentRevision) {
+    return
+  }
+  const existing = await db
+    .select(linkColumns)
+    .from(documentLinks)
+    .where(
+      and(
+        eq(documentLinks.documentId, document.id),
+        eq(documentLinks.revision, document.currentRevision),
+        eq(documentLinks.targetKind, 'path'),
+      ),
+    )
+    .orderBy(asc(documentLinks.ord))
+  if (existing.length === 0) return
+
+  const resolved = await resolveLinks(db, document.id, document.path, existing)
+  for (let i = 0; i < existing.length; i++) {
+    const prev = existing[i]
+    const next = resolved[i]
+    if (prev === undefined || next === undefined) continue
+    if (
+      prev.resolvedAssetId === next.resolvedAssetId &&
+      prev.resolvedDocumentId === next.resolvedDocumentId
+    ) {
+      continue
+    }
+    await db
+      .update(documentLinks)
+      .set({
+        resolvedAssetId: next.resolvedAssetId,
+        resolvedDocumentId: next.resolvedDocumentId,
+      })
+      .where(and(eq(documentLinks.documentId, document.id), eq(documentLinks.ord, prev.ord)))
+  }
 }
 
 /** The rows of a document, in batches a statement can take; and the values of one lookup in the same batches, a value being a parameter too. */
@@ -239,6 +325,7 @@ const linkColumns = {
   targetKind: documentLinks.targetKind,
   fragment: documentLinks.fragment,
   resolvedDocumentId: documentLinks.resolvedDocumentId,
+  resolvedAssetId: documentLinks.resolvedAssetId,
   startOffset: documentLinks.startOffset,
   endOffset: documentLinks.endOffset,
   line: documentLinks.line,
@@ -278,7 +365,7 @@ export async function listLinks(
     .orderBy(asc(documentLinks.ord))
 }
 
-/** A link of a document's current revision joined against live (non-deleted) target documents. */
+/** A link of a document's current revision joined against live (non-deleted) target documents and assets. */
 export interface LiveLinkRow extends ResolvedLink {
   readonly ord: number
   readonly revision: number
@@ -286,15 +373,18 @@ export interface LiveLinkRow extends ResolvedLink {
   readonly resolvedDocumentPath: string | null
   /** Current title of the resolved live document, or null when unresolved or deleted. */
   readonly resolvedDocumentTitle: string | null
+  /** Current name of the resolved live asset, or null when unresolved or deleted. */
+  readonly resolvedAssetName: string | null
 }
 
 const targetDocument = alias(documents, 'target_document')
+const targetAsset = alias(assets, 'target_asset')
 
 /**
  * The links of a document at `revision`, in file order, with each resolved
- * target verified to be live (`deleted_at IS NULL`). A link whose target was
- * soft-deleted after indexing comes back with `resolvedDocumentId: null`
- * (architecture.md, section 6.4).
+ * document or asset target verified to be live (`deleted_at IS NULL`). A link
+ * whose target was soft-deleted after indexing comes back with null resolution
+ * fields (architecture.md, section 6.4).
  */
 export async function listLiveLinks(
   db: Executor,
@@ -317,6 +407,8 @@ export async function listLiveLinks(
       resolvedDocumentId: targetDocument.id,
       resolvedDocumentPath: targetDocument.path,
       resolvedDocumentTitle: targetDocument.title,
+      resolvedAssetId: targetAsset.id,
+      resolvedAssetName: targetAsset.name,
     })
     .from(documentLinks)
     .leftJoin(
@@ -326,8 +418,37 @@ export async function listLiveLinks(
         isNull(targetDocument.deletedAt),
       ),
     )
+    .leftJoin(
+      targetAsset,
+      and(
+        eq(documentLinks.resolvedAssetId, targetAsset.id),
+        eq(targetAsset.documentId, documentLinks.documentId),
+        isNull(targetAsset.deletedAt),
+      ),
+    )
     .where(and(eq(documentLinks.documentId, documentId), eq(documentLinks.revision, revision)))
     .orderBy(asc(documentLinks.ord))
+}
+
+/** Live asset identifiers referenced by `documentId` at `revision` (FR-A6). */
+export async function referencedAssetIds(
+  db: Executor,
+  documentId: string,
+  revision: number,
+): Promise<Set<string>> {
+  const rows = await db
+    .select({ assetId: targetAsset.id })
+    .from(documentLinks)
+    .innerJoin(
+      targetAsset,
+      and(
+        eq(documentLinks.resolvedAssetId, targetAsset.id),
+        eq(targetAsset.documentId, documentLinks.documentId),
+        isNull(targetAsset.deletedAt),
+      ),
+    )
+    .where(and(eq(documentLinks.documentId, documentId), eq(documentLinks.revision, revision)))
+  return new Set(rows.map((row) => row.assetId))
 }
 
 /** The chunks of a document as the indexer wrote them, in the order of the file. */

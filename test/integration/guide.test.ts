@@ -5,6 +5,7 @@ import { pino } from 'pino'
 import { createApp } from '../../src/app'
 import { createPasswordVerifier } from '../../src/domain/auth/accounts'
 import { parseStoredPassword } from '../../src/domain/auth/passwords'
+import { createAssetService } from '../../src/services/asset/service'
 import { createAuthService } from '../../src/services/auth/service'
 import { createCollectionService } from '../../src/services/collection/service'
 import { createDocumentService } from '../../src/services/document/service'
@@ -14,7 +15,13 @@ import { S3BlobStore } from '../../src/storage/blob/s3'
 import { createS3Client } from '../../src/storage/blob/s3-client'
 import { createDatabase, type Database } from '../../src/storage/db'
 import { runMigrations } from '../../src/storage/db/migrate'
-import { DOCUMENT_BYTES, PUBLIC_BASE_URL, READY, RETENTION_DELETED_DAYS } from '../helpers/app'
+import {
+  ASSET_BYTES,
+  DOCUMENT_BYTES,
+  PUBLIC_BASE_URL,
+  READY,
+  RETENTION_DELETED_DAYS,
+} from '../helpers/app'
 import { LOCAL_S3_CREDENTIALS, LOCAL_S3_REGION, startRustFS } from '../helpers/containers'
 import { checkGuidePage, type GuideHandlers } from '../helpers/guide'
 
@@ -111,9 +118,17 @@ describe('the developer guide', () => {
               publicBaseUrl: PUBLIC_BASE_URL,
               logger,
             }),
+            assets: createAssetService({
+              database: current.database,
+              blobs,
+              assetBytes: ASSET_BYTES,
+              retentionDeletedDays: RETENTION_DELETED_DAYS,
+              logger,
+            }),
             jobs: createJobService({ database: current.database }),
             search: createSearchService({ database: current.database }),
             documentBytes: DOCUMENT_BYTES,
+            assetBytes: ASSET_BYTES,
             verifyPassword: account
               ? createPasswordVerifier([{ name: 'alice', password: parseStoredPassword(account) }])
               : () => false,
@@ -143,6 +158,7 @@ describe('the developer guide', () => {
       expect(pages).toContain('docs/guide/listing.md')
       expect(pages).toContain('docs/guide/search.md')
       expect(pages).toContain('docs/guide/links.md')
+      expect(pages).toContain('docs/guide/assets.md')
       expect(pages).toContain('docs/guide/jobs.md')
       for (const [index, page] of pages.entries()) {
         values.clear()

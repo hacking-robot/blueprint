@@ -5,6 +5,7 @@ import { createApp } from '../../src/app'
 import type { Principal } from '../../src/domain/auth/principal'
 import { etagOf, type NewDocument } from '../../src/domain/documents'
 import { Problem } from '../../src/domain/problems'
+import { createAssetService } from '../../src/services/asset/service'
 import { type AuthService, createAuthService } from '../../src/services/auth/service'
 import {
   type CollectionService,
@@ -19,7 +20,7 @@ import { createS3Client } from '../../src/storage/blob/s3-client'
 import { createDatabase, type Database } from '../../src/storage/db'
 import { liveDocumentExists } from '../../src/storage/db/documents'
 import { runMigrations } from '../../src/storage/db/migrate'
-import { PUBLIC_BASE_URL, READY, RETENTION_DELETED_DAYS } from '../helpers/app'
+import { ASSET_BYTES, PUBLIC_BASE_URL, READY, RETENTION_DELETED_DAYS } from '../helpers/app'
 import { basicCredentials } from '../helpers/auth'
 import { hostileFiles, officeFile, pdfFile, plainZipFile } from '../helpers/binary-files'
 import {
@@ -134,10 +135,18 @@ describe('documents against PostgreSQL and the object store', () => {
       auth,
       collections,
       documents: service,
+      assets: createAssetService({
+        database,
+        blobs,
+        assetBytes: ASSET_BYTES,
+        retentionDeletedDays: RETENTION_DELETED_DAYS,
+        logger,
+      }),
       jobs: createJobService({ database }),
       search: createSearchService({ database }),
       verifyPassword: (name, password) => name === 'alice' && password === 'alice-password',
       documentBytes,
+      assetBytes: ASSET_BYTES,
       publicBaseUrl: PUBLIC_BASE_URL,
     })
 

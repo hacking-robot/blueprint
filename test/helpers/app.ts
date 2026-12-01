@@ -2,6 +2,7 @@ import pino from 'pino'
 import type { AppDeps } from '../../src/app'
 import { createApp } from '../../src/app'
 import type { Readiness, ReadinessReport } from '../../src/storage/readiness'
+import { fakeAssetService } from './asset'
 import { fakeAuthService } from './auth'
 import { fakeCollectionService } from './collection'
 import { fakeDocumentService } from './document'
@@ -57,13 +58,16 @@ export const PUBLIC_BASE_URL = 'http://localhost:3000'
  */
 /** The limit of a document in the tests: the default of the service. A test that needs another passes it. */
 export const DOCUMENT_BYTES = 2 * 1024 * 1024
-/** For how long a deleted document can be restored in the tests: the default of the service (`RETENTION_DELETED_DAYS`). */
+/** The limit of an asset in the tests: the default of the service (`MAX_ASSET_BYTES`). */
+export const ASSET_BYTES = 25 * 1024 * 1024
+/** For how long a deleted document or asset can be restored in the tests: the default of the service (`RETENTION_DELETED_DAYS`). */
 export const RETENTION_DELETED_DAYS = 30
 
 export function createTestApp(overrides: Partial<AppDeps> = {}) {
   const auth = fakeAuthService()
   const collections = fakeCollectionService()
   const documents = fakeDocumentService()
+  const assets = fakeAssetService({ assetBytes: overrides.assetBytes ?? ASSET_BYTES })
   const jobs = fakeJobService()
   const search = fakeSearchService()
   const passwords: Record<string, string> = HUMANS
@@ -75,12 +79,14 @@ export function createTestApp(overrides: Partial<AppDeps> = {}) {
     auth: auth.service,
     collections: collections.service,
     documents: documents.service,
+    assets: assets.service,
     jobs: jobs.service,
     search: search.service,
     verifyPassword,
     documentBytes: DOCUMENT_BYTES,
+    assetBytes: ASSET_BYTES,
     publicBaseUrl: PUBLIC_BASE_URL,
     ...overrides,
   })
-  return { app, auth, collections, documents, jobs, search, verifyPassword }
+  return { app, auth, collections, documents, assets, jobs, search, verifyPassword }
 }

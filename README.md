@@ -48,7 +48,8 @@ and `bun run compose:down` removes the containers and keeps their volumes.
   an empty checkout to the first calls, and has pages on
   [collections](docs/guide/collections.md), [documents](docs/guide/documents.md),
   [versions](docs/guide/versions.md), [listing](docs/guide/listing.md),
-  [search](docs/guide/search.md), [lifecycle](docs/guide/lifecycle.md) and
+  [search](docs/guide/search.md), [links](docs/guide/links.md),
+  [assets](docs/guide/assets.md), [lifecycle](docs/guide/lifecycle.md) and
   [jobs](docs/guide/jobs.md).
 - [The user manual](docs/manual/index.md) is for the people who use the portal.
   It is written with the portal, screen by screen.
@@ -85,7 +86,8 @@ src/
   routes/          HTTP adapters
   domain/          types, errors; auth/ with scopes, password hashes and tokens
   services/        auth/ (service clients and tokens), collection/ (collections),
-                   document/ (documents), job/ (jobs), search/ (search); assets and more follow
+                   document/ (documents), asset/ (assets), job/ (jobs),
+                   search/ (search); templates and audit follow
   search/          keyword search (semantic and fusion follow in R2)
   indexing/        the Markdown pipeline, and the worker that indexes documents
   storage/         database, blob store, readiness

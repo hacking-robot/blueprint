@@ -462,10 +462,13 @@ export function fakeDocumentService(initial: readonly FakeDocument[] = []) {
             targetKind: link.target_kind,
             fragment: link.fragment,
             resolvedDocumentId: link.resolved_document_id,
+            resolvedAssetId: link.resolved_asset_id,
+            resolvedAssetName: link.resolved_asset_name,
             startOffset: link.start_offset,
             endOffset: link.end_offset,
           })),
           PUBLIC_BASE_URL,
+          found.view.id,
         )
         return {
           view: found.view,
