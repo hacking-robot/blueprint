@@ -56,14 +56,9 @@ export function createSearchService(deps: SearchDependencies): SearchService {
 
       const filter = searchFilterIn(query)
       const count = query.count === 'true'
-      // Disjoint lifecycle + status filters (for example, lifecycle=active&status=deprecated) match nothing.
-      if (filter.statuses !== undefined && filter.statuses.length === 0) {
-        return { query: trimmed, mode, results: [], next_cursor: null, count: count ? 0 : null }
-      }
-
       const limit = query.limit ?? DEFAULT_SEARCH_LIMIT
       return deps.database.db.transaction(async (tx) => {
-        // The terms as the store reads them under each configuration, read in the snapshot of the request. A document is indexed under one of the two (D-08), so the wider reading is what the store is asked to rank: it is what is bounded (MAX_QUERY_TERMS over all, MAX_RANKED_QUERY_TERMS over the clauses).
+        // The terms as the store reads them under each configuration, read in the snapshot of the request. A document is indexed under one of the two (D-08), so the wider reading is what the store is asked to rank: it is what is bounded (MAX_QUERY_TERMS over all, MAX_RANKED_QUERY_TERMS over the clauses). Validated before any filter short-circuit so an over-limit `q` is always a 400.
         const terms = await readQueryTerms(tx, trimmed)
         const widest = Math.max(countLexemes(terms.english), countLexemes(terms.simple))
         if (widest > MAX_QUERY_TERMS) {
@@ -77,6 +72,10 @@ export function createSearchService(deps: SearchDependencies): SearchService {
           throw problems.requestValidation([
             { path: 'query.q', message: TOO_MANY_RANKED_QUERY_TERMS },
           ])
+        }
+        // Disjoint lifecycle + status filters (for example, lifecycle=active&status=deprecated) match nothing.
+        if (filter.statuses !== undefined && filter.statuses.length === 0) {
+          return { query: trimmed, mode, results: [], next_cursor: null, count: count ? 0 : null }
         }
         const collectionIds =
           filter.collections === undefined

@@ -6,8 +6,11 @@ import {
   countRankedLexemes,
   eitherOf,
   forbiddenText,
+  highlightTermGuards,
   type Lexeme,
   parseWebsearchTsquery,
+  scoredClauseGroups,
+  uniqueClauses,
 } from '../../src/storage/db/tsquery'
 
 /**
@@ -272,5 +275,90 @@ describe('the reader of a tsquery', () => {
     expect(ranked('')).toBe(0)
     // A phrase counts by its words, and its exclusion by none.
     expect(ranked("'a' <-> 'b' <-> 'c' | 'd' & !'e'")).toBe(4)
+  })
+
+  test('deduplicates order-swapped, repeated and subsumed clauses (the third review of R1.10)', () => {
+    const parsed = (text: string) => {
+      const query = parseWebsearchTsquery(text)
+      if (query === undefined) throw new Error(`the reader did not read ${text}`)
+      return query
+    }
+
+    // Order-swapped positive terms are one clause to rank and one clause to match.
+    const swapped = parsed("'alpha' & 'beta' | 'beta' & 'alpha'")
+    expect(clauseTexts(swapped)).toEqual(["('alpha') & ('beta')"])
+    expect(countRankedLexemes(swapped)).toBe(2)
+    expect(uniqueClauses(swapped)).toHaveLength(1)
+
+    // Repeated pure exclusions and order-swapped exclusions collapse to one clause.
+    expect(uniqueClauses(parsed("!'x' | !'x' | !'x'"))).toHaveLength(1)
+    expect(uniqueClauses(parsed("'a' & !'x' & !'y' | 'a' & !'y' & !'x'"))).toHaveLength(1)
+
+    // A clause `(P, F)` is dropped when an unguarded clause `(P, '')` with the same positive terms is present.
+    const subsumed = parsed("'a' & !'x' | 'a'")
+    expect(uniqueClauses(subsumed).map((c) => [clauseText(c), forbiddenText(c)])).toEqual([
+      ["('a')", ''],
+    ])
+
+    // Empty clauses are skipped cleanly.
+    expect(uniqueClauses({ clauses: [{ terms: [] }], positive: [], forbidden: [] })).toEqual([])
+  })
+
+  test('guards scoring and highlighting only when a positive term belongs solely to excluded clauses (the third review of R1.10)', () => {
+    const parsed = (text: string) => {
+      const query = parseWebsearchTsquery(text)
+      if (query === undefined) throw new Error(`the reader did not read ${text}`)
+      return query
+    }
+
+    // Single clause with exclusion: matchesOf already proved the exclusion held -> no extra guard.
+    expect(scoredClauseGroups(parsed("'a' & !'x'"))).toEqual([
+      { text: "('a')", forbidden: undefined },
+    ])
+    expect(highlightTermGuards(parsed("'a' & !'x'"))).toEqual([
+      { text: "('a')", forbidden: undefined },
+    ])
+
+    // Multiple clauses sharing the same positive term with different exclusions -> no extra guard.
+    expect(scoredClauseGroups(parsed("'a' & !'x' | 'a' & !'y'"))).toEqual([
+      { text: "('a')", forbidden: undefined },
+    ])
+    expect(highlightTermGuards(parsed("'a' & !'x' | 'a' & !'y'"))).toEqual([
+      { text: "('a')", forbidden: undefined },
+    ])
+
+    // Excluded clause alongside another positive clause: only the excluded clause is guarded.
+    expect(scoredClauseGroups(parsed("'a' & !'x' | 'b'"))).toEqual([
+      { text: "('a')", forbidden: ["('x')"] },
+      { text: "('b')", forbidden: undefined },
+    ])
+    expect(highlightTermGuards(parsed("'a' & !'x' | 'b'"))).toEqual([
+      { text: "('a')", forbidden: ["('x')"] },
+      { text: "('b')", forbidden: undefined },
+    ])
+
+    // Excluded clause alongside a pure negation clause: positive clause is guarded.
+    expect(scoredClauseGroups(parsed("'a' & !'x' | !'y'"))).toEqual([
+      { text: "('a')", forbidden: ["('x')"] },
+    ])
+    expect(highlightTermGuards(parsed("'a' & !'x' | !'y'"))).toEqual([
+      { text: "('a')", forbidden: ["('x')"] },
+    ])
+
+    // Two excluded clauses with the same positive alongside a third clause: guarded by OR of their exclusions.
+    expect(scoredClauseGroups(parsed("'a' & !'x' | 'a' & !'y' | 'b'"))).toEqual([
+      { text: "('a')", forbidden: ["('x')", "('y')"] },
+      { text: "('b')", forbidden: undefined },
+    ])
+    expect(highlightTermGuards(parsed("'a' & !'x' | 'a' & !'y' | 'b'"))).toEqual([
+      { text: "('a')", forbidden: ["('x')", "('y')"] },
+      { text: "('b')", forbidden: undefined },
+    ])
+
+    // Shared term across every clause is unguarded while a term only in one excluded clause stays guarded.
+    expect(highlightTermGuards(parsed("'a' & !'x' | 'a' & 'b' & !'y'"))).toEqual([
+      { text: "('a')", forbidden: undefined },
+      { text: "('b')", forbidden: ["('y')"] },
+    ])
   })
 })

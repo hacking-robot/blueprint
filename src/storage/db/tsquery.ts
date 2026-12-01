@@ -192,6 +192,44 @@ export function countLexemes(parsed: ParsedTerms): number {
 }
 
 /**
+ * Canonical key for a list of terms, independent of the order in which they
+ * were written, so `a b` and `b a` (or `-x -y` and `-y -x`) share one key.
+ */
+function canonicalKey(terms: readonly Lexeme[]): string {
+  return terms.map(textOf).sort().join('\u0000')
+}
+
+/**
+ * The distinct non-empty clauses of a query, deduplicated regardless of term
+ * order: `a b OR b a`, `a -x -y OR a -y -x` and `-x OR -x` each collapse to
+ * one clause. A clause `(P, F)` with exclusions is also dropped when an
+ * unguarded clause `(P, '')` with the same positive terms is already present,
+ * since `(P AND NOT F) OR P` holds whenever `P` does.
+ */
+export function uniqueClauses(parsed: ParsedTerms): Clause[] {
+  const unguardedPositives = new Set<string>()
+  for (const clause of parsed.clauses) {
+    const pos = positiveOf(clause)
+    const forb = forbiddenOf(clause)
+    if (pos.length > 0 && forb.length === 0) unguardedPositives.add(canonicalKey(pos))
+  }
+  const seen = new Set<string>()
+  const result: Clause[] = []
+  for (const clause of parsed.clauses) {
+    const pos = positiveOf(clause)
+    const forb = forbiddenOf(clause)
+    if (pos.length === 0 && forb.length === 0) continue
+    const posKey = canonicalKey(pos)
+    if (pos.length > 0 && forb.length > 0 && unguardedPositives.has(posKey)) continue
+    const key = `${posKey}\u0001${canonicalKey(forb)}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    result.push(clause)
+  }
+  return result
+}
+
+/**
  * The clauses that ask for something, each once: two that ask for the same
  * terms are one, whatever the order they ask in or how many times they repeat
  * in the query. A chunk is scored by one `ts_rank_cd` for each.
@@ -199,10 +237,119 @@ export function countLexemes(parsed: ParsedTerms): number {
 function scoredClauses(parsed: ParsedTerms): Clause[] {
   const seen = new Set<string>()
   return parsed.clauses.filter((clause) => {
-    const text = clauseText(clause)
-    if (text === '' || seen.has(text)) return false
-    seen.add(text)
+    const pos = positiveOf(clause)
+    if (pos.length === 0) return false
+    const key = canonicalKey(pos)
+    if (seen.has(key)) return false
+    seen.add(key)
     return true
+  })
+}
+
+/**
+ * One canonical positive clause to score with `ts_rank_cd`, together with the
+ * exclusion guards under which it may contribute a score.
+ *
+ * When `forbidden` is `undefined`, the clause's score always applies (either a
+ * matching clause has no exclusions, or every clause of the query shares these
+ * same positive terms so `matchesOf` already ensured one of them held).
+ * Otherwise, the score applies only when at least one `forbidden` tsquery does
+ * not match any chunk of the document.
+ */
+export interface ScoredClauseGroup {
+  readonly text: string
+  readonly forbidden: readonly [string, ...string[]] | undefined
+}
+
+/**
+ * Groups the positive clauses of `parsed` by canonical positive terms so each
+ * distinct positive conjunction is scored at most once, and carries the
+ * per-clause exclusion guards needed so an excluded clause never scores a
+ * document that matched only through another clause.
+ */
+export function scoredClauseGroups(parsed: ParsedTerms): ScoredClauseGroup[] {
+  const unique = uniqueClauses(parsed)
+  const groups = new Map<
+    string,
+    { text: string; clauses: number; hasUnguarded: boolean; forbidden: string[] }
+  >()
+  for (const clause of unique) {
+    const pos = positiveOf(clause)
+    if (pos.length === 0) continue
+    const key = canonicalKey(pos)
+    let group = groups.get(key)
+    if (group === undefined) {
+      group = { text: clauseText(clause), clauses: 0, hasUnguarded: false, forbidden: [] }
+      groups.set(key, group)
+    }
+    group.clauses += 1
+    const forb = forbiddenText(clause)
+    if (forb === '') group.hasUnguarded = true
+    else group.forbidden.push(forb)
+  }
+  const result: ScoredClauseGroup[] = []
+  for (const group of groups.values()) {
+    // If every unique clause of the query belongs to this group (e.g. `a -x` or `a -x OR a -y`), `matchesOf` already proved one of its exclusions held, so no guard is needed in scoring.
+    const [firstForbidden, ...restForbidden] = group.forbidden
+    const needsGuard =
+      !group.hasUnguarded && group.clauses < unique.length && firstForbidden !== undefined
+    result.push({
+      text: group.text,
+      forbidden: needsGuard ? [firstForbidden, ...restForbidden] : undefined,
+    })
+  }
+  return result
+}
+
+/**
+ * One positive term for flat `ts_headline` highlighting, with optional
+ * per-document exclusion guards so terms belonging only to excluded clauses
+ * are not highlighted on documents that matched through another clause.
+ */
+export interface HighlightTermGuard {
+  /** The term wrapped in parentheses as a tsquery operand, e.g. `('alpha')`. */
+  readonly text: string
+  /**
+   * `undefined` when the term is unconditionally eligible for every matched
+   * document; otherwise the list of `forbiddenText` disjunctions of the
+   * clauses carrying this term (eligible iff at least one does not match the
+   * document).
+   */
+  readonly forbidden: readonly [string, ...string[]] | undefined
+}
+
+/**
+ * Returns one entry per distinct positive term of `parsed`, with the exclusion
+ * guards (if any) needed to avoid highlighting terms from clauses that did not
+ * hold for a document.
+ */
+export function highlightTermGuards(parsed: ParsedTerms): HighlightTermGuard[] {
+  const unique = uniqueClauses(parsed)
+  const prepared = unique.map((clause) => ({
+    positive: positiveOf(clause),
+    forbidden: forbiddenText(clause),
+  }))
+  return parsed.positive.map((term) => {
+    const text = `(${textOf(term)})`
+    const carriers = prepared.filter((c) => c.positive.some((p) => sameTerm(p, term)))
+    const hasUnguarded = carriers.some((c) => c.forbidden === '')
+    // If every unique clause of the query carries this term, any matched document satisfied at least one clause carrying it.
+    if (hasUnguarded || carriers.length === unique.length) {
+      return { text, forbidden: undefined }
+    }
+    const seen = new Set<string>()
+    const forbidden: string[] = []
+    for (const c of carriers) {
+      if (c.forbidden !== '' && !seen.has(c.forbidden)) {
+        seen.add(c.forbidden)
+        forbidden.push(c.forbidden)
+      }
+    }
+    const [firstForbidden, ...restForbidden] = forbidden
+    return {
+      text,
+      forbidden: firstForbidden === undefined ? undefined : [firstForbidden, ...restForbidden],
+    }
   })
 }
 

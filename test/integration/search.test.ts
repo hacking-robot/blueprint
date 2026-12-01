@@ -31,7 +31,11 @@ import { createS3Client } from '../../src/storage/blob/s3-client'
 import { createDatabase, type Database } from '../../src/storage/db'
 import { runMigrations } from '../../src/storage/db/migrate'
 import { documents as documentsTable, jobs as jobsTable } from '../../src/storage/db/schema'
-import { readQueryTerms, searchDocumentsStatement } from '../../src/storage/db/search'
+import {
+  countSearchStatement,
+  readQueryTerms,
+  searchDocumentsStatement,
+} from '../../src/storage/db/search'
 import { countLexemes, countRankedLexemes } from '../../src/storage/db/tsquery'
 import { PUBLIC_BASE_URL, READY, RETENTION_DELETED_DAYS } from '../helpers/app'
 import { basicCredentials } from '../helpers/auth'
@@ -1469,6 +1473,181 @@ describe('keyword search against PostgreSQL, RustFS and the worker (R1.10)', () 
     const again = await getSearch(`q=${encodeURIComponent(repeated)}`)
     expect(again.status).toBe(200)
     expect((again.body as SearchResponse).results.map((r) => r.document.id)).toEqual([id])
+  })
+
+  // ---- The third review of R1.10: each fault it found, with the test that holds the fix ----
+
+  test('an excluded or-clause never scores, outranks or highlights a document that matched only through another clause (the third review of R1.10)', async () => {
+    await collections.create(
+      {
+        kind: 'application',
+        slug: 'excluded-score',
+        name: 'Excluded score',
+        owners: ['payments-platform'],
+      },
+      alice,
+      nextRequest(),
+    )
+    const inCollection = 'collection=applications/excluded-score&lifecycle=all&limit=100'
+    const make = (name: string, body: string) =>
+      createForReview(
+        `applications/excluded-score/${name}.md`,
+        markdownDoc({
+          title: `Excluded score ${name}`,
+          collection: 'applications/excluded-score',
+          summary: 'Holds the marker.',
+          body,
+        }),
+      )
+
+    // `mixed` repeats `narwhalalpha` five times but also carries `narwhalxeno`, so `narwhalalpha -narwhalxeno` is excluded; it matches `narwhalalpha -narwhalxeno OR narwhalbeta` only via its single `narwhalbeta`.
+    const mixed = await make(
+      'mixed',
+      '# Mixed\n\nnarwhalalpha narwhalalpha narwhalalpha narwhalalpha narwhalalpha narwhalxeno narwhalbeta.',
+    )
+    // `strongBeta` matches `narwhalbeta` three times and must outrank `mixed`.
+    const strongBeta = await make('strong-beta', '# Beta\n\nnarwhalbeta narwhalbeta narwhalbeta.')
+    // `multiChunk` has `narwhalalpha` x4 + `narwhalbeta` x1 in chunk 1, `narwhalbeta` x3 in chunk 2, and `narwhalxeno` in chunk 3: chunk 2 must win as the top snippet because `narwhalalpha -narwhalxeno` is excluded across the document.
+    const filler = Array.from({ length: 420 }, (_, i) => `pad${i}`).join(' ')
+    const multiChunk = await make(
+      'multi-chunk',
+      [
+        '# One',
+        '',
+        `narwhalalpha narwhalalpha narwhalalpha narwhalalpha narwhalbeta. ${filler}`,
+        '',
+        '# Two',
+        '',
+        'narwhalbeta narwhalbeta narwhalbeta.',
+        '',
+        '# Three',
+        '',
+        'narwhalxeno appears only in the third section.',
+      ].join('\n'),
+    )
+    // `negOnly` has `narwhalalpha` x3 and `narwhalxeno`, so for `narwhalalpha -narwhalxeno OR -narwhalzeta` it matches only `-narwhalzeta` and must score 0 with no highlight.
+    const negOnly = await make(
+      'neg-only',
+      '# Neg\n\nnarwhalalpha narwhalalpha narwhalalpha narwhalxeno.',
+    )
+    // `cleanAlpha` has `narwhalalpha` without `narwhalxeno` (even with `narwhalzeta`): it matches `narwhalalpha -narwhalxeno` and must score > 0 and highlight `narwhalalpha`.
+    const cleanAlpha = await make(
+      'clean-alpha',
+      '# Clean\n\nnarwhalalpha narwhalalpha narwhalzeta.',
+    )
+
+    // 1. `narwhalalpha -narwhalxeno OR narwhalbeta`: `strongBeta` and `multiChunk` (3x beta) outrank `mixed` (1x beta), and `mixed` / `multiChunk` highlight only `narwhalbeta`, never the excluded `narwhalalpha`.
+    const orBeta = await getSearch(
+      `q=${encodeURIComponent('narwhalalpha -narwhalxeno OR narwhalbeta')}&${inCollection}`,
+    )
+    expect(orBeta.status).toBe(200)
+    const orBetaResults = (orBeta.body as SearchResponse).results
+    const mixedResult = orBetaResults.find((r) => r.document.id === mixed)
+    const strongBetaResult = orBetaResults.find((r) => r.document.id === strongBeta)
+    const multiChunkResult = orBetaResults.find((r) => r.document.id === multiChunk)
+    expect(mixedResult).toBeDefined()
+    expect(strongBetaResult).toBeDefined()
+    expect(multiChunkResult).toBeDefined()
+    expect(strongBetaResult?.score ?? 0).toBeGreaterThan(mixedResult?.score ?? 0)
+    expect(mixedResult?.snippets[0]?.text).toContain('<mark>narwhalbeta</mark>')
+    expect(mixedResult?.snippets[0]?.text).not.toContain('<mark>narwhalalpha</mark>')
+    expect(multiChunkResult?.snippets[0]?.heading_path).toBe('Two')
+    expect(multiChunkResult?.snippets[0]?.text).toContain('<mark>narwhalbeta</mark>')
+    expect(
+      multiChunkResult?.snippets.every((s) => !s.text.includes('<mark>narwhalalpha</mark>')),
+    ).toBe(true)
+
+    // 2. `narwhalalpha -narwhalxeno OR -narwhalzeta`: `negOnly` matches only `-narwhalzeta` -> score 0 and unhighlighted fallback snippet, behind `cleanAlpha`.
+    const orNeg = await getSearch(
+      `q=${encodeURIComponent('narwhalalpha -narwhalxeno OR -narwhalzeta')}&${inCollection}`,
+    )
+    expect(orNeg.status).toBe(200)
+    const orNegResults = (orNeg.body as SearchResponse).results
+    const negOnlyResult = orNegResults.find((r) => r.document.id === negOnly)
+    const cleanAlphaResult = orNegResults.find((r) => r.document.id === cleanAlpha)
+    expect(cleanAlphaResult?.score ?? 0).toBeGreaterThan(0)
+    expect(cleanAlphaResult?.snippets[0]?.text).toContain('<mark>narwhalalpha</mark>')
+    expect(negOnlyResult?.score).toBe(0)
+    expect(negOnlyResult?.snippets.every((s) => !s.text.includes('<mark>'))).toBe(true)
+
+    // 3. `narwhalalpha -narwhalxeno OR narwhalalpha -narwhalzeta OR narwhalbeta`: `negOnly` lacks `narwhalzeta`, so the second clause holds -> score > 0 and `<mark>narwhalalpha</mark>`.
+    const twoGuards = await getSearch(
+      `q=${encodeURIComponent('narwhalalpha -narwhalxeno OR narwhalalpha -narwhalzeta OR narwhalbeta')}&${inCollection}`,
+    )
+    expect(twoGuards.status).toBe(200)
+    const negOnlyTwo = (twoGuards.body as SearchResponse).results.find(
+      (r) => r.document.id === negOnly,
+    )
+    expect(negOnlyTwo?.score ?? 0).toBeGreaterThan(0)
+    expect(negOnlyTwo?.snippets[0]?.text).toContain('<mark>narwhalalpha</mark>')
+  })
+
+  test('order-swapped and repeated clauses are deduplicated, and countSearchStatement computes no scores (the third review of R1.10)', async () => {
+    // 16 distinct orderings of the same 4 words: 64 naive terms (> MAX_RANKED_QUERY_TERMS = 60), but only 1 distinct clause of 4 terms once order-normalized.
+    const perms = [
+      'a1 b1 c1 d1',
+      'a1 b1 d1 c1',
+      'a1 c1 b1 d1',
+      'a1 c1 d1 b1',
+      'a1 d1 b1 c1',
+      'a1 d1 c1 b1',
+      'b1 a1 c1 d1',
+      'b1 a1 d1 c1',
+      'b1 c1 a1 d1',
+      'b1 c1 d1 a1',
+      'b1 d1 a1 c1',
+      'b1 d1 c1 a1',
+      'c1 a1 b1 d1',
+      'c1 a1 d1 b1',
+      'c1 b1 a1 d1',
+      'c1 b1 d1 a1',
+    ]
+    const permuted = perms.join(' OR ')
+    expect(permuted.length).toBeLessThanOrEqual(MAX_QUERY_LENGTH)
+    const terms = await database.db.transaction((tx) => readQueryTerms(tx, permuted))
+    expect(countRankedLexemes(terms.english)).toBe(4)
+    expect(countRankedLexemes(terms.simple)).toBe(4)
+    expect((await getSearch(`q=${encodeURIComponent(permuted)}`)).status).toBe(200)
+
+    // Repeated pure exclusions collapse to one anti-join scan per branch (2 total, not 80), and countSearchStatement computes no ts_rank_cd or score-guard subplans.
+    const repeatedNeg = Array.from({ length: 40 }, () => '-narwhalxeno').join(' OR ')
+    const negPlan = await database.db.transaction(async (tx) => {
+      const negTerms = await readQueryTerms(tx, repeatedNeg)
+      const explained = await tx.execute(
+        sql`explain (format json) ${countSearchStatement(negTerms, {
+          filter: { deleted: 'exclude' },
+          collectionIds: undefined,
+        })}`,
+      )
+      return (explained.rows[0] as { 'QUERY PLAN': { Plan: unknown }[] })['QUERY PLAN']?.[0]?.Plan
+    })
+    const excludedScans = planNodes(negPlan).filter(
+      (node) => typeof node.Alias === 'string' && node.Alias.startsWith('excluded'),
+    )
+    expect(excludedScans).toHaveLength(2)
+
+    const countPlan = await database.db.transaction(async (tx) => {
+      const mixedTerms = await readQueryTerms(tx, 'narwhalalpha -narwhalxeno OR narwhalbeta')
+      const explained = await tx.execute(
+        sql`explain (verbose) ${countSearchStatement(mixedTerms, {
+          filter: { deleted: 'exclude' },
+          collectionIds: undefined,
+        })}`,
+      )
+      return explained.rows.map((r) => (r as { 'QUERY PLAN': string })['QUERY PLAN']).join('\n')
+    })
+    expect(countPlan).not.toContain('ts_rank_cd')
+  })
+
+  test('disjoint lifecycle and status filters still refuse an over-limit q with 400 (the third review of R1.10)', async () => {
+    const tooMany = Array.from({ length: MAX_QUERY_TERMS + 1 }, (_, i) => `term${i}`).join(' ')
+    const response = await getSearch(
+      `q=${encodeURIComponent(tooMany)}&lifecycle=active&status=deprecated`,
+    )
+    expect(response.status).toBe(400)
+    expect((response.body as ProblemBody).errors).toEqual([
+      { path: 'query.q', message: TOO_MANY_QUERY_TERMS },
+    ])
   })
 
   test('makes a 50 KB document keyword-searchable within 10 s of the acknowledged write at p95 (FR-S7)', async () => {

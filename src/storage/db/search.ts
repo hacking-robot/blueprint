@@ -12,11 +12,13 @@ import { type ListingWhere, listingConditions } from './listing'
 import { documentChunks, documents } from './schema'
 import {
   clauseText,
-  clauseTexts,
   eitherOf,
   forbiddenText,
+  highlightTermGuards,
   type ParsedTerms,
   parseWebsearchTsquery,
+  scoredClauseGroups,
+  uniqueClauses,
 } from './tsquery'
 
 /**
@@ -86,23 +88,40 @@ const CONFIG = sql<string>`lower(split_part(${documents.language}, '-', 1))`
  * nothing: before this was told apart, it matched every chunk (found by the
  * integration tests of R1.10 in its review).
  */
+/**
+ * Anti-join asking whether no current chunk of a document holds any term of
+ * `forbidden`. Written out with `as "excluded"`: Drizzle's `alias()` renders
+ * as the bare name in a `from` written with `sql`, which names a table that
+ * does not exist (found by the review of R1.10).
+ */
+function notExcluded(forbidden: string, docId: SQL, revision: SQL): SQL {
+  return sql`not exists (
+    select 1 from "document_chunks" as "excluded"
+    where "excluded"."document_id" = ${docId}
+      and "excluded"."revision" = ${revision}
+      and "excluded"."search_vector" @@ ${forbidden}::tsquery
+  )`
+}
+
+/** At least one exclusion list of a group does not match any chunk of the document. */
+function anyNotExcluded(
+  [first, ...rest]: readonly [string, ...string[]],
+  docId: SQL,
+  revision: SQL,
+): SQL {
+  const head = notExcluded(first, docId, revision)
+  if (rest.length === 0) return head
+  return sql`(${sql.join([head, ...rest.map((f) => notExcluded(f, docId, revision))], sql.raw(' or '))})`
+}
+
 function matchesOf(terms: ParsedTerms): SQL {
-  const ofClause = terms.clauses.map((clause) => {
+  const ofClause = uniqueClauses(terms).map((clause) => {
     const positive = clauseText(clause)
     const forbidden = forbiddenText(clause)
-    // A clause that neither asks for nor forbids anything holds of nothing.
-    if (positive === '' && forbidden === '') return sql`false`
     const asks =
       positive === '' ? sql`true` : sql`(${documentChunks.searchVector} @@ ${positive}::tsquery)`
     if (forbidden === '') return asks
-    // The chunks of the same document that hold a forbidden term: the table joined to itself under a name of its own. Written out: Drizzle's `alias()` renders as the name alone in a `from` written with `sql`, which names a table that does not exist (found by the review of R1.10).
-    return sql`(${asks}
-      and not exists (
-        select 1 from "document_chunks" as "excluded"
-        where "excluded"."document_id" = ${documents.id}
-          and "excluded"."revision" = ${documents.currentRevision}
-          and "excluded"."search_vector" @@ ${forbidden}::tsquery
-      ))`
+    return sql`(${asks} and ${notExcluded(forbidden, sql`${documents.id}`, sql`${documents.currentRevision}`)})`
   })
   const [first, ...rest] = ofClause
   if (first === undefined) return sql`false`
@@ -116,14 +135,22 @@ function matchesOf(terms: ParsedTerms): SQL {
  * Every filter of `listingConditions` applies to `documents`, and deleted
  * documents or stale revisions (`document_chunks.revision <> current_revision`
  * or `indexed_revision <> current_revision`) are never matched (FR-S4, FR-I4).
+ *
+ * When `includeScore` is `false` (for `countSearchStatement`), `chunk_score`
+ * is omitted altogether so the count query computes no `ts_rank_cd` and emits
+ * no scoring exclusion subplans.
  */
-function matchedChunksCte(terms: QueryTerms, where: ListingWhere): SQL {
+function matchedChunksCte(terms: QueryTerms, where: ListingWhere, includeScore: boolean): SQL {
   const conditions = listingConditions(where)
-  const branch = (parsed: ParsedTerms, test: SQL) => sql`
-    SELECT
-      ${documentChunks.documentId} as document_id,
+  const branch = (parsed: ParsedTerms, test: SQL) => {
+    const projection = includeScore
+      ? sql`${documentChunks.documentId} as document_id,
       ${documents.updatedAt} as updated_at,
-      ${chunkScoreOf(parsed)}::double precision AS chunk_score
+      ${chunkScoreOf(parsed)}::double precision AS chunk_score`
+      : sql`${documentChunks.documentId} as document_id`
+    return sql`
+    SELECT
+      ${projection}
     FROM ${documentChunks}
     INNER JOIN ${documents} ON ${documents.id} = ${documentChunks.documentId}
     WHERE ${documents.deletedAt} IS NULL
@@ -132,6 +159,7 @@ function matchedChunksCte(terms: QueryTerms, where: ListingWhere): SQL {
       AND ${test}
       AND (${conditions})
       AND ${matchesOf(parsed)}`
+  }
   return sql`matched_chunks AS (
     ${branch(terms.english, sql`${CONFIG} = 'en'`)}
     UNION ALL
@@ -149,7 +177,7 @@ export function searchDocumentsStatement(page: KeywordSearchPage): SQL {
     page.position === undefined
       ? sql`true`
       : sql`row(score, updated_at, document_id) < row(${page.position.score}::double precision, ${page.position.updatedAt}::timestamptz, ${page.position.id}::uuid)`
-  return sql`WITH ${matchedChunksCte(page.terms, page.where)},
+  return sql`WITH ${matchedChunksCte(page.terms, page.where, true)},
     ranked_docs AS (
       SELECT
         document_id,
@@ -171,7 +199,7 @@ export function searchDocumentsStatement(page: KeywordSearchPage): SQL {
  * the documents are counted.
  */
 export function countSearchStatement(terms: QueryTerms, where: ListingWhere): SQL {
-  return sql`WITH ${matchedChunksCte(terms, where)}
+  return sql`WITH ${matchedChunksCte(terms, where, false)}
     SELECT count(DISTINCT document_id)::int AS count
     FROM matched_chunks`
 }
@@ -234,27 +262,49 @@ export async function loadDocumentsByIds(
 }
 
 /**
- * The tsquery text of the positive terms of the query under each
- * configuration, as one disjunction: what a chunk is highlighted with. It is
- * the terms and not the clauses, because `ts_headline` marks the words that
- * match and reads no clause: a word of any clause is marked, as it was when
- * each clause was a branch of its own. And it is bounded where the clauses are
- * not: a query of 66 clauses made of 12 words, within the bound of terms, was
- * given to `ts_headline` as 66 branches, and the backend was killed for its
- * memory on a chunk of 400 tokens (the second review of R1.10). The flat
- * disjunction of at most 40 terms takes under a millisecond.
+ * The tsquery expression that `ts_headline` highlights a chunk with under one
+ * configuration: a flat disjunction of the positive terms (bounded by
+ * `MAX_QUERY_TERMS`, so `ts_headline` stays under a millisecond instead of
+ * growing with the clauses, as found in the second review of R1.10).
  *
- * The empty tsquery for a query of exclusions alone, which highlights nothing:
- * the cascade of the service then gives an unhighlighted excerpt.
+ * When a multi-clause query has positive terms that appear only inside
+ * excluded clauses (for example `alpha -xeno OR beta` or `alpha -xeno OR
+ * -zeta`), each such term is included only when at least one of its clauses'
+ * exclusions holds on the document (`top_chunks.document_id` /
+ * `top_chunks.current_revision`). Otherwise — for every single-clause query
+ * and every query without exclusions — the expression is a single static
+ * `::tsquery` parameter with no extra subqueries.
  */
-function highlightTexts(terms: QueryTerms): { english: string; simple: string } {
-  return { english: eitherOf(terms.english.positive), simple: eitherOf(terms.simple.positive) }
+function highlightQueryOf(parsed: ParsedTerms): SQL {
+  const guards = highlightTermGuards(parsed)
+  if (guards.every((guard) => guard.forbidden === undefined)) {
+    return sql`${eitherOf(parsed.positive)}::tsquery`
+  }
+  const docId = sql`top_chunks.document_id`
+  const revision = sql`top_chunks.current_revision`
+  const entries = guards.map((guard) =>
+    guard.forbidden === undefined
+      ? sql`${guard.text}::text`
+      : sql`case when ${anyNotExcluded(guard.forbidden, docId, revision)} then ${guard.text}::text end`,
+  )
+  return sql`coalesce(array_to_string(array_remove(ARRAY[${sql.join(entries, sql.raw(', '))}], NULL), ' | '), '')::tsquery`
 }
 
-/** The clauses a chunk is scored by, each once: one `ts_rank_cd` for each, the best winning. */
+/**
+ * The clauses a chunk is scored by, each distinct positive conjunction once:
+ * one `ts_rank_cd` for each, the best winning. When a clause carries
+ * exclusions in a multi-clause query (for example `alpha -xeno OR beta` or
+ * `alpha -xeno OR -zeta`), its `ts_rank_cd` contributes only when its own
+ * exclusion holds on the document, so an excluded clause never outranks or
+ * scores a document that matched only through another clause.
+ */
 function chunkScoreOf(parsed: ParsedTerms): SQL {
-  const scored = clauseTexts(parsed).map(
-    (text) => sql`ts_rank_cd(${documentChunks.searchVector}, ${text}::tsquery)`,
+  const docId = sql`${documents.id}`
+  const revision = sql`${documents.currentRevision}`
+  const scored = scoredClauseGroups(parsed).map((group) =>
+    group.forbidden === undefined
+      ? sql`ts_rank_cd(${documentChunks.searchVector}, ${group.text}::tsquery)`
+      : sql`case when ${anyNotExcluded(group.forbidden, docId, revision)} then ts_rank_cd(${documentChunks.searchVector}, ${group.text}::tsquery) else 0::double precision end`,
   )
   return scored.length === 0
     ? sql`0::double precision`
@@ -290,11 +340,8 @@ export async function loadSearchSnippets(
 
   const textOptions = `StartSel=${sentinels.start}, StopSel=${sentinels.stop}, MaxFragments=2, MaxWords=30, MinWords=15, ShortWord=0, FragmentDelimiter=" … "`
   const shortOptions = `StartSel=${sentinels.start}, StopSel=${sentinels.stop}, HighlightAll=true`
-  const highlight = highlightTexts(terms)
   // The configuration of a row decides its tsquery, so both are sent and the store picks per row. Read from the `cfg` the CTE computed: the last select reads the CTE, where `documents` is no longer in scope, and asking it for the language again was `missing FROM-clause entry for table "documents"` (the review of R1.10).
-  const queryOfRow = sql`case when cfg = 'english' then ${highlight.english}::tsquery else ${
-    highlight.simple
-  }::tsquery end`
+  const queryOfRow = sql`case when cfg = 'english' then ${highlightQueryOf(terms.english)} else ${highlightQueryOf(terms.simple)} end`
   const score = sql`case when ${CONFIG} = 'en' then ${chunkScoreOf(
     terms.english,
   )} else ${chunkScoreOf(terms.simple)} end`
@@ -309,6 +356,7 @@ export async function loadSearchSnippets(
   const statement = sql`WITH page_chunks AS (
     SELECT
       document_chunks.document_id,
+      documents.current_revision,
       document_chunks.ord,
       document_chunks.section_ord,
       document_chunks.heading_path,
