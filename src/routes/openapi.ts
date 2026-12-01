@@ -394,6 +394,38 @@ export const EXAMPLES = {
   document: DOCUMENT_FIRST,
   /** The file of the first revision of the document of the examples, as the service stored it: what was sent, with the service fields stamped into its header. */
   documentContent: DOCUMENT_CONTENT,
+  /** Query mode for reading document content (`original` returns the stored bytes untouched; `resolved` rewrites resolved internal links in place). */
+  contentLinks: 'original' as const,
+  /**
+   * Outgoing links of the document of the examples once indexed: one relative
+   * Markdown link to the ADR referenced in its header, resolved to its live
+   * document and absolute API URL.
+   */
+  documentLinks: {
+    document_id: DOCUMENT_ID,
+    current_revision: 1,
+    index_status: 'indexed',
+    indexed_revision: 1,
+    links: [
+      {
+        ord: 1,
+        kind: 'link',
+        raw_target: '../adr/2026-11-12-use-outbox-for-events.md#decision',
+        target: '../adr/2026-11-12-use-outbox-for-events.md#decision',
+        target_kind: 'path',
+        fragment: 'decision',
+        resolved_document_id: '01a228c1-4000-7e41-9a6b-2a3b4c5d6e7f',
+        resolved_document_path: 'applications/checkout/adr/2026-11-12-use-outbox-for-events.md',
+        resolved_document_title: 'Use outbox for events',
+        resolved_url:
+          'http://localhost:3000/v1/documents/01a228c1-4000-7e41-9a6b-2a3b4c5d6e7f#decision',
+        start_offset: 612,
+        end_offset: 660,
+        line: 29,
+        column: 24,
+      },
+    ],
+  },
   /** What creates the document of the examples, in the two ways a document can be sent. */
   createDocument: {
     request: { path: 'applications/checkout/prd/checkout-v2.md', content: DOCUMENT_FILE },

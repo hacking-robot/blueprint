@@ -336,6 +336,7 @@ describe('the writes on a document against PostgreSQL and the object store', () 
       },
       documentBytes: LIMIT,
       retentionDeletedDays: RETENTION_DELETED_DAYS,
+      publicBaseUrl: PUBLIC_BASE_URL,
       logger,
     })
     return { app: buildApp(service, LIMIT), atTheStore, release }
@@ -369,6 +370,7 @@ describe('the writes on a document against PostgreSQL and the object store', () 
       blobs,
       documentBytes: LIMIT,
       retentionDeletedDays: RETENTION_DELETED_DAYS,
+      publicBaseUrl: PUBLIC_BASE_URL,
       logger,
     })
     app = buildApp(documents, LIMIT)
@@ -378,6 +380,7 @@ describe('the writes on a document against PostgreSQL and the object store', () 
         blobs,
         documentBytes: 200,
         retentionDeletedDays: RETENTION_DELETED_DAYS,
+        publicBaseUrl: PUBLIC_BASE_URL,
         logger,
       }),
       200,

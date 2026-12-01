@@ -910,7 +910,11 @@ A `#fragment` is kept in `fragment`, as the parser reads it, and checked against
 
 ### 6.5 Link rewriting on read
 
-`GET /v1/documents/{id}/content?links=resolved` rewrites URLs in place using the offsets stored in `document_links`. Because offsets refer to the stored bytes and versions are immutable, the read path does not parse Markdown. Relative document links become API URLs, and asset links become asset URLs under a configurable public base URL. The default (`links=original`) returns the stored bytes.
+Built in R1.11 (`src/domain/links.ts`, `src/markdown/rewrite.ts`, `listLiveLinks` in `src/storage/db/derived.ts`, `content` and `links` in `src/services/document/service.ts`, and `src/routes/documents.ts`).
+
+`GET /v1/documents/{id}/content?links=resolved` rewrites resolved internal document URLs in place using the UTF-8 byte offsets stored in `document_links`, under a single `REPEATABLE READ READ ONLY` snapshot of the document, its current-revision links (`indexed_revision = current_revision` and `document_links.revision = current_revision`) and the liveness of target documents (`deleted_at is null`). Because offsets refer directly to the stored bytes and versions are immutable, the read path never parses Markdown. Resolved document links become `<PUBLIC_BASE_URL>/v1/documents/<id>` (with `#<fragment>` when present), and asset links follow in R1.12. External links, fragment links, unresolved links and links to soft-deleted targets are left as written; every byte outside the rewritten `[start_offset, end_offset)` ranges stays byte-identical. The default (`links=original`) streams the stored bytes untouched.
+
+`GET /v1/documents/{id}/links` lists the outgoing links of the current revision in file order with their live target resolution (`resolved_document_id`, `resolved_document_path`, `resolved_document_title`, `resolved_url`) alongside `current_revision`, `index_status` and `indexed_revision`. The rules fixed where prd.md is silent are in section 9.5.
 
 ## 7. Search
 
@@ -1193,6 +1197,22 @@ Keyword search (R1.10; `src/routes/search.ts`, `src/services/search/service.ts`,
 
 The page of the guide is `docs/guide/search.md`.
 
+### 9.5 Links and link rewriting
+
+Built in R1.11 on 2026-12-01 (`GET /v1/documents/{id}/content?links=original|resolved` and `GET /v1/documents/{id}/links`; `src/domain/links.ts`, `src/markdown/rewrite.ts`, `listLiveLinks` in `src/storage/db/derived.ts`, `src/services/document/service.ts`, `src/routes/documents.ts`). The rules fixed by the coding session on 2026-12-01 where prd.md is silent (the product owner has not read them):
+
+| Topic | Rule | Why |
+|---|---|---|
+| Who may | Both `GET /v1/documents/{id}/content` and `GET /v1/documents/{id}/links` require `docs:read` for a service client; a human account always has it | Consistent with every other document read (section 9.2) |
+| Resolved URL format | `<PUBLIC_BASE_URL>/v1/documents/<resolved_document_id>`, with trailing slashes stripped from `PUBLIC_BASE_URL` and `#<fragment>` appended when `fragment !== null` (including `#` for an explicit empty fragment). Asset URLs follow in R1.12 | Matches the canonical document resource address returned in `Location` by `POST /v1/documents` and `GET /v1/resolve`, and gives the portal a single prefix to map to `/d/{id}` (ui.md, section 7.8; plan.md, decision 37) |
+| Which links are rewritten | Only `target_kind` in `id` or `path` whose `resolved_document_id` currently points to a live (`deleted_at is null`) document. `external`, `fragment` (including query-only and empty targets), unresolved targets and soft-deleted targets are never rewritten | FR-K1 and architecture.md section 6.4: soft-deleted targets stop resolving immediately on read without waiting for referrer re-indexing (FR-K5 in R2.7) |
+| Syntax-safe splicing | Only bytes inside `[start_offset, end_offset)` are replaced, without parsing Markdown. Bare Markdown destinations escape `\`, `(`, `)`, entity-starting `&` and percent-encode ASCII controls/whitespace/`<`; angle-bracketed `<...>` destinations escape `\`, `<`, `>`, entity-starting `&` and CR/LF; quoted HTML attributes escape `&`, `<`, `>` and their quote; unquoted HTML attributes (`<a href=other.md>`) are double-quoted inside the URL range so `/` in `http://…` does not terminate the CommonMark HTML tag; wiki links defensively percent-encode `[`, `]`, `\|`, CR and LF | Keeps every non-URL byte byte-identical while preventing fragments containing quotes, parentheses or whitespace — or `/` in unquoted HTML — from breaking Markdown or HTML syntax (plan.md, decision 38) |
+| Freshness and stale revisions | Both `?links=resolved` and `GET /v1/documents/{id}/links` read rows only when `documents.indexed_revision = documents.current_revision` and `document_links.revision = documents.current_revision`, inside one `REPEATABLE READ READ ONLY` transaction. Before the current revision is indexed (or while a new revision is `pending`/`failed`), `?links=resolved` streams the stored bytes untouched and `/links` returns `links: []` with the document's `current_revision`, `index_status` and `indexed_revision`. When no link qualifies for rewriting, `?links=resolved` streams directly from object storage without buffering | Prevents applying a previous revision's byte offsets to a newer revision's bytes and matches R1.10's freshness predicate (FR-I4) |
+| Historical versions | `GET /v1/documents/{id}/versions/{n}/content` does not take `links` and always streams the stored bytes untouched | `document_links` stores only the current indexed revision (`primary key (document_id, ord)`); historical revisions have no derived link table |
+| Response headers & pagination | `GET /v1/documents/{id}/content?links=resolved` returns `Content-Length` equal to the rewritten byte length, `ETag: "<id>-r<revision>"`, `Cache-Control: private, no-cache` and the sandboxing policy. `GET /v1/documents/{id}/links` returns all links of the current revision in `ord ASC` order (unpaginated, bounded by `MAX_DOCUMENT_BYTES`), with `ETag` and `Cache-Control: private, no-cache` | Matches `GET /v1/documents/{id}/versions` headers and `listLinks` ordering (plan.md, decision 39) |
+
+The page of the guide is `docs/guide/links.md`.
+
 ## 10. Security
 
 | Threat | Control |
@@ -1314,7 +1334,7 @@ src/                 the API, at the repository root
   app.ts             Hono application: middleware and routes
   routes/            HTTP adapters: auth.ts (identify the caller, check a scope), whoami, clients, collections, documents, jobs (R1.9), search (R1.10), meta, validation
   mcp/               MCP server, tools and resources (R2)
-  domain/            types, errors, identifiers; collections.ts is what a collection is, documents.ts what a document is, its path and the types of its file, derived.ts what the indexer derives from it and the rules of its rows (R1.8), jobs.ts what a job is, its retries and how the API shows it (R1.9), listing.ts what a listing is asked: its filters, its order, its cursor and the shapes of its answers (R1.7), and search.ts what keyword search is asked: its filters, lifecycle rules, cursor, highlight formatting and response schemas (R1.10), for the API and the store; auth/ holds scopes, principals, password hashes and service tokens; reference.ts keeps the examples of the reference beside their schemas
+  domain/            types, errors, identifiers; collections.ts is what a collection is, documents.ts what a document is, its path and the types of its file, derived.ts what the indexer derives from it and the rules of its rows (R1.8), jobs.ts what a job is, its retries and how the API shows it (R1.9), listing.ts what a listing is asked: its filters, its order, its cursor and the shapes of its answers (R1.7), search.ts what keyword search is asked: its filters, lifecycle rules, cursor, highlight formatting and response schemas (R1.10), and links.ts the content-links query, resolved document URLs and outgoing links response schemas (R1.11), for the API and the store; auth/ holds scopes, principals, password hashes and service tokens; reference.ts keeps the examples of the reference beside their schemas
   services/          auth/ is the service for clients and tokens (R1.1), collection/ that of collections (R1.3), document/ that of documents (R1.4), job/ that of jobs as administrators see them (R1.9), and search/ that of search (R1.10); assets follow
   markdown/
     parse.ts          the Markdown parser (D-04), the first paragraph of a body, and the place of the target of each link (R1.8)
@@ -1324,7 +1344,7 @@ src/                 the API, at the repository root
     text.ts           the text of a heading and of the blocks of a document, without the markup, and the text the anchor of a heading is made from (R1.8)
     outline.ts        the sections of a document from the headings of its tree (R1.8)
     references.ts     every reference with the place of its target, the tags of raw HTML, and what a target names (R1.8)
-    the rewriting of links follows in R1.11
+    rewrite.ts        in-place byte-range link rewriting on read (R1.11)
   indexing/
     chunker.ts        the tokens of a text, and the split of a text too long for a chunk (D-10; R1.8)
     pipeline.ts       deriveFile: what one revision of a file gives the index (R1.8)

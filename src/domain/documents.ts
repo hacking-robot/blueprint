@@ -408,8 +408,10 @@ export type DocumentView = Omit<z.output<typeof documentSchema>, 'header'> & {
 /** What the service knows about the stored file of a document, for the route that serves it. */
 export interface DocumentContent {
   readonly view: DocumentView
-  /** The bytes of the current revision, as a stream. */
-  readonly body: ReadableStream<Uint8Array>
+  /** The bytes of the current revision (or with resolved links rewritten), as a stream or buffer. */
+  readonly body: ReadableStream<Uint8Array> | Uint8Array
+  /** The byte length of `body`, which differs from `view.size_bytes` when `links=resolved` rewrites URLs. */
+  readonly sizeBytes: number
 }
 
 /** What a write of a document answers (FR-H8): the document as it is after the write, and a warning for each document its header refers to that does not exist. A creation answers 201 with it, and a write on a document that exists 200. */

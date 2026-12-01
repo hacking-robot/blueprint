@@ -27,6 +27,11 @@ import {
 } from '../../domain/documents'
 import { newId } from '../../domain/ids'
 import {
+  type ContentLinksMode,
+  type DocumentLinksView,
+  resolvedDocumentUrl,
+} from '../../domain/links'
+import {
   cursorAfter,
   type FolderList,
   folderIn,
@@ -59,10 +64,12 @@ import {
 } from '../../markdown/header'
 import { HEADER_PATH } from '../../markdown/header/issue'
 import { collectionAddressIn, type Status, serviceFields } from '../../markdown/header/schema'
+import { rewriteLinks } from '../../markdown/rewrite'
 import { blobKey, sha256Hex } from '../../storage/blob/keys'
 import type { S3BlobStore } from '../../storage/blob/s3'
 import { type AuditEventInput, auditEventFrom, recordAuditEvent } from '../../storage/db/audit'
 import { type CollectionRecord, findCollection } from '../../storage/db/collections'
+import { listLiveLinks } from '../../storage/db/derived'
 import {
   addDocumentAlias,
   type DocumentRecord,
@@ -104,8 +111,13 @@ export interface DocumentService {
   create(input: NewDocument, by: Principal, requestId: string): Promise<WrittenDocument>
   /** The document with the id, when it exists and is not deleted. */
   get(id: string): Promise<DocumentView | undefined>
-  /** The document, and the stored bytes of its current revision (FR-D2). */
-  content(id: string): Promise<DocumentContent | undefined>
+  /** The document, and the stored bytes of its current revision, or with resolved links rewritten (FR-D2, FR-K1). */
+  content(
+    id: string,
+    options?: { readonly links?: ContentLinksMode },
+  ): Promise<DocumentContent | undefined>
+  /** Outgoing links of the document's current revision, with live target resolution (FR-K1, FR-K2). */
+  links(id: string): Promise<DocumentLinksView | undefined>
   /** The document a reference names: its id, its path, or a former path (FR-D8). */
   resolve(reference: string): Promise<ResolvedDocument | undefined>
   /**
@@ -197,6 +209,8 @@ export interface DocumentDependencies {
    * restoring is refused, until the purge removes the document (R2.10).
    */
   retentionDeletedDays: number
+  /** Public base URL used to build absolute API URLs for resolved links (`PUBLIC_BASE_URL`). */
+  publicBaseUrl: string
   logger: Logger
 }
 
@@ -389,7 +403,7 @@ type PreparedFile =
  */
 export function createDocumentService(deps: DocumentDependencies): DocumentService {
   const db = deps.database.db
-  const { blobs, documentBytes, retentionDeletedDays, logger } = deps
+  const { blobs, documentBytes, retentionDeletedDays, publicBaseUrl, logger } = deps
 
   const tooLarge = (bytes: number) =>
     problems.payloadTooLarge(
@@ -1124,12 +1138,84 @@ export function createDocumentService(deps: DocumentDependencies): DocumentServi
       return record === undefined ? undefined : viewOf(db, record)
     },
 
-    async content(id) {
-      const found = await findLiveDocument(db, { id })
-      if (found === undefined) return undefined
-      const blob = await blobs.get(blobKey(found.currentSha256))
-      if (blob === undefined) throw missingFile(id, found.currentSha256)
-      return { view: await viewOf(db, found), body: blob.body }
+    async content(id, options) {
+      const mode = options?.links ?? 'original'
+      if (mode === 'original') {
+        const found = await findLiveDocument(db, { id })
+        if (found === undefined) return undefined
+        const blob = await blobs.get(blobKey(found.currentSha256))
+        if (blob === undefined) throw missingFile(id, found.currentSha256)
+        return { view: await viewOf(db, found), body: blob.body, sizeBytes: found.currentSizeBytes }
+      }
+      // Snapshot the document, its aliases, its current-revision links and the liveness of target documents together so the byte offsets always match `currentSha256`.
+      const snapshot = await db.transaction(async (tx) => {
+        const found = await findLiveDocument(tx, { id })
+        if (found === undefined) return undefined
+        const view = await viewOf(tx, found)
+        const liveLinks =
+          found.indexedRevision === found.currentRevision
+            ? await listLiveLinks(tx, id, found.currentRevision)
+            : []
+        return { found, view, liveLinks }
+      }, ONE_READING)
+      if (snapshot === undefined) return undefined
+      const { found, view, liveLinks } = snapshot
+      const hasRewritable = liveLinks.some(
+        (link) =>
+          link.targetKind !== 'external' &&
+          link.targetKind !== 'fragment' &&
+          link.resolvedDocumentId !== null,
+      )
+      if (!hasRewritable) {
+        const blob = await blobs.get(blobKey(found.currentSha256))
+        if (blob === undefined) throw missingFile(id, found.currentSha256)
+        return { view, body: blob.body, sizeBytes: found.currentSizeBytes }
+      }
+      const bytes = await bytesOf(id, found.currentSha256)
+      const rewritten = rewriteLinks(bytes, liveLinks, publicBaseUrl)
+      return {
+        view,
+        body: rewritten,
+        sizeBytes: rewritten.byteLength,
+      }
+    },
+
+    async links(id) {
+      return db.transaction(async (tx) => {
+        const found = await findLiveDocument(tx, { id })
+        if (found === undefined) return undefined
+        const rows =
+          found.indexedRevision === found.currentRevision
+            ? await listLiveLinks(tx, id, found.currentRevision)
+            : []
+        return {
+          document_id: found.id,
+          current_revision: found.currentRevision,
+          index_status: found.indexStatus,
+          indexed_revision: found.indexedRevision,
+          links: rows.map((row) => ({
+            ord: row.ord,
+            kind: row.kind,
+            raw_target: row.rawTarget,
+            target: row.target,
+            target_kind: row.targetKind,
+            fragment: row.fragment,
+            resolved_document_id: row.resolvedDocumentId,
+            resolved_document_path: row.resolvedDocumentPath,
+            resolved_document_title: row.resolvedDocumentTitle,
+            resolved_url:
+              row.targetKind === 'external' ||
+              row.targetKind === 'fragment' ||
+              row.resolvedDocumentId === null
+                ? null
+                : resolvedDocumentUrl(publicBaseUrl, row.resolvedDocumentId, row.fragment),
+            start_offset: row.startOffset,
+            end_offset: row.endOffset,
+            line: row.line,
+            column: row.column,
+          })),
+        }
+      }, ONE_READING)
     },
 
     async resolve(reference) {

@@ -293,6 +293,7 @@ describe('the listing and the folders against PostgreSQL and the object store', 
       blobs,
       documentBytes: LIMIT,
       retentionDeletedDays: RETENTION_DELETED_DAYS,
+      publicBaseUrl: PUBLIC_BASE_URL,
       logger,
     })
     app = createApp({

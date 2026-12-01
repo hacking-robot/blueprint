@@ -2638,6 +2638,184 @@
           }
         ]
       },
+      "DocumentLink": {
+        "type": "object",
+        "properties": {
+          "ord": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991,
+            "description": "The 1-based position of the reference in the document."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "link",
+              "image",
+              "definition",
+              "autolink",
+              "wiki",
+              "html"
+            ],
+            "description": "Where the target is written: inline link, image, reference definition, autolink, wiki link, or raw HTML attribute."
+          },
+          "raw_target": {
+            "type": "string",
+            "description": "The target bytes as the file writes them (with any null byte as U+FFFD)."
+          },
+          "target": {
+            "type": "string",
+            "description": "The target as the parser reads it, with character references and backslash escapes decoded."
+          },
+          "target_kind": {
+            "type": "string",
+            "enum": [
+              "external",
+              "fragment",
+              "id",
+              "path"
+            ],
+            "description": "What the target names: `external`, `fragment` (a part of this document), `id` (a document UUID), or `path` (an absolute or relative document path)."
+          },
+          "fragment": {
+            "description": "What follows the first `#` of the target, or null when it has none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "resolved_document_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The live document this reference resolves to, or null when unresolved, deleted, external, or a fragment."
+          },
+          "resolved_document_path": {
+            "description": "The current path of the resolved live document, or null.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "resolved_document_title": {
+            "description": "The current title of the resolved live document, or null.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "resolved_url": {
+            "description": "The absolute API URL this link rewrites to under `links=resolved`, or null when it is not rewritten.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "start_offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Inclusive UTF-8 byte offset of the target in the stored file."
+          },
+          "end_offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Exclusive UTF-8 byte offset of the target in the stored file."
+          },
+          "line": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991,
+            "description": "1-based line number of the target in the stored file."
+          },
+          "column": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991,
+            "description": "1-based UTF-16 column of the target in the stored file."
+          }
+        },
+        "required": [
+          "ord",
+          "kind",
+          "raw_target",
+          "target",
+          "target_kind",
+          "fragment",
+          "resolved_document_id",
+          "resolved_document_path",
+          "resolved_document_title",
+          "resolved_url",
+          "start_offset",
+          "end_offset",
+          "line",
+          "column"
+        ],
+        "additionalProperties": false
+      },
+      "DocumentLinks": {
+        "type": "object",
+        "properties": {
+          "document_id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+            "description": "The identifier of the document."
+          },
+          "current_revision": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991,
+            "description": "The current revision of the document."
+          },
+          "index_status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "indexing",
+              "indexed",
+              "failed"
+            ],
+            "description": "The indexing state of the document (`pending`, `indexing`, `indexed`, `failed`)."
+          },
+          "indexed_revision": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The revision the index holds, or null before the first indexing. Links are returned only when this equals `current_revision`."
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DocumentLink"
+            },
+            "description": "Outgoing references of the current revision in file order. Empty until the current revision is indexed."
+          }
+        },
+        "required": [
+          "document_id",
+          "current_revision",
+          "index_status",
+          "indexed_revision",
+          "links"
+        ],
+        "additionalProperties": false
+      },
       "ReplaceContentRequest": {
         "type": "object",
         "properties": {
@@ -7866,7 +8044,7 @@
       "get": {
         "operationId": "getV1DocumentsByIdContent",
         "summary": "Read the content of a document",
-        "description": "The file of the current revision, byte for byte as it is stored. For a Markdown document that is the file as it was sent, with the fields the service owns written into its header; everything after the header is untouched. Markdown and text are read in the browser. Every other type is a download, since nothing active is served inline. The answer carries the ETag of the revision. A service client needs the docs:read scope to call this.",
+        "description": "The file of the current revision (FR-D2, FR-K1). By default (`links=original`), the response is byte for byte as it is stored: for a Markdown document, the file as sent with the service-owned fields stamped into its header and every byte after it untouched. With `links=resolved`, resolved internal document links in the indexed current revision are rewritten in place to absolute API URLs under `PUBLIC_BASE_URL` using the stored byte offsets, leaving every byte outside those URL ranges unchanged; external links, fragment links, unresolved links and links to deleted documents are left as written. Markdown and text are read in the browser; every other type is a download, since nothing active is served inline. The answer carries the ETag of the revision. A service client needs the docs:read scope to call this.",
         "tags": [
           "Documents"
         ],
@@ -7891,7 +8069,7 @@
             }
           },
           "400": {
-            "description": "The identifier is not a UUID.",
+            "description": "The identifier is not a UUID, `links` is neither `original` nor `resolved`, or a query parameter is unknown or repeated.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7954,6 +8132,21 @@
               ]
             },
             "required": true
+          },
+          {
+            "in": "query",
+            "name": "links",
+            "schema": {
+              "examples": [
+                "original"
+              ],
+              "type": "string",
+              "enum": [
+                "original",
+                "resolved"
+              ]
+            },
+            "description": "Whether to return the stored bytes untouched (`original`, the default) or rewrite resolved internal links in place to absolute API URLs (`resolved`)."
           }
         ]
       },
@@ -8213,6 +8406,125 @@
             }
           }
         }
+      }
+    },
+    "/v1/documents/{id}/links": {
+      "get": {
+        "operationId": "getV1DocumentsByIdLinks",
+        "summary": "List the outgoing links of a document",
+        "description": "The outgoing references extracted from the document's current revision in file order (FR-K1, FR-K2, FR-K6): Markdown links, images, reference definitions, autolinks, wiki links and raw HTML `src`/`href` attributes. Each entry reports its raw and decoded target, target kind, fragment, byte offsets, 1-based line and column, and live resolution state (`resolved_document_id`, `resolved_document_path`, `resolved_document_title`, `resolved_url`). Links pointing to soft-deleted documents report null resolution fields. Links are returned only when `indexed_revision` equals `current_revision`; until the current revision is indexed, `links` is empty and `index_status` / `indexed_revision` report the current state. A service client needs the docs:read scope to call this.",
+        "tags": [
+          "Derived data"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The outgoing links of the current revision, with the document indexing state and ETag.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentLinks"
+                },
+                "example": {
+                  "document_id": "01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a",
+                  "current_revision": 1,
+                  "index_status": "indexed",
+                  "indexed_revision": 1,
+                  "links": [
+                    {
+                      "ord": 1,
+                      "kind": "link",
+                      "raw_target": "../adr/2026-11-12-use-outbox-for-events.md#decision",
+                      "target": "../adr/2026-11-12-use-outbox-for-events.md#decision",
+                      "target_kind": "path",
+                      "fragment": "decision",
+                      "resolved_document_id": "01a228c1-4000-7e41-9a6b-2a3b4c5d6e7f",
+                      "resolved_document_path": "applications/checkout/adr/2026-11-12-use-outbox-for-events.md",
+                      "resolved_document_title": "Use outbox for events",
+                      "resolved_url": "http://localhost:3000/v1/documents/01a228c1-4000-7e41-9a6b-2a3b4c5d6e7f#decision",
+                      "start_offset": 612,
+                      "end_offset": 660,
+                      "line": 29,
+                      "column": 24
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The identifier is not a UUID.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or credentials that are not recognised.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is valid, but is not allowed to use this route.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No document that is not deleted has this identifier.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+              "examples": [
+                "01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a"
+              ]
+            },
+            "required": true
+          }
+        ]
       }
     },
     "/v1/documents/{id}/versions": {

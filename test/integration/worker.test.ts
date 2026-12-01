@@ -316,6 +316,7 @@ beforeAll(async () => {
     blobs,
     documentBytes: LIMIT,
     retentionDeletedDays: 30,
+    publicBaseUrl: PUBLIC_BASE_URL,
     logger,
   })
   await collections.create(

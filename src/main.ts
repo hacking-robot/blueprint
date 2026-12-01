@@ -166,6 +166,7 @@ async function main(): Promise<void> {
     blobs,
     documentBytes: config.limits.documentBytes,
     retentionDeletedDays: config.retentionDeletedDays,
+    publicBaseUrl: config.publicBaseUrl,
     logger,
   })
   // The worker that takes jobs from the queue and indexes documents (D-11): a process of its own with ROLE=worker, inside the API with ROLE=all, and never with ROLE=api.

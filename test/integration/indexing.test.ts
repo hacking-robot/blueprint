@@ -16,6 +16,7 @@ import { createDatabase, type Database } from '../../src/storage/db'
 import { listChunks, listLinks, listSections, replaceDerived } from '../../src/storage/db/derived'
 import { runMigrations } from '../../src/storage/db/migrate'
 import { documents as documentsTable } from '../../src/storage/db/schema'
+import { PUBLIC_BASE_URL } from '../helpers/app'
 import { pdfFile } from '../helpers/binary-files'
 import {
   LOCAL_S3_CREDENTIALS,
@@ -214,6 +215,7 @@ describe('the rows the indexer derives, against PostgreSQL', () => {
       blobs,
       documentBytes: LIMIT,
       retentionDeletedDays: 30,
+      publicBaseUrl: PUBLIC_BASE_URL,
       logger,
     })
     await collections.create(

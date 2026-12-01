@@ -108,6 +108,7 @@ describe('the developer guide', () => {
               blobs,
               documentBytes: DOCUMENT_BYTES,
               retentionDeletedDays: RETENTION_DELETED_DAYS,
+              publicBaseUrl: PUBLIC_BASE_URL,
               logger,
             }),
             jobs: createJobService({ database: current.database }),
@@ -141,6 +142,7 @@ describe('the developer guide', () => {
       expect(pages).toContain('docs/guide/lifecycle.md')
       expect(pages).toContain('docs/guide/listing.md')
       expect(pages).toContain('docs/guide/search.md')
+      expect(pages).toContain('docs/guide/links.md')
       expect(pages).toContain('docs/guide/jobs.md')
       for (const [index, page] of pages.entries()) {
         values.clear()

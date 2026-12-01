@@ -20,6 +20,7 @@ import {
   type VersionView,
   type WrittenDocument,
 } from '../../src/domain/documents'
+import type { ContentLinksMode, DocumentLinksView, DocumentLinkView } from '../../src/domain/links'
 import {
   comesAfter,
   compareUnder,
@@ -45,7 +46,9 @@ import {
   sameAuthoredHeader,
   withoutServiceFields,
 } from '../../src/markdown/header'
+import { rewriteLinks } from '../../src/markdown/rewrite'
 import type { DocumentService, VersionFound } from '../../src/services/document/service'
+import { PUBLIC_BASE_URL } from './app'
 
 type Called = { by: Principal; requestId: string }
 /** A write on one document: who wrote, and the `If-Match` the request carried. */
@@ -57,6 +60,10 @@ export interface FakeDocumentCalls {
   get: string[]
   /** Every identifier whose content was asked for, in order. */
   content: string[]
+  /** Every content request with the links mode asked for, in order. */
+  contentLinks: { id: string; links: ContentLinksMode | undefined }[]
+  /** Every identifier whose outgoing links were asked for, in order. */
+  links: string[]
   /** Every reference the service was asked to resolve, in order. */
   resolve: string[]
   replace: (OnDocument & { replacement: Replacement })[]
@@ -87,6 +94,7 @@ export interface FakeDocument {
   view: DocumentView
   content: Uint8Array
   versions: FakeVersion[]
+  links?: DocumentLinkView[]
 }
 
 /**
@@ -127,6 +135,8 @@ export function fakeDocumentService(initial: readonly FakeDocument[] = []) {
     create: [],
     get: [],
     content: [],
+    contentLinks: [],
+    links: [],
     resolve: [],
     replace: [],
     patch: [],
@@ -438,11 +448,49 @@ export function fakeDocumentService(initial: readonly FakeDocument[] = []) {
       return found !== undefined && live(found) ? found.view : undefined
     },
 
-    async content(id) {
+    async content(id, options) {
       calls.content.push(id)
+      calls.contentLinks.push({ id, links: options?.links })
       const found = rows.get(id)
       if (found === undefined || !live(found)) return undefined
-      return { view: found.view, body: new Blob([found.content]).stream() }
+      const mode = options?.links ?? 'original'
+      if (mode === 'resolved' && found.links !== undefined && found.links.length > 0) {
+        const rewritten = rewriteLinks(
+          found.content,
+          found.links.map((link) => ({
+            kind: link.kind,
+            targetKind: link.target_kind,
+            fragment: link.fragment,
+            resolvedDocumentId: link.resolved_document_id,
+            startOffset: link.start_offset,
+            endOffset: link.end_offset,
+          })),
+          PUBLIC_BASE_URL,
+        )
+        return {
+          view: found.view,
+          body: rewritten,
+          sizeBytes: rewritten.byteLength,
+        }
+      }
+      return {
+        view: found.view,
+        body: found.content,
+        sizeBytes: found.content.byteLength,
+      }
+    },
+
+    async links(id): Promise<DocumentLinksView | undefined> {
+      calls.links.push(id)
+      const found = rows.get(id)
+      if (found === undefined || !live(found)) return undefined
+      return {
+        document_id: found.view.id,
+        current_revision: found.view.revision,
+        index_status: found.view.index_status,
+        indexed_revision: found.view.indexed_revision,
+        links: found.links ?? [],
+      }
     },
 
     async resolve(reference) {

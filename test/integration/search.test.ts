@@ -251,6 +251,7 @@ describe('keyword search against PostgreSQL, RustFS and the worker (R1.10)', () 
       blobs,
       documentBytes: LIMIT,
       retentionDeletedDays: RETENTION_DELETED_DAYS,
+      publicBaseUrl: PUBLIC_BASE_URL,
       logger,
     })
     derive = createDeriveThread()

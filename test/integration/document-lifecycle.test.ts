@@ -288,6 +288,7 @@ describe('moving, deleting and restoring a document against PostgreSQL and the o
       },
       documentBytes: LIMIT,
       retentionDeletedDays: RETENTION_DELETED_DAYS,
+      publicBaseUrl: PUBLIC_BASE_URL,
       logger,
     })
     return { service, atTheStore, release }
@@ -348,6 +349,7 @@ describe('moving, deleting and restoring a document against PostgreSQL and the o
       blobs,
       documentBytes: LIMIT,
       retentionDeletedDays: RETENTION_DELETED_DAYS,
+      publicBaseUrl: PUBLIC_BASE_URL,
       logger,
     })
     app = buildApp(documents)

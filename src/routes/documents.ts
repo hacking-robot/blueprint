@@ -25,6 +25,7 @@ import {
   writtenDocumentSchema,
 } from '../domain/documents'
 import type { AppEnv } from '../domain/http'
+import { contentLinksQueryShowing, documentLinksSchema } from '../domain/links'
 import {
   documentListSchema,
   folderListSchema,
@@ -62,6 +63,7 @@ const versionParameters = documentParameters.extend({
 const referenceQuery = z.strictObject({
   reference: requestExample(documentReference, EXAMPLES.reference),
 })
+const contentQuery = contentLinksQueryShowing(EXAMPLES.contentLinks)
 const versionsQuery = z.strictObject({
   limit: requestExample(listVersionsQuery.shape.limit, EXAMPLES.versions.request.limit),
   cursor: requestExample(listVersionsQuery.shape.cursor, EXAMPLES.versions.request.cursor),
@@ -363,7 +365,7 @@ export function documentRoutes(deps: { documents: DocumentService }): Hono<AppEn
   /** The stored file of a document or of a version, served as the content route serves it. */
   const fileResponse = (
     path: string,
-    body: ReadableStream<Uint8Array>,
+    body: ReadableStream<Uint8Array> | Uint8Array,
     size: number,
     revision: number,
     id: string,
@@ -698,7 +700,7 @@ export function documentRoutes(deps: { documents: DocumentService }): Hono<AppEn
     '/v1/documents/:id/content',
     describeRoute({
       summary: 'Read the content of a document',
-      description: `The file of the current revision, byte for byte as it is stored. For a Markdown document that is the file as it was sent, with the fields the service owns written into its header; everything after the header is untouched. Markdown and text are read in the browser. Every other type is a download, since nothing active is served inline. The answer carries the ETag of the revision. ${needsRead}`,
+      description: `The file of the current revision (FR-D2, FR-K1). By default (\`links=original\`), the response is byte for byte as it is stored: for a Markdown document, the file as sent with the service-owned fields stamped into its header and every byte after it untouched. With \`links=resolved\`, resolved internal document links in the indexed current revision are rewritten in place to absolute API URLs under \`PUBLIC_BASE_URL\` using the stored byte offsets, leaving every byte outside those URL ranges unchanged; external links, fragment links, unresolved links and links to deleted documents are left as written. Markdown and text are read in the browser; every other type is a download, since nothing active is served inline. The answer carries the ETag of the revision. ${needsRead}`,
       tags: ['Documents'],
       security: anyCredentials,
       responses: {
@@ -708,6 +710,40 @@ export function documentRoutes(deps: { documents: DocumentService }): Hono<AppEn
           content: {
             'text/markdown': { schema: { type: 'string' }, example: EXAMPLES.documentContent },
           },
+        },
+        400: problemResponseDocument(
+          'The identifier is not a UUID, `links` is neither `original` nor `resolved`, or a query parameter is unknown or repeated.',
+        ),
+        404: noDocument,
+        ...authenticationProblems,
+        500: internalProblem,
+      },
+    }),
+    reading,
+    validator('param', documentParameters, onInvalid('param')),
+    sentOnce([]),
+    validator('query', contentQuery, onInvalid('query')),
+    async (c) => {
+      const id = c.req.valid('param').id
+      const { links } = c.req.valid('query')
+      const found = await deps.documents.content(id, links === undefined ? undefined : { links })
+      if (found === undefined) throw problems.notFound('document')
+      return fileResponse(found.view.path, found.body, found.sizeBytes, found.view.revision, id)
+    },
+  )
+
+  routes.get(
+    '/v1/documents/:id/links',
+    describeRoute({
+      summary: 'List the outgoing links of a document',
+      description: `The outgoing references extracted from the document's current revision in file order (FR-K1, FR-K2, FR-K6): Markdown links, images, reference definitions, autolinks, wiki links and raw HTML \`src\`/\`href\` attributes. Each entry reports its raw and decoded target, target kind, fragment, byte offsets, 1-based line and column, and live resolution state (\`resolved_document_id\`, \`resolved_document_path\`, \`resolved_document_title\`, \`resolved_url\`). Links pointing to soft-deleted documents report null resolution fields. Links are returned only when \`indexed_revision\` equals \`current_revision\`; until the current revision is indexed, \`links\` is empty and \`index_status\` / \`indexed_revision\` report the current state. ${needsRead}`,
+      tags: ['Derived data'],
+      security: anyCredentials,
+      responses: {
+        200: {
+          description:
+            'The outgoing links of the current revision, with the document indexing state and ETag.',
+          content: jsonContent(documentLinksSchema, EXAMPLES.documentLinks),
         },
         400: problemResponseDocument('The identifier is not a UUID.'),
         404: noDocument,
@@ -719,15 +755,12 @@ export function documentRoutes(deps: { documents: DocumentService }): Hono<AppEn
     validator('param', documentParameters, onInvalid('param')),
     async (c) => {
       const id = c.req.valid('param').id
-      const found = await deps.documents.content(id)
+      const found = await deps.documents.links(id)
       if (found === undefined) throw problems.notFound('document')
-      return fileResponse(
-        found.view.path,
-        found.body,
-        found.view.size_bytes,
-        found.view.revision,
-        id,
-      )
+      return c.json(found, 200, {
+        ETag: etagOf({ id, revision: found.current_revision }),
+        'Cache-Control': CACHE_CONTROL,
+      })
     },
   )
 

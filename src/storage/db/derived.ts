@@ -1,4 +1,5 @@
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm'
+import { alias } from 'drizzle-orm/pg-core'
 import {
   type ChunkRow,
   chunkId,
@@ -274,6 +275,58 @@ export async function listLinks(
     .select(linkColumns)
     .from(documentLinks)
     .where(eq(documentLinks.documentId, documentId))
+    .orderBy(asc(documentLinks.ord))
+}
+
+/** A link of a document's current revision joined against live (non-deleted) target documents. */
+export interface LiveLinkRow extends ResolvedLink {
+  readonly ord: number
+  readonly revision: number
+  /** Current path of the resolved live document, or null when unresolved or deleted. */
+  readonly resolvedDocumentPath: string | null
+  /** Current title of the resolved live document, or null when unresolved or deleted. */
+  readonly resolvedDocumentTitle: string | null
+}
+
+const targetDocument = alias(documents, 'target_document')
+
+/**
+ * The links of a document at `revision`, in file order, with each resolved
+ * target verified to be live (`deleted_at IS NULL`). A link whose target was
+ * soft-deleted after indexing comes back with `resolvedDocumentId: null`
+ * (architecture.md, section 6.4).
+ */
+export async function listLiveLinks(
+  db: Executor,
+  documentId: string,
+  revision: number,
+): Promise<LiveLinkRow[]> {
+  return db
+    .select({
+      ord: documentLinks.ord,
+      revision: documentLinks.revision,
+      kind: documentLinks.kind,
+      rawTarget: documentLinks.rawTarget,
+      target: documentLinks.target,
+      targetKind: documentLinks.targetKind,
+      fragment: documentLinks.fragment,
+      startOffset: documentLinks.startOffset,
+      endOffset: documentLinks.endOffset,
+      line: documentLinks.line,
+      column: documentLinks.column,
+      resolvedDocumentId: targetDocument.id,
+      resolvedDocumentPath: targetDocument.path,
+      resolvedDocumentTitle: targetDocument.title,
+    })
+    .from(documentLinks)
+    .leftJoin(
+      targetDocument,
+      and(
+        eq(documentLinks.resolvedDocumentId, targetDocument.id),
+        isNull(targetDocument.deletedAt),
+      ),
+    )
+    .where(and(eq(documentLinks.documentId, documentId), eq(documentLinks.revision, revision)))
     .orderBy(asc(documentLinks.ord))
 }
 
