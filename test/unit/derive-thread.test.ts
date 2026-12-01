@@ -212,7 +212,8 @@ describe('the thread that parses', () => {
       )
       expect(outcome).toEqual({
         kind: 'failed',
-        error: 'The thread of the parser did not start, or did not load the pipeline in time',
+        error:
+          'The thread of the parser could not be loaded: it did not say it was ready within 300 ms',
       })
       // It waited for the time it was given, and no longer.
       expect(performance.now() - began).toBeGreaterThanOrEqual(300)
@@ -242,16 +243,35 @@ describe('the thread that parses', () => {
     const loading = createDeriveThread({
       entry: new URL('../helpers/threads/fails-to-load.ts', import.meta.url),
     })
+    // What Bun hands over is the text it prints, with the source above the error; the error and where it was thrown are kept, on one line.
     expect(await loading.derive({ bytes: GOALS, file: markdown }, GENEROUS)).toEqual({
       kind: 'failed',
-      error: 'The thread of the parser did not start, or did not load the pipeline in time',
+      error: `The thread of the parser could not be loaded: error: the pipeline could not be loaded at ${new URL('../helpers/threads/fails-to-load.ts', import.meta.url).pathname}:2:11`,
     })
     const running = createDeriveThread({
       entry: new URL('../helpers/threads/fails-on-a-message.ts', import.meta.url),
     })
     const outcome = await running.derive({ bytes: GOALS, file: markdown }, GENEROUS)
     expect(outcome).toMatchObject({ kind: 'failed' })
-    if (outcome.kind === 'failed') expect(outcome.error).toContain('a fault in the thread')
+    if (outcome.kind === 'failed') {
+      expect(outcome.error).toContain('a fault in the thread')
+      // One line, for `last_error`, and not the source of the thread.
+      expect(outcome.error).not.toMatch(/\n/)
+      expect(outcome.error).not.toContain('throw new Error')
+    }
+  })
+
+  test('says why a thread could not be loaded, which is all a dead job has to say of it', async () => {
+    // Every job would end dead with the same words when the entry cannot be loaded in an image: the words have to name the fault. Before the second review all three said the same, and nothing else.
+    const missing = createDeriveThread({
+      entry: new URL('../helpers/threads/no-such-entry.ts', import.meta.url),
+    })
+    const outcome = await missing.derive({ bytes: GOALS, file: markdown }, GENEROUS)
+    expect(outcome).toEqual({
+      kind: 'failed',
+      error: `The thread of the parser could not be loaded: BuildMessage: ModuleNotFound resolving "${new URL('../helpers/threads/no-such-entry.ts', import.meta.url).pathname}" (entry point)`,
+    })
+    missing.end()
   })
 
   test(

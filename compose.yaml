@@ -104,6 +104,11 @@ services:
       memlock:
         soft: -1
         hard: -1
+    # On SIGTERM the entry stops the worker, the server and the connection pool, and waits at
+    # most eight seconds for a store that does not answer (src/main.ts). Docker Engine 29, as
+    # Docker Desktop runs it, kills a container one second after SIGTERM unless the service
+    # says otherwise; the ten seconds are the grace Compose is documented to give.
+    stop_grace_period: 10s
     depends_on:
       migrate:
         condition: service_completed_successfully

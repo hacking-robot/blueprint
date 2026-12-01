@@ -48,11 +48,29 @@ export function backoffMs(failed: number, random: () => number = Math.random): n
 /** The most a worker keeps of why an attempt failed. An error can carry a long stack; the first characters say enough. */
 export const MAX_ERROR_LENGTH = 1000
 
-/** Why an attempt failed, for `last_error`: the name and the message of the error, on one line, cut to the length the store keeps. */
+/**
+ * Why an attempt failed, for `last_error`: the name and the message of the
+ * error, on one line, cut to the length the store keeps.
+ *
+ * An error that wraps another, as its `cause`, is read as the one it wraps:
+ * the query builder wraps the error of PostgreSQL in its own, whose message is
+ * the text of the statement, and what the store said of it comes last, where
+ * the length would cut it. The cause is the reason; the wrapper is where it
+ * was caught.
+ */
 export function errorOf(error: unknown): string {
-  const text = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
+  let at = error
+  for (let depth = 0; depth < MAX_CAUSE_DEPTH; depth++) {
+    const cause = at instanceof Error ? at.cause : undefined
+    if (!(cause instanceof Error) || cause === at) break
+    at = cause
+  }
+  const text = at instanceof Error ? `${at.name}: ${at.message}` : String(at)
   return cut(text.replaceAll(/\s+/g, ' ').trim())
 }
+
+/** How many errors one may wrap before the first is read: a cause that leads in a circle ends the walk. */
+const MAX_CAUSE_DEPTH = 16
 
 /** `text` cut to the length the store keeps, with an ellipsis to say so. */
 function cut(text: string): string {

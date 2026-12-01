@@ -88,6 +88,34 @@ describe('why an attempt failed, as last_error keeps it', () => {
       `Error: ${'y'.repeat(MAX_ERROR_LENGTH - 7)}`,
     )
   })
+
+  test('says what the store said when an error wraps it, and not the wrapper', () => {
+    // The query builder wraps the error of PostgreSQL in its own, whose message is the text of the statement: the reason comes last, where the length cuts it.
+    const statement = `Failed query: insert into "document_chunks" values (${'?, '.repeat(400)}?)\nparams: ${'[1, 2]'.repeat(200)}`
+    const refused = new Error('relation "document_chunks" does not exist')
+    refused.name = 'DatabaseError'
+    const wrapped = new Error(statement, { cause: refused })
+    wrapped.name = 'DrizzleQueryError'
+    expect(errorOf(wrapped)).toBe('DatabaseError: relation "document_chunks" does not exist')
+    // Along a chain, to the first error: each wrapper says where it was caught, and the first says why.
+    const outer = new TypeError('fetch failed', {
+      cause: new Error('aggregate', { cause: wrapped }),
+    })
+    expect(errorOf(outer)).toBe('DatabaseError: relation "document_chunks" does not exist')
+  })
+
+  test('keeps the error itself when what it wraps is no error, and when the chain leads back to it', () => {
+    expect(errorOf(new Error('a wrapper', { cause: 'a string that was thrown' }))).toBe(
+      'Error: a wrapper',
+    )
+    expect(errorOf(new Error('a wrapper', { cause: { code: '42P01' } }))).toBe('Error: a wrapper')
+    const itself = new Error('its own cause')
+    itself.cause = itself
+    expect(errorOf(itself)).toBe('Error: its own cause')
+    // What is cut is the reason, and the reason fits where the statement did not.
+    const long = new Error('x'.repeat(MAX_ERROR_LENGTH * 5), { cause: new Error('the reason') })
+    expect(errorOf(long)).toBe('Error: the reason')
+  })
 })
 
 describe('the cursor of the list of jobs', () => {

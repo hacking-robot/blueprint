@@ -6,7 +6,7 @@ import { serverBodyLimit } from './domain/documents'
 import { problemResponse, problems } from './domain/problems'
 import { createDeriveThread, type Derive } from './indexing/derive-thread'
 import { createWorker, type Worker, type WorkerSummary } from './indexing/worker'
-import { createLogger } from './obs/logger'
+import { createLogger, type Logger } from './obs/logger'
 import { createAuthService } from './services/auth/service'
 import { createCollectionService } from './services/collection/service'
 import { createDocumentService } from './services/document/service'
@@ -35,6 +35,7 @@ interface Running {
   readonly database: Database
   /** The loop of the worker, which ends when the worker is stopped. */
   readonly workerLoop: Promise<WorkerSummary> | undefined
+  readonly logger: Logger
 }
 
 /**
@@ -71,13 +72,57 @@ function loadConfigOrExit(): Config {
   }
 }
 
-/** Stops what a run left running. The worker first: a job in hand is given back at once, for the next worker to take. */
-async function stopRunning(run: Running): Promise<void> {
-  await run.worker?.stop()
+/**
+ * How long the entry waits for a run to stop, the worker, the server and the
+ * connection pool together. A store that took a connection and stays silent
+ * never answers what it was asked, and the socket is waited for until the
+ * operating system gives up, which is minutes: longer than a container is
+ * given between `SIGTERM` and `SIGKILL`. Past the grace the process stops all
+ * the same, and the log says what it did not wait for. A run on stores that
+ * answer stops in well under a second.
+ */
+const STOP_GRACE_MS = 8_000
+
+/** Stops what a run left running, each part as `stopRunning` says, but none past `deadline` (a time from `performance.now()`). */
+async function stopRunning(run: Running, deadline: number): Promise<void> {
+  const logger = run.logger
+  /** Awaits `work` unless it has not ended by the deadline; then it says so and ends. */
+  const bounded = async <T>(what: string, work: Promise<T> | undefined): Promise<void> => {
+    if (work === undefined) return
+    const left = deadline - performance.now()
+    if (left <= 0) {
+      logger.warn({ part: what }, 'it was not waited for: the grace of the stop is over')
+      return
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const ended = work.then(
+      () => false,
+      (error: unknown) => {
+        // A part that fails to stop does not keep the others from stopping, nor the process from ending.
+        logger.warn({ part: what, err: error }, 'it did not stop cleanly')
+        return false
+      },
+    )
+    const late = await Promise.race([
+      ended,
+      new Promise<true>((resolve) => {
+        timer = setTimeout(() => resolve(true), left)
+      }),
+    ])
+    clearTimeout(timer)
+    if (late) {
+      logger.warn(
+        { part: what },
+        'it did not stop within the grace of the stop: the store does not answer what it was asked',
+      )
+    }
+  }
+  // The worker first: a job in hand is given back at once, for the next worker to take.
+  await bounded('the worker', run.worker?.stop())
   run.derive?.end()
-  if (run.server !== undefined) await run.server.stop()
-  await run.database.close()
-  await run.workerLoop
+  if (run.server !== undefined) await bounded('the server', run.server.stop())
+  await bounded('the database', run.database.close())
+  await bounded('the worker', run.workerLoop)
 }
 
 async function main(): Promise<void> {
@@ -97,7 +142,7 @@ async function main(): Promise<void> {
   state.live = undefined
   if (before !== undefined) {
     logger.info('stopping what the run before left: the sources changed')
-    await stopRunning(before)
+    await stopRunning(before, performance.now() + STOP_GRACE_MS)
   }
 
   const database = createDatabase(config.databaseUrl, logger)
@@ -201,6 +246,7 @@ async function main(): Promise<void> {
     derive: worker === undefined ? undefined : derive,
     database,
     workerLoop,
+    logger,
   }
   state.live = run
 
@@ -209,7 +255,7 @@ async function main(): Promise<void> {
     if (state.live !== run) return
     state.live = undefined
     logger.info({ signal }, 'stopping')
-    await stopRunning(run)
+    await stopRunning(run, performance.now() + STOP_GRACE_MS)
     logger.info('stopped')
     process.exit(0)
   }

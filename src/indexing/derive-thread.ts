@@ -1,5 +1,6 @@
 import type { DerivedDocument } from '../domain/derived'
 import type { DocumentFile } from '../domain/documents'
+import { errorOf } from '../domain/jobs'
 
 /**
  * The thread that parses a revision (plan.md, decision 29; architecture.md,
@@ -62,7 +63,8 @@ export interface DeriveLimits {
 
 /**
  * The parser as the worker uses it: each call parses one revision in a thread,
- * under the limits. Never throws: a thread that does not start answers `failed`.
+ * under the limits. Never throws: a thread that does not start answers `failed`,
+ * saying what kept it from loading.
  */
 export interface Derive {
   derive(request: DeriveRequest, limits: DeriveLimits): Promise<DeriveOutcome>
@@ -144,6 +146,22 @@ export interface DeriveThreadOptions {
   readonly startMs?: number
 }
 
+/**
+ * What Bun hands the main thread when a thread throws (`Worker.onerror`): no
+ * error object, but the text it prints, which is the lines of the source with
+ * a mark under the throw, the error on a line of its own, and the stack under
+ * it. Kept for `last_error`: the line of the error and the first line of the
+ * stack, which says where it was thrown. A file that cannot be loaded is named
+ * in one line, with no error under it.
+ */
+function faultIn(printed: string): string {
+  const lines = printed.split('\n')
+  const at = lines.findIndex((line) => /^error: /.test(line))
+  if (at === -1) return errorOf(printed)
+  const where = lines.slice(at + 1).find((line) => line.trimStart().startsWith('at '))
+  return where === undefined ? errorOf(lines[at]) : errorOf(`${lines[at]} ${where.trim()}`)
+}
+
 export function createDeriveThread(options: DeriveThreadOptions = {}): Derive {
   /** The thread kept for the next job, with the pipeline loaded. */
   let kept: Worker | undefined
@@ -154,8 +172,17 @@ export function createDeriveThread(options: DeriveThreadOptions = {}): Derive {
   /** A thread was ended since the job before, and the memory of the process has not been waited for. */
   let toSettle = false
 
-  /** A new thread with the pipeline loaded; `undefined` when it failed or did not load in time. */
-  const start = async (timeoutMs: number): Promise<Worker | undefined> => {
+  /**
+   * A new thread with the pipeline loaded. `error` says what kept it from
+   * loading: what the thread threw while it loaded, the file that could not be
+   * found, or that it did not say it was ready in the time it was given. The
+   * reason travels with it to `last_error`, since a thread that does not load
+   * makes every job dead: before the second review all three said the same,
+   * and the fault was in no job and in no log.
+   */
+  const start = async (
+    timeoutMs: number,
+  ): Promise<{ readonly worker: Worker } | { readonly error: string }> => {
     const worker = new Worker(
       (options.entry ?? new URL('./derive-thread-entry.ts', import.meta.url)).href,
     )
@@ -164,23 +191,23 @@ export function createDeriveThread(options: DeriveThreadOptions = {}): Derive {
       worker.onmessage = (event: MessageEvent) => {
         if ((event.data as { ready?: true }).ready === true) resolve(true)
       }
-      worker.onerror = (event) => reject(new Error(event.message))
+      worker.onerror = (event) => reject(faultIn(event.message))
       timer = setTimeout(
-        () => reject(new Error(`The thread did not load the pipeline within ${timeoutMs} ms`)),
+        () => reject(`it did not say it was ready within ${timeoutMs} ms`),
         timeoutMs,
       )
     })
     try {
       await ready
-    } catch {
+    } catch (error) {
       worker.terminate()
-      return undefined
+      return { error: String(error) }
     } finally {
       clearTimeout(timer)
     }
     worker.onmessage = null
     worker.onerror = null
-    return worker
+    return { worker }
   }
 
   /** Waits until the memory of the process has stopped going down. */
@@ -203,16 +230,17 @@ export function createDeriveThread(options: DeriveThreadOptions = {}): Derive {
     kept = undefined
     // The time limit of the job is for the parse. It is kept for the start when it is the longer one, since a limit set for large files says the machine is slow.
     if (started === undefined) {
-      started = await start(Math.max(limits.timeoutMs, options.startMs ?? THREAD_START_MS))
+      const loaded = await start(Math.max(limits.timeoutMs, options.startMs ?? THREAD_START_MS))
+      if ('error' in loaded) {
+        return {
+          kind: 'failed',
+          error: `The thread of the parser could not be loaded: ${loaded.error}`,
+        }
+      }
+      started = loaded.worker
     }
     // The thread is known to exist from here on, and is this parse's to end.
     const worker = started
-    if (worker === undefined) {
-      return {
-        kind: 'failed',
-        error: 'The thread of the parser did not start, or did not load the pipeline in time',
-      }
-    }
     if (aborted) {
       worker.terminate()
       toSettle = true
@@ -272,7 +300,10 @@ export function createDeriveThread(options: DeriveThreadOptions = {}): Derive {
         )
       }
       worker.onerror = (event) =>
-        end({ kind: 'failed', error: `The thread of the parser failed: ${event.message}` }, false)
+        end(
+          { kind: 'failed', error: `The thread of the parser failed: ${faultIn(event.message)}` },
+          false,
+        )
       running = { worker, stop }
       worker.postMessage({
         bytes: request.bytes,

@@ -45,6 +45,17 @@ export const JOB_LEASE_MS = 30_000
 /** How long a worker that found nothing to do waits before it looks again. A document is indexed within this and the time its file takes. */
 export const POLL_MS = 1_000
 
+/**
+ * How long `stop()` waits for the worker to have stopped when it cannot: a
+ * query of the database that never comes back, from a store that took the
+ * connection and stays silent, holds the loop for as long as the operating
+ * system waits on the socket, which is minutes. Beyond the grace `stop()`
+ * answers all the same, and says what it left: a job in hand then waits for
+ * its lease as the job of a worker that died, and nothing is written for it.
+ * A worker that stops on a store that answers is done in milliseconds.
+ */
+export const STOP_GRACE_MS = 5_000
+
 export interface WorkerDependencies {
   database: Database
   blobs: Pick<S3BlobStore, 'get'>
@@ -63,6 +74,8 @@ export interface WorkerDependencies {
   backoff?: (failed: number) => number
   leaseMs?: number
   pollMs?: number
+  /** How long `stop()` waits for a loop that a silent store holds. A test passes a short one. */
+  stopGraceMs?: number
 }
 
 /** What a worker did while it ran. */
@@ -90,10 +103,12 @@ export interface Worker {
   run(options?: { untilEmpty?: boolean }): Promise<WorkerSummary>
   /**
    * Stops the worker. A job in hand is given back as it was taken, its
-   * attempt unspent, and the next worker takes it. Answers when the worker
-   * has stopped; at once when it does not run.
+   * attempt unspent, and the next worker takes it. Answers whether the worker
+   * has stopped: at once with `true` when it does not run, and with `false`
+   * after `STOP_GRACE_MS` when a query of the store it waits for never comes
+   * back, which the log says too.
    */
-  stop(): Promise<void>
+  stop(): Promise<boolean>
 }
 
 /** What a job came to, once its file was read and parsed. */
@@ -122,6 +137,13 @@ class JobGivenAway extends Error {
   }
 }
 
+/** The store refused the rows of a revision. Carries what it said, across the rollback of the transaction. */
+class RowsRefused extends Error {
+  constructor(readonly refusal: unknown) {
+    super('The store refused the rows of the revision')
+  }
+}
+
 const seconds = (ms: number): string => `${ms / 1000} s`
 
 /** A parse that did not give its rows, and was not stopped by the worker itself. */
@@ -145,6 +167,7 @@ export function createWorker(deps: WorkerDependencies): Worker {
   const backoff = deps.backoff ?? backoffMs
   const leaseMs = deps.leaseMs ?? JOB_LEASE_MS
   const pollMs = deps.pollMs ?? POLL_MS
+  const stopGraceMs = deps.stopGraceMs ?? STOP_GRACE_MS
   const logger = deps.logger.child({ worker: id })
 
   let running = false
@@ -215,12 +238,24 @@ export function createWorker(deps: WorkerDependencies): Worker {
     read: Reading,
   ): Promise<Work> => {
     const { document_id: documentId, revision } = job.payload
-    const document = await findDocument(database.db, { id: documentId })
-    if (document === undefined) return { kind: 'passed', why: 'missing' }
-    if (document.deletedAt !== null) return { kind: 'passed', why: 'deleted' }
-    if (document.currentRevision !== revision) return { kind: 'passed', why: 'superseded' }
-    // The file is the one of the version the job names, found by its checksum.
-    const version = await findVersion(database.db, documentId, revision)
+    // The document, then the version whose file the job reads. A store that refuses either read fails the attempt, as a file that cannot be read does: before the second review the error left the loop, and the job stayed held for its lease.
+    let document: Awaited<ReturnType<typeof findDocument>>
+    let version: Awaited<ReturnType<typeof findVersion>>
+    let unreadable = 'The document of the job'
+    try {
+      document = await findDocument(database.db, { id: documentId })
+      if (document === undefined) return { kind: 'passed', why: 'missing' }
+      if (document.deletedAt !== null) return { kind: 'passed', why: 'deleted' }
+      if (document.currentRevision !== revision) return { kind: 'passed', why: 'superseded' }
+      // The file is the one of the version the job names, found by its checksum.
+      unreadable = `Version ${revision} of the document`
+      version = await findVersion(database.db, documentId, revision)
+    } catch (error) {
+      return {
+        kind: 'failed',
+        error: `${unreadable} could not be read from the store: ${errorOf(error)}`,
+      }
+    }
     if (version === undefined) {
       return { kind: 'failed', error: `Version ${revision} of the document is not in the store` }
     }
@@ -293,6 +328,12 @@ export function createWorker(deps: WorkerDependencies): Worker {
    * state of its document: for a job that indexed, the rows of the revision
    * and the state `indexed` stand or fall together. When the job is no longer
    * this worker's, nothing is written.
+   *
+   * A store that refuses the rows fails the attempt as any other failure does
+   * (D-11): the transaction is rolled back and nothing of it stands, the job
+   * says what the store said, and it waits out its backoff. What the store
+   * refuses about the end of the job itself is left to the loop, as before: the
+   * job then waits for its lease, and is given back by the next worker.
    */
   const end = async (
     held: { id: string; worker: string },
@@ -300,37 +341,48 @@ export function createWorker(deps: WorkerDependencies): Worker {
     work: Work,
   ): Promise<'done' | 'waiting' | 'dead' | 'given-back'> => {
     const now = clock()
-    const last = job.attempts >= MAX_JOB_ATTEMPTS
-    try {
-      if (work.kind === 'failed') {
-        const dead = last
-        const next = new Date(now.getTime() + backoff(job.attempts))
+
+    /** Ends a failed attempt: the job waits out its backoff, or is dead when no attempt is left. */
+    const fail = async (error: string): Promise<'waiting' | 'dead' | 'given-back'> => {
+      const dead = job.attempts >= MAX_JOB_ATTEMPTS
+      const next = new Date(now.getTime() + backoff(job.attempts))
+      try {
         await database.db.transaction(async (tx) => {
           const mine = await finishJob(
             tx,
             held,
-            dead
-              ? { kind: 'dead', error: work.error }
-              : { kind: 'retry', error: work.error, runAt: next },
+            dead ? { kind: 'dead', error } : { kind: 'retry', error, runAt: next },
             now,
           )
           if (!mine) throw new JobGivenAway(job.id)
         })
-        const context = { ...named(job), error: work.error }
-        if (dead) logger.error({ ...context, status: 'dead' }, 'job dead: its last attempt failed')
-        else logger.warn({ ...context, status: 'pending', next }, 'job failed; it is tried again')
-        return dead ? 'dead' : 'waiting'
+      } catch (refusal) {
+        if (!(refusal instanceof JobGivenAway)) throw refusal
+        return givenAway(job)
       }
-      if (work.kind === 'stopped') {
+      const context = { ...named(job), error }
+      if (dead) logger.error({ ...context, status: 'dead' }, 'job dead: its last attempt failed')
+      else logger.warn({ ...context, status: 'pending', next }, 'job failed; it is tried again')
+      return dead ? 'dead' : 'waiting'
+    }
+
+    if (work.kind === 'failed') return fail(work.error)
+    if (work.kind === 'stopped') {
+      try {
         await database.db.transaction(async (tx) => {
           const mine = await finishJob(tx, held, { kind: 'released' }, now)
           if (!mine) throw new JobGivenAway(job.id)
         })
-        logger.info(named(job, 'pending'), 'job given back: the worker stops')
-        return 'given-back'
+      } catch (refusal) {
+        if (!(refusal instanceof JobGivenAway)) throw refusal
+        return givenAway(job)
       }
-      // What became of the rows of the revision, for the log: written, or why not.
-      const written = await database.db.transaction(async (tx) => {
+      logger.info(named(job, 'pending'), 'job given back: the worker stops')
+      return 'given-back'
+    }
+    let written: 'written' | 'superseded' | 'deleted' | 'missing' | 'nothing'
+    try {
+      written = await database.db.transaction(async (tx) => {
         // `superseded`, `deleted` or `missing`: the document changed while its file was parsed, and nothing stands to be written.
         const replaced =
           work.kind === 'indexed'
@@ -338,6 +390,8 @@ export function createWorker(deps: WorkerDependencies): Worker {
                 documentId: job.payload.document_id,
                 revision: job.payload.revision,
                 derived: work.derived,
+              }).catch((refusal: unknown) => {
+                throw new RowsRefused(refusal)
               })
             : 'nothing'
         const mine = await finishJob(
@@ -349,29 +403,36 @@ export function createWorker(deps: WorkerDependencies): Worker {
         if (!mine) throw new JobGivenAway(job.id)
         return replaced
       })
-      logger.info(
-        work.kind === 'indexed' && written === 'written'
-          ? {
-              ...named(job, 'done'),
-              indexed: true,
-              sections: work.derived.sections.length,
-              links: work.derived.links.length,
-              chunks: work.derived.chunks.length,
-            }
-          : {
-              ...named(job, 'done'),
-              indexed: false,
-              // A job that had nothing to write says why it had nothing; one whose file gave rows says why they were not written.
-              why: work.kind === 'passed' ? work.why : written,
-            },
-        'job done',
+    } catch (refusal) {
+      if (refusal instanceof JobGivenAway) return givenAway(job)
+      if (!(refusal instanceof RowsRefused)) throw refusal
+      return fail(
+        `The rows of revision ${job.payload.revision} could not be written: ${errorOf(refusal.refusal)}`,
       )
-      return 'done'
-    } catch (error) {
-      if (!(error instanceof JobGivenAway)) throw error
-      logger.warn(named(job), 'the job was given to another worker; nothing was written for it')
-      return 'given-back'
     }
+    logger.info(
+      work.kind === 'indexed' && written === 'written'
+        ? {
+            ...named(job, 'done'),
+            indexed: true,
+            sections: work.derived.sections.length,
+            links: work.derived.links.length,
+            chunks: work.derived.chunks.length,
+          }
+        : {
+            ...named(job, 'done'),
+            indexed: false,
+            // A job that had nothing to write says why it had nothing; one whose file gave rows says why they were not written.
+            why: work.kind === 'passed' ? work.why : written,
+          },
+      'job done',
+    )
+    return 'done'
+  }
+
+  const givenAway = (job: JobRecord): 'given-back' => {
+    logger.warn(named(job), 'the job was given to another worker; nothing was written for it')
+    return 'given-back'
   }
 
   /** Runs one job, under its lease. */
@@ -480,14 +541,31 @@ export function createWorker(deps: WorkerDependencies): Worker {
       return summary()
     },
 
-    async stop(): Promise<void> {
-      if (!running) return
+    async stop(): Promise<boolean> {
+      if (!running) return true
       running = false
       // What waits for a store is ended: the read, then the parse.
       reading?.controller.abort()
       deps.derive.abort()
       wake?.()
-      await whenStopped
+      const stopped = whenStopped
+      if (stopped === undefined) return true
+      // The loop may be held by a query of the store that never comes back: what the worker does for the job in hand is bounded, and this is what bounds the rest.
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const late = await Promise.race([
+        stopped.then(() => false),
+        new Promise<true>((resolve) => {
+          timer = setTimeout(() => resolve(true), stopGraceMs)
+        }),
+      ])
+      clearTimeout(timer)
+      if (late) {
+        logger.warn(
+          { stop_grace_ms: stopGraceMs },
+          'the worker could not stop within its grace: the store does not answer what it was asked. A job in hand waits for its lease, as the job of a worker that died',
+        )
+      }
+      return !late
     },
   }
 }

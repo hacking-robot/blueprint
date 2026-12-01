@@ -16,18 +16,47 @@ import { createDatabase } from '../src/storage/db'
 //
 // The limits of a job come from the environment, as for the service
 // (`JOB_TIMEOUT_SECONDS`, `JOB_MEMORY_LIMIT_MB`). `--backoff` makes a failed
-// job wait that many milliseconds, and no more, before it is tried again.
+// job wait that many milliseconds, and no more, before it is tried again: at
+// most a day, since a longer wait is not a date the store keeps.
 // Stopped with Ctrl-C or SIGTERM, it stops as the service does: a job in hand
-// is given back as it was taken, its attempt unspent.
+// is given back as it was taken, its attempt unspent. A store that stays
+// silent is not waited for past a grace (src/main.ts stops the same way), and
+// the script then ends with the code 1.
 // The exit code is 0 whatever became of the jobs: a job that is dead is in the
 // line, and in `GET /v1/jobs?status=dead`. It is 1 when the queue could not
 // be emptied at all.
 
 const USAGE = 'Usage: bun run worker [--backoff <ms>]'
 
+/** The most a failed job may be told to wait: a day, in milliseconds. */
+const MAX_BACKOFF_MS = 86_400_000
+
+/**
+ * How long the script waits for its worker to stop and for its pool to close.
+ * A store that took a connection and stays silent never answers what it was
+ * asked, and the socket is waited for until the operating system gives up,
+ * which is minutes: a one-off container is not waited for that long.
+ */
+const STOP_GRACE_MS = 8_000
+
 function fail(message: string): never {
   console.error(message)
   process.exit(1)
+}
+
+/** `work` as it settles, or `undefined` when it has not settled within `ms`. */
+async function settledWithin<T>(ms: number, work: Promise<T>): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      work,
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), ms)
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 function loadConfigOrExit(): Config {
@@ -47,7 +76,7 @@ const { values } = parseArgs({
 let backoff: number | undefined
 if (values.backoff !== undefined) {
   backoff = Number(values.backoff)
-  if (!Number.isInteger(backoff) || backoff < 0) fail(USAGE)
+  if (!Number.isInteger(backoff) || backoff < 0 || backoff > MAX_BACKOFF_MS) fail(USAGE)
 }
 
 /**
@@ -88,25 +117,43 @@ const worker = createWorker({
   ...(backoff === undefined ? {} : { backoff: () => backoff as number }),
 })
 
+/** Ends what the script keeps open, and waits for none of it past a store that does not answer. */
+async function close(): Promise<void> {
+  derive.end()
+  if ((await settledWithin(STOP_GRACE_MS, database.close())) === undefined) {
+    console.error('The connection pool did not close: the store does not answer what it was asked')
+  }
+}
+
 /**
  * Stopped from the outside, the worker stops first and the job in hand is
  * given back. The process would otherwise end where it stood, and the job
  * would stay held until its lease passed, with its attempt spent: five
- * interrupts of one job would make it dead.
+ * interrupts of one job would make it dead. When the loop cannot end, because
+ * the store does not answer what it was asked, the script ends by itself with
+ * the code 1, and does not wait to be killed.
  */
 const stop = (signal: NodeJS.Signals): void => {
   console.error(`${signal}: stopping; a job in hand is given back`)
-  void worker.stop()
+  void (async () => {
+    if (await worker.stop()) {
+      // The loop ends by itself once the worker has stopped; the run prints its line.
+      return
+    }
+    console.error(
+      'The worker could not stop: the store does not answer what it was asked. A job in hand waits for its lease, as the job of a worker that died',
+    )
+    derive.end()
+    process.exit(1)
+  })()
 }
 process.on('SIGINT', stop)
 process.on('SIGTERM', stop)
 
 try {
-  const summary = await worker.run({ untilEmpty: true })
-  console.log(lineOf(summary))
+  console.log(lineOf(await worker.run({ untilEmpty: true })))
 } catch (error) {
   fail(`The queue could not be emptied: ${error instanceof Error ? error.message : String(error)}`)
 } finally {
-  derive.end()
-  await database.close()
+  await close()
 }
