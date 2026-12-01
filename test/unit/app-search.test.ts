@@ -1,5 +1,10 @@
 import { describe, expect, test } from 'bun:test'
-import { type SearchResponse, type SearchResult, searchCursorAfter } from '../../src/domain/search'
+import {
+  type SearchResponse,
+  type SearchResult,
+  searchBindingOf,
+  searchCursorAfter,
+} from '../../src/domain/search'
 import { EXAMPLES } from '../../src/routes/openapi'
 import { SENT_TOO_OFTEN } from '../../src/routes/validation'
 import { createTestApp, HUMANS } from '../helpers/app'
@@ -132,9 +137,10 @@ describe('GET /v1/search route', () => {
     expect(body2.count).toBeNull()
 
     // Sending that cursor with another query is a 400.
+    const other = await searchBindingOf('keyword', 'ledger')
     const wrongQuery = await app.request(
       `/v1/search?q=other&cursor=${encodeURIComponent(
-        searchCursorAfter('keyword', 'ledger', {
+        searchCursorAfter(other, {
           score: 0.8,
           updatedAt: base.document.updated_at,
           id: base.document.id,

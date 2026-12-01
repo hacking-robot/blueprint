@@ -10,6 +10,7 @@ import { type DocumentRecord, toDocumentRecord } from './documents'
 import type { Executor } from './index'
 import { type ListingWhere, listingConditions } from './listing'
 import { documentChunks, documents } from './schema'
+import { clauseText, eitherOf, type ParsedTerms, parseWebsearchTsquery } from './tsquery'
 
 /**
  * Keyword search queries in PostgreSQL (prd.md, FR-S1, FR-S4, FR-I4;
@@ -32,14 +33,63 @@ export interface RankedDocumentHit {
   readonly updatedAt: Date
 }
 
+/**
+ * The terms of a query, as the store reads them for each text-search
+ * configuration (`parseWebsearchTsquery`). The configuration of a document
+ * decides which one asks about it (D-08).
+ */
+export interface QueryTerms {
+  readonly english: ParsedTerms
+  readonly simple: ParsedTerms
+}
+
 /** Input to a keyword search page query. */
 export interface KeywordSearchPage {
-  /** Trimmed web-search query. */
-  readonly query: string
+  /** The terms of the query, read once per request by the service. */
+  readonly terms: QueryTerms
   readonly where: ListingWhere
   readonly position: SearchPosition | undefined
   /** Maximum rows to return (callers pass `limit + 1` to detect a next page). */
   readonly limit: number
+}
+
+/** Which of the two configurations a document is indexed with, as the store names it. */
+const CONFIG = sql<string>`lower(split_part(${documents.language}, '-', 1))`
+
+/**
+ * The condition of a chunk that matches one configuration of the terms
+ * (architecture.md, section 9.4).
+ *
+ * The positive clauses are asked of the chunk, each as a tsquery built from
+ * its terms and sent as one parameter. The negated terms are not asked of the
+ * chunk but of the document: a document is excluded when any of its chunks
+ * holds a forbidden term, which a chunk that holds none of them cannot say.
+ * Before the review of R1.10 the negation was asked of each chunk alone, and
+ * `reconciliation -fraud` returned a document whose second chunk said `fraud`.
+ *
+ * A query of exclusions alone has no positive clause: then every chunk of a
+ * document that holds none of the forbidden terms matches, at the score 0
+ * that `ts_rank_cd` gives a negation. A query that neither asks for nor
+ * forbids anything, as a stopword of English alone (`before`), matches
+ * nothing: before this was told apart, it matched every chunk (found by the
+ * integration tests of R1.10 in its review).
+ */
+function matchesOf(terms: ParsedTerms): SQL {
+  // The clauses that ask for something, each as the tsquery of its positive terms.
+  const clauses = terms.clauses.map((clause) => clauseText(clause)).filter((text) => text !== '')
+  const positive = clauses.map((text) => sql`(${documentChunks.searchVector} @@ ${text}::tsquery)`)
+  if (positive.length === 0 && terms.forbidden.length === 0) return sql`false`
+  const matches = positive.length === 0 ? sql`true` : sql`(${sql.join(positive, sql.raw(' or '))})`
+  if (terms.forbidden.length === 0) return matches
+  const forbidden = eitherOf(terms.forbidden)
+  // The chunks of the same document that hold a forbidden term: the table joined to itself under a name of its own. Written out: Drizzle's `alias()` renders as the name alone in a `from` written with `sql`, which names a table that does not exist (found by the review of R1.10).
+  return sql`(${matches}
+    and not exists (
+      select 1 from "document_chunks" as "excluded"
+      where "excluded"."document_id" = ${documents.id}
+        and "excluded"."revision" = ${documents.currentRevision}
+        and "excluded"."search_vector" @@ ${forbidden}::tsquery
+    ))`
 }
 
 /**
@@ -50,40 +100,25 @@ export interface KeywordSearchPage {
  * documents or stale revisions (`document_chunks.revision <> current_revision`
  * or `indexed_revision <> current_revision`) are never matched (FR-S4, FR-I4).
  */
-function matchedChunksCte(query: string, where: ListingWhere): SQL {
+function matchedChunksCte(terms: QueryTerms, where: ListingWhere): SQL {
   const conditions = listingConditions(where)
+  const branch = (parsed: ParsedTerms, test: SQL) => sql`
+    SELECT
+      ${documentChunks.documentId} as document_id,
+      ${documents.updatedAt} as updated_at,
+      ${chunkScoreOf(parsed)}::double precision AS chunk_score
+    FROM ${documentChunks}
+    INNER JOIN ${documents} ON ${documents.id} = ${documentChunks.documentId}
+    WHERE ${documents.deletedAt} IS NULL
+      AND ${documentChunks.revision} = ${documents.currentRevision}
+      AND ${documents.indexedRevision} = ${documents.currentRevision}
+      AND ${test}
+      AND (${conditions})
+      AND ${matchesOf(parsed)}`
   return sql`matched_chunks AS (
-    SELECT
-      document_chunks.document_id,
-      documents.updated_at,
-      ts_rank_cd(
-        document_chunks.search_vector,
-        websearch_to_tsquery('english', ${query})
-      )::double precision AS chunk_score
-    FROM document_chunks
-    INNER JOIN documents ON documents.id = document_chunks.document_id
-    WHERE documents.deleted_at IS NULL
-      AND document_chunks.revision = documents.current_revision
-      AND documents.indexed_revision = documents.current_revision
-      AND lower(split_part(documents.language, '-', 1)) = 'en'
-      AND document_chunks.search_vector @@ websearch_to_tsquery('english', ${query})
-      AND (${conditions})
+    ${branch(terms.english, sql`${CONFIG} = 'en'`)}
     UNION ALL
-    SELECT
-      document_chunks.document_id,
-      documents.updated_at,
-      ts_rank_cd(
-        document_chunks.search_vector,
-        websearch_to_tsquery('simple', ${query})
-      )::double precision AS chunk_score
-    FROM document_chunks
-    INNER JOIN documents ON documents.id = document_chunks.document_id
-    WHERE documents.deleted_at IS NULL
-      AND document_chunks.revision = documents.current_revision
-      AND documents.indexed_revision = documents.current_revision
-      AND lower(split_part(documents.language, '-', 1)) <> 'en'
-      AND document_chunks.search_vector @@ websearch_to_tsquery('simple', ${query})
-      AND (${conditions})
+    ${branch(terms.simple, sql`${CONFIG} <> 'en'`)}
   )`
 }
 
@@ -97,7 +132,7 @@ export function searchDocumentsStatement(page: KeywordSearchPage): SQL {
     page.position === undefined
       ? sql`true`
       : sql`row(score, updated_at, document_id) < row(${page.position.score}::double precision, ${page.position.updatedAt}::timestamptz, ${page.position.id}::uuid)`
-  return sql`WITH ${matchedChunksCte(page.query, page.where)},
+  return sql`WITH ${matchedChunksCte(page.terms, page.where)},
     ranked_docs AS (
       SELECT
         document_id,
@@ -113,14 +148,18 @@ export function searchDocumentsStatement(page: KeywordSearchPage): SQL {
     LIMIT ${page.limit}`
 }
 
-/** The SQL statement for the total number of distinct documents matching a keyword query. */
-export function countSearchStatement(query: string, where: ListingWhere): SQL {
-  return sql`WITH ${matchedChunksCte(query, where)}
+/**
+ * The SQL statement for the total number of distinct documents matching a
+ * keyword query. It asks for the same chunks and scores nothing, since only
+ * the documents are counted.
+ */
+export function countSearchStatement(terms: QueryTerms, where: ListingWhere): SQL {
+  return sql`WITH ${matchedChunksCte(terms, where)}
     SELECT count(DISTINCT document_id)::int AS count
     FROM matched_chunks`
 }
 
-/** Runs one page of ranked keyword search, returning up to `page.limit` document hits. */
+/** Runs one ranked page of keyword search, returning up to `page.limit` document hits. */
 export async function searchDocuments(
   db: Executor,
   page: KeywordSearchPage,
@@ -139,12 +178,27 @@ export async function searchDocuments(
 /** Counts how many distinct documents match a keyword query and filters. */
 export async function countSearchDocuments(
   db: Executor,
-  query: string,
+  terms: QueryTerms,
   where: ListingWhere,
 ): Promise<number> {
-  const result = await db.execute(countSearchStatement(query, where))
+  const result = await db.execute(countSearchStatement(terms, where))
   const row = result.rows[0] as { count: number | string } | undefined
   return row === undefined ? 0 : Number(row.count)
+}
+
+/** Reads the terms of a query as the store sees them under each configuration. */
+export async function readQueryTerms(db: Executor, query: string): Promise<QueryTerms> {
+  const result = await db.execute(sql`select
+    websearch_to_tsquery('english', ${query})::text as english,
+    websearch_to_tsquery('simple', ${query})::text as simple`)
+  const row = result.rows[0] as { english: string; simple: string } | undefined
+  if (row === undefined) throw new Error('Reading the terms of a query returned no row')
+  const english = parseWebsearchTsquery(row.english)
+  const simple = parseWebsearchTsquery(row.simple)
+  if (english === undefined || simple === undefined) {
+    throw new Error('A tsquery the store printed could not be read')
+  }
+  return { english, simple }
 }
 
 /** Loads full document records for the winning ids of a search page. */
@@ -163,17 +217,56 @@ export async function loadDocumentsByIds(
 }
 
 /**
+ * The tsquery text of the positive clauses of a query under each
+ * configuration, the clauses joined by `or`: what a chunk is highlighted
+ * with. The empty tsquery for a query of exclusions alone, which highlights
+ * nothing: the cascade of the service then gives an unhighlighted excerpt.
+ */
+function highlightTexts(terms: QueryTerms): { english: string; simple: string } {
+  const of = (parsed: ParsedTerms): string => {
+    const clauses = parsed.clauses
+      .map((clause) => clauseText(clause))
+      .filter((text) => text !== '')
+      .map((text) => `(${text})`)
+    // An empty text casts to the empty tsquery, which highlights nothing. `null` did not cast (the review of R1.10: a query of exclusions alone was a 500).
+    return clauses.length === 0 ? '' : clauses.join(' | ')
+  }
+  return { english: of(terms.english), simple: of(terms.simple) }
+}
+
+/** The best score of a chunk under a configuration, as the page query scores it. */
+function chunkScoreOf(parsed: ParsedTerms): SQL {
+  const scored = parsed.clauses
+    .map((clause) => clauseText(clause))
+    .filter((text) => text !== '')
+    .map((text) => sql`ts_rank_cd(${documentChunks.searchVector}, ${text}::tsquery)`)
+  return scored.length === 0
+    ? sql`0::double precision`
+    : sql`greatest(${sql.join(scored, sql.raw(', '))})`
+}
+
+/**
  * Loads the top matching chunks (up to `MAX_SNIPPETS_PER_DOCUMENT` per
- * document) for the documents on the current page, with `ts_headline` computed
- * using per-request alphanumeric sentinels.
+ * document) for the documents on the current page, with `ts_headline`
+ * computed using per-request sentinels.
  *
- * `ts_headline` runs only on the returned page (at most `3 * limit` chunks),
- * never across the full match set.
+ * It asks for the same chunks the page asked for: the positive clauses of the
+ * chunk, and the forbidden terms of the document. `ts_headline` runs only on
+ * the returned page (at most `3 * limit` chunks), never across the full match
+ * set.
+ *
+ * `ts_headline` is given the text with each `<` followed by a marker of its
+ * own (the shield, below): the parser of PostgreSQL reads what stands between
+ * two `<...>` as a tag of HTML or SGML and drops it from a headline, so
+ * `Promise<Document>` came back as `Promise` and `Bearer <token>` as `Bearer`
+ * (found in the review of R1.10). With the marker the `<` is read as the
+ * punctuation it is in a file of Markdown, and the text comes back whole. The
+ * markers are taken off afterwards, outside the store, by the service.
  */
 export async function loadSearchSnippets(
   db: Executor,
   documentIds: readonly string[],
-  query: string,
+  terms: QueryTerms,
   sentinels: HeadlineSentinels,
 ): Promise<Map<string, SnippetCandidate[]>> {
   const byDocument = new Map<string, SnippetCandidate[]>()
@@ -181,6 +274,21 @@ export async function loadSearchSnippets(
 
   const textOptions = `StartSel=${sentinels.start}, StopSel=${sentinels.stop}, MaxFragments=2, MaxWords=30, MinWords=15, ShortWord=0, FragmentDelimiter=" … "`
   const shortOptions = `StartSel=${sentinels.start}, StopSel=${sentinels.stop}, HighlightAll=true`
+  const highlight = highlightTexts(terms)
+  // The configuration of a row decides its tsquery, so both are sent and the store picks per row. Read from the `cfg` the CTE computed: the last select reads the CTE, where `documents` is no longer in scope, and asking it for the language again was `missing FROM-clause entry for table "documents"` (the review of R1.10).
+  const queryOfRow = sql`case when cfg = 'english' then ${highlight.english}::tsquery else ${
+    highlight.simple
+  }::tsquery end`
+  const score = sql`case when ${CONFIG} = 'en' then ${chunkScoreOf(
+    terms.english,
+  )} else ${chunkScoreOf(terms.simple)} end`
+  // The shield. A `<` that the file holds is followed by a marker, a control character the parser reads as a word, so the `<` is punctuation and not the start of a tag. A control character the file itself holds is given a marker of its own first, so that taking the markers off afterwards cannot take a `<` of the file with it or leave a marker behind.
+  const shielded = (column: SQL) =>
+    sql`replace(replace(${column}, chr(1), chr(1) || chr(2)), '<', '<' || chr(1) || chr(3))`
+  // The options of a headline are a string literal in the statement and not a parameter: PostgreSQL reads the fourth argument of `ts_headline` as a literal only. It is written here from the service's own words and the sentinels of the request, which are alphanumeric and made by the service, so nothing a client sends reaches the statement as text.
+  const literal = (text: string) => sql.raw(`'${text.replaceAll("'", "''")}'`)
+  const headline = (column: SQL, options: string) =>
+    sql`ts_headline(cfg::regconfig, ${shielded(column)}, ${queryOfRow}, ${literal(options)})`
 
   const statement = sql`WITH page_chunks AS (
     SELECT
@@ -192,21 +300,8 @@ export async function loadSearchSnippets(
       document_chunks.source,
       documents.title,
       documents.summary,
-      CASE
-        WHEN lower(split_part(documents.language, '-', 1)) = 'en' THEN 'english'
-        ELSE 'simple'
-      END AS cfg,
-      CASE
-        WHEN lower(split_part(documents.language, '-', 1)) = 'en'
-        THEN ts_rank_cd(
-          document_chunks.search_vector,
-          websearch_to_tsquery('english', ${query})
-        )::double precision
-        ELSE ts_rank_cd(
-          document_chunks.search_vector,
-          websearch_to_tsquery('simple', ${query})
-        )::double precision
-      END AS chunk_score
+      CASE WHEN ${CONFIG} = 'en' THEN 'english' ELSE 'simple' END AS cfg,
+      ${score}::double precision AS chunk_score
     FROM document_chunks
     INNER JOIN documents ON documents.id = document_chunks.document_id
     WHERE ${inArray(documentChunks.documentId, [...documentIds])}
@@ -214,14 +309,8 @@ export async function loadSearchSnippets(
       AND documents.indexed_revision = documents.current_revision
       AND documents.deleted_at IS NULL
       AND (
-        (
-          lower(split_part(documents.language, '-', 1)) = 'en'
-          AND document_chunks.search_vector @@ websearch_to_tsquery('english', ${query})
-        )
-        OR (
-          lower(split_part(documents.language, '-', 1)) <> 'en'
-          AND document_chunks.search_vector @@ websearch_to_tsquery('simple', ${query})
-        )
+        (${CONFIG} = 'en' AND ${matchesOf(terms.english)})
+        OR (${CONFIG} <> 'en' AND ${matchesOf(terms.simple)})
       )
   ),
   top_chunks AS (
@@ -239,26 +328,16 @@ export async function loadSearchSnippets(
     source,
     title,
     summary,
+    CASE WHEN text <> '' THEN ${headline(sql`text`, textOptions)} ELSE '' END AS text_hl,
     CASE
-      WHEN text <> ''
-      THEN ts_headline(cfg::regconfig, text, websearch_to_tsquery(cfg::regconfig, ${query}), ${textOptions})
-      ELSE ''
-    END AS text_hl,
-    CASE
-      WHEN heading_path <> ''
-      THEN ts_headline(cfg::regconfig, heading_path, websearch_to_tsquery(cfg::regconfig, ${query}), ${shortOptions})
+      WHEN heading_path <> '' THEN ${headline(sql`heading_path`, shortOptions)}
       ELSE ''
     END AS heading_hl,
     CASE
-      WHEN rn = 1 AND coalesce(summary, '') <> ''
-      THEN ts_headline(cfg::regconfig, summary, websearch_to_tsquery(cfg::regconfig, ${query}), ${shortOptions})
+      WHEN rn = 1 AND coalesce(summary, '') <> '' THEN ${headline(sql`summary`, shortOptions)}
       ELSE ''
     END AS summary_hl,
-    CASE
-      WHEN rn = 1
-      THEN ts_headline(cfg::regconfig, title, websearch_to_tsquery(cfg::regconfig, ${query}), ${shortOptions})
-      ELSE ''
-    END AS title_hl
+    CASE WHEN rn = 1 THEN ${headline(sql`title`, shortOptions)} ELSE '' END AS title_hl
   FROM top_chunks
   WHERE rn <= ${MAX_SNIPPETS_PER_DOCUMENT}
   ORDER BY document_id, rn`

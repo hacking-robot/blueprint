@@ -16,6 +16,9 @@ import { onInvalid, sentOnce } from './validation'
 
 const querySchema = searchQueryShowing(EXAMPLES.search.request)
 
+/** A page of search results is revalidated with the service before a cache reuses it, as a document or a page of the listing is (`documents.ts`). */
+const CACHE_CONTROL = 'private, no-cache'
+
 /**
  * Keyword search over indexed documents (prd.md, FR-S1, FR-S4, FR-S7;
  * architecture.md, section 9.4). A service client needs the `search` scope; a
@@ -49,7 +52,8 @@ export function searchRoutes(deps: { search: SearchService }): Hono<AppEnv> {
     validator('query', querySchema, onInvalid('query')),
     async (c) => {
       const response = await deps.search.search(c.req.valid('query'))
-      return c.json(response)
+      // As every read of a document and every page of the listing: the answer is revalidated with the service before a cache reuses it, since a write or an indexing may have landed since.
+      return c.json(response, 200, { 'Cache-Control': CACHE_CONTROL })
     },
   )
 

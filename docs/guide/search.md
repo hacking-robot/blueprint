@@ -355,6 +355,8 @@ Content-Type: application/json
 }
 ```
 
+An exclusion is asked of the whole document, not of one passage of it: a document is left out when the excluded term, or the excluded phrase, stands anywhere in it. A document that says `reconciliation` in one section and `suspense` in another is not returned for `reconciliation -suspense`. A query made of exclusions alone, as `-suspense`, returns every document that does not say the term, each with `score` 0 and an excerpt without highlights.
+
 ## 4. Lifecycle and listing filters
 
 When neither `lifecycle` nor `status` is sent, search applies `lifecycle=active`, which selects `draft`, `in-review` and `approved` documents and hides `rejected`, `withdrawn`, `superseded` and `deprecated` ones.
@@ -634,6 +636,33 @@ Content-Type: application/problem+json
     }
   ],
   "request_id": "<mode.request.id>"
+}
+```
+
+A query may hold at most 40 terms, a phrase counted by its words and a term that repeats counted once:
+
+```http
+GET /v1/search?q=term0+term1+term2+term3+term4+term5+term6+term7+term8+term9+term10+term11+term12+term13+term14+term15+term16+term17+term18+term19+term20+term21+term22+term23+term24+term25+term26+term27+term28+term29+term30+term31+term32+term33+term34+term35+term36+term37+term38+term39+term40
+Authorization: Bearer <token>
+```
+
+```http
+400 Bad Request
+Content-Type: application/problem+json
+
+{
+  "type": "https://blueprint.example/problems/request-validation",
+  "title": "Request validation failed",
+  "status": 400,
+  "detail": "The request does not match the API schema.",
+  "instance": "/v1/search",
+  "errors": [
+    {
+      "path": "query.q",
+      "message": "has more than 40 terms, a phrase counted by its words. Send fewer"
+    }
+  ],
+  "request_id": "<terms.request.id>"
 }
 ```
 

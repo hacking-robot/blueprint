@@ -46,6 +46,19 @@ export const activeStatuses = [
 /** The most characters a search query may have. Bounds PostgreSQL query and headline work. */
 export const MAX_QUERY_LENGTH = 500
 
+/**
+ * The most terms a query may hold, as the store reads it under one
+ * text-search configuration, a phrase counted by its words (architecture.md,
+ * section 9.4). PostgreSQL's `ts_rank_cd` takes a time that grows with the
+ * square of the width of the tsquery, so a query of 500 characters packed
+ * with distinct words burned the CPU of the store: 2.2 s for one of 243 terms
+ * against a single document of 50 KB, in the ranking and again in the
+ * highlighting (the review of R1.10).
+ */
+export const MAX_QUERY_TERMS = 40
+
+export const TOO_MANY_QUERY_TERMS = `has more than ${MAX_QUERY_TERMS} terms, a phrase counted by its words. Send fewer`
+
 /** How many matching documents a search page holds by default, and at most. */
 export const DEFAULT_SEARCH_LIMIT = 20
 export const MAX_SEARCH_LIMIT = 100
@@ -199,11 +212,48 @@ export interface SearchPosition {
 export const NOT_A_SEARCH_CURSOR =
   'is not a cursor this service gave for this query. Send the next_cursor of an answer as it is, with the same q and mode'
 
+/**
+ * The digest a cursor is bound to: the mode and the query as searched, as the
+ * store reads them both. A cursor is checked against the query of the request,
+ * and binds nothing else.
+ *
+ * The digest and not the query itself: a query of 500 characters that JSON
+ * writes with six characters per control character made a cursor of 4,126,
+ * over the 4,096 the route reads, and the next page refused the cursor its own
+ * service gave (found in the review of R1.10). A digest is 43 characters
+ * whatever the query.
+ *
+ * The hash of the web platform (`crypto.subtle`), and not of `node:crypto`:
+ * the domain modules depend on nothing that a browser lacks, since the portal
+ * shares them. It answers a promise, as the web's hash does, so a cursor is
+ * made and read by the two functions below, which are given the digest.
+ */
+export async function searchBinding(mode: SearchMode, query: string): Promise<string> {
+  const digest = new Uint8Array(
+    await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${mode}\u0000${query}`)),
+  )
+  return btoa(String.fromCharCode(...digest))
+    .replaceAll('+', '-')
+    .replaceAll('/', '_')
+    .replaceAll('=', '')
+}
+
+/** What a cursor that was made for a request names: its mode, and the digest of its query. */
+export interface SearchBinding {
+  readonly mode: SearchMode
+  readonly q: string
+}
+
+/** The binding of a request, to make or to read a cursor with. */
+export const searchBindingOf = async (mode: SearchMode, query: string): Promise<SearchBinding> => ({
+  mode,
+  q: await searchBinding(mode, query),
+})
+
 /** Encodes the position of the last document of a search page for the next page. */
-export function searchCursorAfter(mode: SearchMode, query: string, last: SearchPosition): string {
+export function searchCursorAfter(binding: SearchBinding, last: SearchPosition): string {
   return cursorOf({
-    mode,
-    q: query,
+    ...binding,
     score: last.score === 0 ? 0 : last.score,
     updated_at: last.updatedAt,
     id: last.id,
@@ -211,17 +261,18 @@ export function searchCursorAfter(mode: SearchMode, query: string, last: SearchP
 }
 
 /**
- * Reads a search cursor for the given `mode` and trimmed `query`. Returns
+ * Reads a search cursor against the binding of the request. Returns
  * `undefined` if the cursor is malformed, was made for another query or mode,
  * or carries a value that PostgreSQL cannot safely compare.
  */
 export function searchPositionIn(
   cursor: string,
-  mode: SearchMode,
-  query: string,
+  binding: SearchBinding,
 ): SearchPosition | undefined {
   const value = valueInCursor(cursor)
-  if (value === undefined || value.mode !== mode || value.q !== query) return undefined
+  if (value === undefined || value.mode !== binding.mode || value.q !== binding.q) {
+    return undefined
+  }
   const { score, updated_at: updatedAt, id } = value
   if (typeof score !== 'number' || !Number.isFinite(score) || score < 0) return undefined
   if (typeof updatedAt !== 'string' || !timeOfACursor(updatedAt)) return undefined
@@ -329,6 +380,31 @@ export interface HeadlineSentinels {
   readonly stop: string
 }
 
+/**
+ * The markers a headline is shielded with, and how they are taken off.
+ *
+ * The parser of PostgreSQL reads what stands between two `<...>` as a tag of
+ * HTML or SGML and drops it from a headline: `Promise<Document>` came back as
+ * `Promise` and `Bearer <token>` as `Bearer` (found in the review of R1.10).
+ * The store gives `ts_headline` the text with a marker after each `<`, which
+ * makes the `<` the punctuation it is in a file of Markdown, and the text
+ * comes back whole (`loadSearchSnippets`). The markers are taken off here.
+ *
+ * Two markers, so that the shield is undone exactly: one follows a `<` of the
+ * file and goes with it, and the other stands for a control character the file
+ * itself holds (chr(1)), which the store escaped before it shielded, so that
+ * taking a marker off cannot take a `<` of the file with it.
+ */
+/** The marker the store puts after each `<` of the file, so that the parser reads the `<` as punctuation. */
+export const MARK_AFTER_LT = '\u0001\u0003'
+/** The marker the store puts after each control character the file holds, which stands for it. */
+export const MARK_FOR_CONTROL = '\u0001\u0002'
+
+/** Takes the markers off a headline the store shielded, giving the text as the file holds it. */
+export function unshield(text: string): string {
+  return text.replaceAll(MARK_AFTER_LT, '').replaceAll(MARK_FOR_CONTROL, '\u0001')
+}
+
 /** Escapes `&`, `<` and `>` so `<mark>` tags inserted by the service are unambiguous in HTML. */
 export function escapeHtml(text: string): string {
   return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
@@ -337,13 +413,18 @@ export function escapeHtml(text: string): string {
 /**
  * Converts a `ts_headline` string carrying per-request sentinels into an
  * HTML-escaped single-line excerpt with `<mark>…</mark>` highlights.
+ *
+ * The markers of the shield are taken off first: they are control characters,
+ * which the collapse of the whitespace below would otherwise read as spaces,
+ * and `Promise<Document>` would come back as `Promise Document>` with one
+ * gone and the other left.
  */
 export function formatHeadline(
   raw: string,
   sentinels: HeadlineSentinels,
 ): { readonly text: string; readonly matched: boolean } {
   const matched = raw.includes(sentinels.start)
-  const collapsed = raw.replaceAll(/\s+/g, ' ').trim()
+  const collapsed = unshield(raw).replaceAll(/\s+/g, ' ').trim()
   const escaped = escapeHtml(collapsed)
     .replaceAll(sentinels.start, '<mark>')
     .replaceAll(sentinels.stop, '</mark>')

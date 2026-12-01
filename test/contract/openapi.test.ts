@@ -391,6 +391,21 @@ describe('the reference', () => {
     expect(await response.json()).toEqual(exampleOf(shown ?? {}, whole))
   })
 
+  test('the example of the cursor of the search is one the service makes for the query of the example', async () => {
+    // The example is written out, since the digest of the query is computed asynchronously and the reference is built as the module loads. It must be a cursor for `q=ledger` in the keyword mode, or the page it asks for is refused.
+    const { EXAMPLES } = await import('../../src/routes/openapi')
+    const { searchBindingOf, searchCursorAfter } = await import('../../src/domain/search')
+    const made = searchCursorAfter(
+      await searchBindingOf('keyword', String(EXAMPLES.search.request.q)),
+      {
+        score: 10,
+        updatedAt: '2026-11-29T20:00:00.000Z',
+        id: 'ffffffff-7e41-9a6b-8f2d-ffffffffffff',
+      },
+    )
+    expect(String(EXAMPLES.search.request.cursor)).toBe(made)
+  })
+
   test('stops the service on an example that does not match its schema', () => {
     expect(() => jsonContent(z.object({ name: z.string() }), { name: 5 })).toThrow(
       'An example in the reference does not match its schema',

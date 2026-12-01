@@ -1,22 +1,27 @@
 import { describe, expect, test } from 'bun:test'
 import { cursorOf } from '../../src/domain/cursor'
+import { MAX_CURSOR_LENGTH } from '../../src/domain/listing'
 import {
   activeStatuses,
   DEFAULT_SEARCH_LIMIT,
   escapeHtml,
   fallbackSnippet,
   formatHeadline,
+  MARK_AFTER_LT,
+  MARK_FOR_CONTROL,
   MAX_FALLBACK_SNIPPET_LENGTH,
   MAX_QUERY_LENGTH,
   MAX_SEARCH_LIMIT,
   MAX_SNIPPETS_PER_DOCUMENT,
   pickSnippets,
   type SnippetCandidate,
+  searchBindingOf,
   searchCursorAfter,
   searchFilterIn,
   searchMayRepeat,
   searchPositionIn,
   searchQuery,
+  unshield,
 } from '../../src/domain/search'
 
 const ID = '01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a'
@@ -24,7 +29,7 @@ const TIME = '2026-11-29T19:24:05.000Z'
 const SENTINELS = { start: 'BPHS123E', stop: 'BPHE123E' }
 
 describe('search query schema', () => {
-  test('accepts a minimal query and all supported filters', () => {
+  test('accepts a minimal query and all supported filters', async () => {
     expect(searchQuery.safeParse({ q: 'outbox' }).success).toBe(true)
     const full = searchQuery.safeParse({
       q: '"payment reconciliation" or ledger -refund',
@@ -43,7 +48,11 @@ describe('search query schema', () => {
       updated_after: '2026-11-01',
       updated_before: '2026-12-01T00:00:00Z',
       limit: '25',
-      cursor: searchCursorAfter('keyword', 'outbox', { score: 1.5, updatedAt: TIME, id: ID }),
+      cursor: searchCursorAfter(await searchBindingOf('keyword', 'outbox'), {
+        score: 1.5,
+        updatedAt: TIME,
+        id: ID,
+      }),
       count: 'true',
     })
     expect(full.success).toBe(true)
@@ -146,86 +155,108 @@ describe('searchFilterIn and lifecycle rules', () => {
 })
 
 describe('search cursor', () => {
-  test('round-trips score, updatedAt and id for the matching query and mode', () => {
-    const cursor = searchCursorAfter('keyword', 'payment ledger', {
+  const binding = async (query: string) => await searchBindingOf('keyword', query)
+
+  test('round-trips score, updatedAt and id for the matching query and mode', async () => {
+    const cursor = searchCursorAfter(await binding('payment ledger'), {
       score: 1.600000023841858,
       updatedAt: TIME,
       id: ID.toUpperCase(),
     })
-    expect(searchPositionIn(cursor, 'keyword', 'payment ledger')).toEqual({
+    expect(searchPositionIn(cursor, await binding('payment ledger'))).toEqual({
       score: 1.600000023841858,
       updatedAt: TIME,
       id: ID,
     })
   })
 
-  test('accepts score 0 (for negation-only queries) and normalizes -0', () => {
-    const cursor = searchCursorAfter('keyword', '-refund', {
+  test('accepts score 0 (for negation-only queries) and normalizes -0', async () => {
+    const cursor = searchCursorAfter(await binding('-refund'), {
       score: -0,
       updatedAt: TIME,
       id: ID,
     })
-    const decoded = searchPositionIn(cursor, 'keyword', '-refund')
+    const decoded = searchPositionIn(cursor, await binding('-refund'))
     expect(decoded).toEqual({ score: 0, updatedAt: TIME, id: ID })
     expect(Object.is(decoded?.score, -0)).toBe(false)
   })
 
-  test('rejects cursors from another query, another mode, or with invalid fields', () => {
-    const good = searchCursorAfter('keyword', 'outbox', { score: 1, updatedAt: TIME, id: ID })
-    expect(searchPositionIn(good, 'keyword', 'ledger')).toBeUndefined()
-    expect(searchPositionIn('not-base64-json!!!', 'keyword', 'outbox')).toBeUndefined()
+  test('binds a cursor to a digest of the query, so no cursor grows with the query or shows it', async () => {
+    // A query of the most characters the route reads, made of characters JSON writes with six characters each: its cursor was 4,126 characters, over the 4,096 the route reads, and the page after it was refused (the review of R1.10).
+    const query = `${'\u0001'.repeat(495)} fake`
+    expect(query).toHaveLength(MAX_QUERY_LENGTH)
+    const cursor = searchCursorAfter(await binding(query), { score: 1, updatedAt: TIME, id: ID })
+    // 216 characters, whatever the query: the digest is 43.
+    expect(cursor.length).toBe(216)
+    expect(cursor.length).toBeLessThan(MAX_CURSOR_LENGTH / 10)
+    // The cursor shows neither the query nor its digest's preimage.
+    expect(cursor).not.toContain('fake')
+    const read = searchPositionIn(cursor, await binding(query))
+    expect(read).toEqual({ score: 1, updatedAt: TIME, id: ID })
+    // The same digest whatever the case of a letter that is not a letter of the query: a digest is of the bytes, so two queries that differ by one character do not share a cursor.
+    expect(searchPositionIn(cursor, await binding(`${query}x`))).toBeUndefined()
+    // The digest is of the query as searched: the service trims it first.
+    expect(searchPositionIn(cursor, await binding(`  ${query}  `))).toBeUndefined()
+  })
+
+  test('rejects cursors from another query, another mode, or with invalid fields', async () => {
+    const outbox = await binding('outbox')
+    const good = searchCursorAfter(outbox, { score: 1, updatedAt: TIME, id: ID })
+    expect(searchPositionIn(good, await binding('ledger'))).toBeUndefined()
+    expect(searchPositionIn('not-base64-json!!!', outbox)).toBeUndefined()
+    // A cursor of the review before, which named the query as it was written: no cursor of the service says `q` as text any more.
     expect(
       searchPositionIn(
-        cursorOf({ mode: 'hybrid', q: 'outbox', score: 1, updated_at: TIME, id: ID }),
-        'keyword',
-        'outbox',
+        cursorOf({ mode: 'keyword', q: 'outbox', score: 1, updated_at: TIME, id: ID }),
+        outbox,
       ),
     ).toBeUndefined()
     expect(
       searchPositionIn(
-        cursorOf({ mode: 'keyword', q: 'outbox', score: -0.1, updated_at: TIME, id: ID }),
-        'keyword',
-        'outbox',
+        cursorOf({ mode: 'hybrid', q: outbox.q, score: 1, updated_at: TIME, id: ID }),
+        outbox,
       ),
     ).toBeUndefined()
     expect(
       searchPositionIn(
-        cursorOf({ mode: 'keyword', q: 'outbox', score: '1', updated_at: TIME, id: ID }),
-        'keyword',
-        'outbox',
+        cursorOf({ mode: 'keyword', q: outbox.q, score: -0.1, updated_at: TIME, id: ID }),
+        outbox,
+      ),
+    ).toBeUndefined()
+    expect(
+      searchPositionIn(
+        cursorOf({ mode: 'keyword', q: outbox.q, score: '1', updated_at: TIME, id: ID }),
+        outbox,
       ),
     ).toBeUndefined()
     expect(
       searchPositionIn(
         cursorOf({
           mode: 'keyword',
-          q: 'outbox',
+          q: outbox.q,
           score: 1,
           updated_at: '0000-01-01T00:00:00.000Z',
           id: ID,
         }),
-        'keyword',
-        'outbox',
+        outbox,
       ),
     ).toBeUndefined()
     expect(
       searchPositionIn(
         cursorOf({
           mode: 'keyword',
-          q: 'outbox',
+          q: outbox.q,
           score: 1,
           updated_at: '2026-11-29T19:24:05+02:00',
           id: ID,
         }),
-        'keyword',
-        'outbox',
+        outbox,
       ),
     ).toBeUndefined()
     expect(
       searchPositionIn(
-        cursorOf({ mode: 'keyword', q: 'outbox', score: 1, updated_at: TIME, id: 'not-a-uuid' }),
-        'keyword',
-        'outbox',
+        cursorOf({ mode: 'keyword', q: outbox.q, score: 1, updated_at: TIME, id: 'not-a-uuid' }),
+        outbox,
       ),
     ).toBeUndefined()
   })
@@ -260,6 +291,29 @@ describe('headline formatting and snippet selection', () => {
     expect(formatHeadline('plain text without hit', SENTINELS)).toEqual({
       matched: false,
       text: 'plain text without hit',
+    })
+  })
+
+  test('takes the markers of the shield off a headline before its whitespace is collapsed', () => {
+    // What the store gives back for `Promise<Document>` once shielded: each `<` of the file followed by a marker (the store writes `'<' || chr(1) || chr(3)`).
+    const shielded = `Promise<${MARK_AFTER_LT}Document> and Bearer <${MARK_AFTER_LT}token>`
+    expect(formatHeadline(shielded, SENTINELS)).toEqual({
+      matched: false,
+      text: 'Promise&lt;Document&gt; and Bearer &lt;token&gt;',
+    })
+    // Without the markers being taken off, they are left in the text: JavaScript does not read a control character as whitespace, so the collapse leaves them, and the answer would carry them to the client.
+    expect(shielded.replaceAll(/\s+/g, ' ').trim()).toContain(MARK_AFTER_LT)
+    expect(unshield(shielded)).toBe('Promise<Document> and Bearer <token>')
+    // A control character the file itself holds is given back as it was, and takes no `<` of the file with it.
+    const own = `a<${MARK_AFTER_LT}b c${MARK_FOR_CONTROL}d`
+    expect(unshield(own)).toBe('a<b c\u0001d')
+    // The store shields a control character of the file before it shields a `<`, so the two markers never run into each other, and each is undone as itself.
+    expect(unshield(`x${MARK_FOR_CONTROL}<${MARK_AFTER_LT}y`)).toBe('x\u0001<y')
+    expect(unshield(`a<${MARK_AFTER_LT}${MARK_FOR_CONTROL}b`)).toBe('a<\u0001b')
+    // The sentinels are honoured around a shielded tag.
+    expect(formatHeadline(`${SENTINELS.start}${shielded}${SENTINELS.stop}`, SENTINELS)).toEqual({
+      matched: true,
+      text: '<mark>Promise&lt;Document&gt; and Bearer &lt;token&gt;</mark>',
     })
   })
 

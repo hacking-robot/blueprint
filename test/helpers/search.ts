@@ -5,6 +5,7 @@ import {
   type SearchQuery,
   type SearchResponse,
   type SearchResult,
+  searchBindingOf,
   searchCursorAfter,
   searchFilterIn,
   searchPositionIn,
@@ -36,8 +37,9 @@ export function fakeSearchService(
         fake.calls.push(query)
         const trimmed = query.q.trim()
         const mode = query.mode ?? 'keyword'
+        const binding = await searchBindingOf(mode, trimmed)
         const position =
-          query.cursor === undefined ? undefined : searchPositionIn(query.cursor, mode, trimmed)
+          query.cursor === undefined ? undefined : searchPositionIn(query.cursor, binding)
         if (query.cursor !== undefined && position === undefined) {
           throw problems.requestValidation([{ path: 'query.cursor', message: NOT_A_SEARCH_CURSOR }])
         }
@@ -130,7 +132,7 @@ export function fakeSearchService(
           results: page,
           next_cursor:
             more && last !== undefined
-              ? searchCursorAfter(mode, trimmed, {
+              ? searchCursorAfter(binding, {
                   score: last.score,
                   updatedAt: last.document.updated_at,
                   id: last.document.id,

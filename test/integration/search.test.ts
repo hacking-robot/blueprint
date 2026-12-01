@@ -5,10 +5,15 @@ import { pino } from 'pino'
 import { createApp } from '../../src/app'
 import type { Principal } from '../../src/domain/auth/principal'
 import { cursorOf } from '../../src/domain/cursor'
+import { MAX_CURSOR_LENGTH } from '../../src/domain/listing'
 import {
+  MAX_QUERY_LENGTH,
+  MAX_QUERY_TERMS,
   NOT_A_SEARCH_CURSOR,
   type SearchResponse,
+  searchBindingOf,
   searchCursorAfter,
+  TOO_MANY_QUERY_TERMS,
 } from '../../src/domain/search'
 import { createDeriveThread, type Derive } from '../../src/indexing/derive-thread'
 import { createWorker, type Worker } from '../../src/indexing/worker'
@@ -25,7 +30,7 @@ import { createS3Client } from '../../src/storage/blob/s3-client'
 import { createDatabase, type Database } from '../../src/storage/db'
 import { runMigrations } from '../../src/storage/db/migrate'
 import { documents as documentsTable, jobs as jobsTable } from '../../src/storage/db/schema'
-import { searchDocumentsStatement } from '../../src/storage/db/search'
+import { readQueryTerms, searchDocumentsStatement } from '../../src/storage/db/search'
 import { PUBLIC_BASE_URL, READY, RETENTION_DELETED_DAYS } from '../helpers/app'
 import { basicCredentials } from '../helpers/auth'
 import { pdfFile } from '../helpers/binary-files'
@@ -184,6 +189,19 @@ describe('keyword search against PostgreSQL, RustFS and the worker (R1.10)', () 
     const { status, body } = await getSearch(queryString)
     expect(status, queryString).toBe(200)
     return (body as SearchResponse).results.map((r) => r.document.path)
+  }
+
+  /** The documents a test of the review made, to delete once its suite ends, so that the counts of the tests after it stay as they were. */
+  const madeForReview: string[] = []
+
+  /**
+   * A document for a test of the review: created through the service, indexed by a run of the worker, and its id. It is deleted after the suite.
+   */
+  const createForReview = async (path: string, content: string): Promise<string> => {
+    const written = await documents.create({ path, content: encode(content) }, alice, nextRequest())
+    madeForReview.push(written.document.id)
+    await drainQueue()
+    return written.document.id
   }
 
   // Document ids created in the shared corpus for syntax, ranking, snippet, filter, and pagination checks.
@@ -567,6 +585,7 @@ describe('keyword search against PostgreSQL, RustFS and the worker (R1.10)', () 
   }, 180_000)
 
   afterAll(async () => {
+    for (const id of madeForReview) await documents.delete(id, alice, nextRequest())
     derive?.end()
     await database?.close()
     await container?.stop()
@@ -994,7 +1013,7 @@ describe('keyword search against PostgreSQL, RustFS and the worker (R1.10)', () 
     const firstTiedId = tiedIds[0] ?? ''
     const badCursors = [
       'not-a-cursor',
-      searchCursorAfter('keyword', 'other-query', {
+      searchCursorAfter(await searchBindingOf('keyword', 'other-query'), {
         score: 1,
         updatedAt: tiedTime,
         id: firstTiedId,
@@ -1044,8 +1063,9 @@ describe('keyword search against PostgreSQL, RustFS and the worker (R1.10)', () 
       // On a tiny table the planner prefers a nested loop through documents_pkey; disabling seqscan and nestloop confirms both branches of our exact statement are GIN-indexable.
       await tx.execute(sql`set local enable_seqscan = off`)
       await tx.execute(sql`set local enable_nestloop = off`)
+      const terms = await readQueryTerms(tx, 'reconciliation')
       const stmt = searchDocumentsStatement({
-        query: 'reconciliation',
+        terms,
         where: { filter: { deleted: 'exclude' }, collectionIds: undefined },
         position: undefined,
         limit: 21,
@@ -1087,6 +1107,209 @@ describe('keyword search against PostgreSQL, RustFS and the worker (R1.10)', () 
       const { status } = await getSearch(`q=${encodeURIComponent(q)}`)
       expect(status, q).toBe(200)
     }
+  })
+
+  // ---- The review of R1.10: each fault it found, with the test that holds the fix ----
+
+  test('an exclusion is asked of the document and not of the chunk (the review of R1.10)', async () => {
+    // The document of `reconciliation.md` holds `fraud` in its second chunk and `reconciliation` in its first. Asked of each chunk alone, `reconciliation -fraud` matched its first chunk, and the document came back although it says `fraud`.
+    const idsFor = async (queryString: string): Promise<string[]> => {
+      const { status, body } = await getSearch(`${queryString}&lifecycle=all&limit=100`)
+      expect(status, queryString).toBe(200)
+      return (body as SearchResponse).results.map((r) => r.document.id)
+    }
+    // On its own the term finds the document.
+    expect(await idsFor('q=reconciliation')).toContain(docReconcileId)
+    // With the exclusion the document is left out, and the documents that say `reconciliation` without `fraud` are kept: what the term alone finds, less what `fraud` finds.
+    const excluded = await idsFor(`q=${encodeURIComponent('reconciliation -fraud')}`)
+    const withFraud = new Set(await idsFor('q=fraud'))
+    const termAlone = new Set(await idsFor('q=reconciliation'))
+    expect(excluded.sort()).toEqual([...termAlone].filter((id) => !withFraud.has(id)).sort())
+    expect(excluded).not.toContain(docReconcileId)
+    expect(withFraud.has(docReconcileId)).toBe(true)
+    // A phrase that is excluded is asked of the document too, at the distance the store prints: `of` is a stopword, dropped with its place kept, so the phrase is `detect <2> fraud`. Read as adjacent words it would never have matched, and the document would not have been excluded (found in the review).
+    expect(
+      await idsFor(`q=${encodeURIComponent('reconciliation -"detection of fraud"')}`),
+    ).not.toContain(docReconcileId)
+    // The same distance finds the phrase when it is searched for.
+    expect(await idsFor(`q=${encodeURIComponent('"detection of fraud"')}`)).toEqual([
+      docReconcileId,
+    ])
+    // The exclusion of a term the document does not hold excludes nothing.
+    expect(await idsFor('q=reconciliation -zebra')).toContain(docReconcileId)
+    // Counted the same way as the page.
+    const counted = await getSearch(
+      `q=${encodeURIComponent('reconciliation -fraud')}&lifecycle=all&count=true&limit=100`,
+    )
+    expect((counted.body as SearchResponse).count).toBe(excluded.length)
+  })
+
+  test('a query of exclusions alone matches the documents without the term, at the score 0 (the review of R1.10)', async () => {
+    // Before the fix the highlighting of such a query was a 500.
+    const page = await getSearch(
+      `q=${encodeURIComponent('-reconciliation')}&collection=applications/checkout&lifecycle=all&count=true&limit=50`,
+    )
+    expect(page.status).toBe(200)
+    const body = page.body as SearchResponse
+    const without = body.results.filter((r) => r.document.id !== docReconcileId)
+    expect(without.length).toBeGreaterThan(0)
+    for (const hit of without) expect(hit.score).toBe(0)
+    // Every result carries at least one excerpt, unhighlighted, and no marker of the shield is left in it.
+    for (const hit of body.results) {
+      expect(hit.snippets.length).toBeGreaterThan(0)
+      expect(hit.snippets.some((snippet) => snippet.text.includes('<mark>'))).toBe(false)
+      expect(hit.snippets.some((snippet) => snippet.text.includes('\u0001'))).toBe(false)
+    }
+    // Every document that says `reconciliation` is left out.
+    const saying = (
+      await getSearch('q=reconciliation&collection=applications/checkout&lifecycle=all&limit=50')
+    ).body as SearchResponse
+    const said = new Set(saying.results.map((r) => r.document.id))
+    for (const hit of body.results) expect(said.has(hit.document.id)).toBe(false)
+  })
+
+  test('a snippet keeps the angle brackets of code, as the file writes them (the review of R1.10)', async () => {
+    // Code is stored as it is written, so `<...>` in it reaches the highlighting. The parser of PostgreSQL read each as a tag and dropped it: `Bearer <token>` came back as `Bearer`, and a whole `<script>` block as the words inside it.
+    const snippetsOf = async (path: string, body: string, summary: string, query: string) => {
+      const id = await createForReview(path, markdownDoc({ title: 'Brackets', summary, body }))
+      const { status, body: answer } = await getSearch(`q=${encodeURIComponent(query)}`)
+      expect(status).toBe(200)
+      const result = (answer as SearchResponse).results.find((r) => r.document.id === id)
+      expect(result).toBeDefined()
+      return result?.snippets.map((snippet) => snippet.text) ?? []
+    }
+    // Inline code in a paragraph: the brackets kept, and HTML-escaped.
+    const inline = await snippetsOf(
+      'applications/checkout/guide/brackets-inline.md',
+      '# Use\n\nSend the `Bearer <token>` header and expect a `Promise<Document>` during verification.',
+      'Headers and generics during verification.',
+      'verification',
+    )
+    expect(inline[0]).toContain('Bearer &lt;token&gt;')
+    expect(inline[0]).toContain('Promise&lt;Document&gt;')
+    // A code block: nothing dropped, the forged tags escaped and not taken for the marks of the service, and a comparison kept as it is.
+    const block = await snippetsOf(
+      'applications/checkout/guide/brackets-block.md',
+      '# Example\n\n```html\n<script>alert(1)</script> <mark>forged</mark> when a < b & c > d during verification.\n```',
+      'A code block during verification.',
+      'verification',
+    )
+    // The excerpt of 30 words may begin at the first word of the block, so the opening bracket of `<script>` is not always inside it; every bracket it does show is kept.
+    expect(block[0]).toMatch(/(?:^| )&lt;script&gt;|script&gt;/)
+    expect(block[0]).toContain('alert(1)&lt;/script&gt;')
+    expect(block[0]).toContain('&lt;mark&gt;forged&lt;/mark&gt;')
+    expect(block[0]).toContain('a &lt; b &amp; c &gt; d')
+    expect(block.join(' ')).not.toContain('<mark>forged</mark>')
+    // No marker of the shield reaches the client.
+    for (const text of [...inline, ...block]) expect(text).not.toContain('\u0001')
+  })
+
+  test('a query of more terms than the store is asked to rank is a 400 about q, and one at the bound is served (the review of R1.10)', async () => {
+    // `ts_rank_cd` takes a time that grows with the square of the width of the tsquery: 2.2 s for 243 terms against one document.
+    const words = (count: number, prefix: string) =>
+      Array.from({ length: count }, (_, i) => `${prefix}${i}`).join(' ')
+    const at = await getSearch(`q=${encodeURIComponent(words(MAX_QUERY_TERMS, 'term'))}`)
+    expect(at.status).toBe(200)
+    const over = await getSearch(`q=${encodeURIComponent(words(MAX_QUERY_TERMS + 1, 'term'))}`)
+    expect(over.status).toBe(400)
+    expect((over.body as ProblemBody).errors).toEqual([
+      { path: 'query.q', message: TOO_MANY_QUERY_TERMS },
+    ])
+    // A phrase counts by its words.
+    const phrases = (count: number) =>
+      Array.from({ length: count }, (_, i) => `"left${i} right${i}"`).join(' ')
+    expect((await getSearch(`q=${encodeURIComponent(phrases(MAX_QUERY_TERMS / 2))}`)).status).toBe(
+      200,
+    )
+    expect(
+      (await getSearch(`q=${encodeURIComponent(phrases(MAX_QUERY_TERMS / 2 + 1))}`)).status,
+    ).toBe(400)
+    // A term that repeats is asked for once, so a hundred of one word are one term.
+    expect((await getSearch(`q=${encodeURIComponent('word '.repeat(100).trim())}`)).status).toBe(
+      200,
+    )
+    // An excluded term counts as a term.
+    expect(
+      (await getSearch(`q=${encodeURIComponent(`${words(MAX_QUERY_TERMS, 'term')} -excluded`)}`))
+        .status,
+    ).toBe(400)
+  })
+
+  test('the cursor of a page is bound to a digest of the query, so a long query paginates (the review of R1.10)', async () => {
+    // A query of 500 characters that JSON writes with six per control character made a cursor of 4,139, over the 4,096 the route reads: the page after it was refused, for the cursor the service itself gave.
+    const first = await createForReview(
+      'applications/checkout/guide/long-a.md',
+      markdownDoc({
+        title: 'Long query A',
+        summary: 'Holds the marker.',
+        body: '# A\n\nThe marker quokkareset appears here.',
+      }),
+    )
+    const second = await createForReview(
+      'applications/checkout/guide/long-b.md',
+      markdownDoc({
+        title: 'Long query B',
+        summary: 'Holds the marker.',
+        body: '# B\n\nThe marker quokkareset appears here too.',
+      }),
+    )
+    const query = `${'\u0001'.repeat(MAX_QUERY_LENGTH - ' quokkareset'.length)} quokkareset`
+    expect(query).toHaveLength(MAX_QUERY_LENGTH)
+    const page1 = await app.request(
+      `/v1/search?q=${encodeURIComponent(query)}&limit=1&count=true`,
+      { headers: asAlice },
+    )
+    expect(page1.status).toBe(200)
+    const body1 = (await page1.json()) as SearchResponse
+    expect(body1.count).toBe(2)
+    expect(body1.next_cursor?.length ?? 0).toBeLessThan(MAX_CURSOR_LENGTH)
+    // The cursor names neither the query nor its characters.
+    expect(body1.next_cursor).not.toContain('quokkareset')
+    const page2 = await app.request(
+      `/v1/search?q=${encodeURIComponent(query)}&limit=1&cursor=${encodeURIComponent(body1.next_cursor ?? '')}`,
+      { headers: asAlice },
+    )
+    expect(page2.status).toBe(200)
+    const body2 = (await page2.json()) as SearchResponse
+    expect(new Set([body1.results[0]?.document.id, body2.results[0]?.document.id])).toEqual(
+      new Set([first, second]),
+    )
+    expect(body2.next_cursor).toBeNull()
+    // The same cursor with another query is refused.
+    const other = await app.request(
+      `/v1/search?q=${encodeURIComponent(`${'\u0001'.repeat(MAX_QUERY_LENGTH - ' quokkareset'.length)} quokkareser`)}&limit=1&cursor=${encodeURIComponent(body1.next_cursor ?? '')}`,
+      { headers: asAlice },
+    )
+    expect(other.status).toBe(400)
+  })
+
+  test('the answer of a search is revalidated before a cache reuses it, as a document is (the review of R1.10)', async () => {
+    const response = await app.request('/v1/search?q=reconciliation', { headers: asAlice })
+    expect(response.headers.get('Cache-Control')).toBe('private, no-cache')
+  })
+
+  test('the exclusion keeps the index: the plan reads the GIN index for the term and for the excluded one', async () => {
+    const plan = await database.db.transaction(async (tx) => {
+      await tx.execute(sql`set local enable_seqscan = off`)
+      await tx.execute(sql`set local enable_nestloop = off`)
+      const terms = await readQueryTerms(tx, 'reconciliation -fraud')
+      const explained = await tx.execute(
+        sql`explain (format json) ${searchDocumentsStatement({
+          terms,
+          where: { filter: { deleted: 'exclude' }, collectionIds: undefined },
+          position: undefined,
+          limit: 21,
+        })}`,
+      )
+      return (explained.rows[0] as { 'QUERY PLAN': { Plan: unknown }[] })['QUERY PLAN']?.[0]?.Plan
+    })
+    // Two branches, each reading the index once for the term and once for the excluded one.
+    const scans = planNodes(plan).filter(
+      (node) =>
+        node['Node Type'] === 'Bitmap Index Scan' &&
+        node['Index Name'] === 'document_chunks_search_idx',
+    )
+    expect(scans).toHaveLength(4)
   })
 
   test('makes a 50 KB document keyword-searchable within 10 s of the acknowledged write at p95 (FR-S7)', async () => {

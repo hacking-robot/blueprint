@@ -1,15 +1,20 @@
 import { problems } from '../../domain/problems'
 import {
   DEFAULT_SEARCH_LIMIT,
+  MAX_QUERY_TERMS,
   NOT_A_SEARCH_CURSOR,
   type SearchQuery,
   type SearchResponse,
+  searchBindingOf,
   searchFilterIn,
   searchPositionIn,
+  TOO_MANY_QUERY_TERMS,
 } from '../../domain/search'
 import { keywordSearch } from '../../search/keyword'
 import type { Database } from '../../storage/db/index'
 import { collectionIdsIn } from '../../storage/db/listing'
+import { readQueryTerms } from '../../storage/db/search'
+import { countLexemes } from '../../storage/db/tsquery'
 
 /**
  * The search service (prd.md, FR-S1, FR-S4, FR-S7; architecture.md, D-08,
@@ -40,8 +45,9 @@ export function createSearchService(deps: SearchDependencies): SearchService {
     async search(query: SearchQuery): Promise<SearchResponse> {
       const trimmed = query.q.trim()
       const mode = query.mode ?? 'keyword'
+      const binding = await searchBindingOf(mode, trimmed)
       const position =
-        query.cursor === undefined ? undefined : searchPositionIn(query.cursor, mode, trimmed)
+        query.cursor === undefined ? undefined : searchPositionIn(query.cursor, binding)
       if (query.cursor !== undefined && position === undefined) {
         throw problems.requestValidation([{ path: 'query.cursor', message: NOT_A_SEARCH_CURSOR }])
       }
@@ -55,12 +61,20 @@ export function createSearchService(deps: SearchDependencies): SearchService {
 
       const limit = query.limit ?? DEFAULT_SEARCH_LIMIT
       return deps.database.db.transaction(async (tx) => {
+        // The terms as the store reads them under each configuration, read in the snapshot of the request. A document is indexed under one of the two (D-08), so the wider reading is what the store is asked to rank: it is what is bounded (MAX_QUERY_TERMS).
+        const terms = await readQueryTerms(tx, trimmed)
+        const widest = Math.max(countLexemes(terms.english), countLexemes(terms.simple))
+        if (widest > MAX_QUERY_TERMS) {
+          throw problems.requestValidation([{ path: 'query.q', message: TOO_MANY_QUERY_TERMS }])
+        }
         const collectionIds =
           filter.collections === undefined
             ? undefined
             : await collectionIdsIn(tx, filter.collections)
         return keywordSearch(tx, {
           query: trimmed,
+          binding,
+          terms,
           where: { filter, collectionIds },
           position,
           limit,

@@ -9953,7 +9953,7 @@
             "name": "cursor",
             "schema": {
               "examples": [
-                "eyJtb2RlIjoia2V5d29yZCIsInEiOiJsZWRnZXIiLCJzY29yZSI6MTAsInVwZGF0ZWRfYXQiOiIyMDI2LTExLTI5VDIwOjAwOjAwLjAwMFoiLCJpZCI6ImZmZmZmZmZmLTdlNDEtOWE2Yi04ZjJkLWZmZmZmZmZmZmZmZiJ9"
+                "eyJtb2RlIjoia2V5d29yZCIsInEiOiJudnlVd2pNNEU5bV9hcXQ1bzFsQnRiZDY1emRPc2U2M0ptVklnZEwwazFFIiwic2NvcmUiOjEwLCJ1cGRhdGVkX2F0IjoiMjAyNi0xMS0yOVQyMDowMDowMC4wMDBaIiwiaWQiOiJmZmZmZmZmZi03ZTQxLTlhNmItOGYyZC1mZmZmZmZmZmZmZmYifQ"
               ],
               "type": "string",
               "minLength": 1,

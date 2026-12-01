@@ -3,7 +3,6 @@ import { z } from 'zod'
 import { cursorOf } from '../domain/cursor'
 import { MAX_JOB_ATTEMPTS } from '../domain/jobs'
 import { checkedAgainst, requestExample } from '../domain/reference'
-import { searchCursorAfter } from '../domain/search'
 import { withHeaderFields } from '../markdown/header'
 
 // For the routes, which give their parameters and bodies their examples.
@@ -624,11 +623,9 @@ export const EXAMPLES = {
       updated_after: LISTING_FILTERS.updated_after,
       updated_before: LISTING_FILTERS.updated_before,
       limit: 20,
-      cursor: searchCursorAfter('keyword', 'ledger', {
-        score: 10,
-        updatedAt: '2026-11-29T20:00:00.000Z',
-        id: 'ffffffff-7e41-9a6b-8f2d-ffffffffffff',
-      }),
+      // A cursor as a client pastes one back: `searchCursorAfter` of a page that ended at score 10, above the score of the document of the examples, so the page starts with it. Written out and not made at the load of the module, since the digest of the query it is bound to is computed asynchronously (`searchBindingOf`); a test holds this equal to what the function makes.
+      cursor:
+        'eyJtb2RlIjoia2V5d29yZCIsInEiOiJudnlVd2pNNEU5bV9hcXQ1bzFsQnRiZDY1emRPc2U2M0ptVklnZEwwazFFIiwic2NvcmUiOjEwLCJ1cGRhdGVkX2F0IjoiMjAyNi0xMS0yOVQyMDowMDowMC4wMDBaIiwiaWQiOiJmZmZmZmZmZi03ZTQxLTlhNmItOGYyZC1mZmZmZmZmZmZmZmYifQ',
       count: 'true',
     },
     answer: {
