@@ -74,13 +74,11 @@ export function templateRoutes(deps: TemplateDeps = {}): Hono<AppEnv> {
         today: today(),
       })
       const bytes = new TextEncoder().encode(template)
-      return new Response(bytes, {
-        status: 200,
-        headers: {
-          'Content-Type': CONTENT_TYPE,
-          'Content-Length': String(bytes.byteLength),
-          'Cache-Control': CACHE_CONTROL,
-        },
+      // Built through Hono so headers set by earlier middleware, such as X-Request-Id, travel with the answer.
+      return c.body(template, 200, {
+        'Content-Type': CONTENT_TYPE,
+        'Content-Length': String(bytes.byteLength),
+        'Cache-Control': CACHE_CONTROL,
       })
     },
   )

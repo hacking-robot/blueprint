@@ -179,8 +179,90 @@ export interface AuditFilter {
   readonly actors?: readonly string[]
   /** Any of the actions named. */
   readonly actions?: readonly AuditAction[]
-  readonly from?: Date
-  readonly to?: Date
+  /** Inclusive lower bound, normalised to UTC microseconds (`YYYY-MM-DDTHH:MM:SS.UUUUUUZ`). */
+  readonly from?: string
+  /** Exclusive upper bound, normalised to UTC microseconds (`YYYY-MM-DDTHH:MM:SS.UUUUUUZ`). */
+  readonly to?: string
+}
+
+const DAY_OR_TIME_PARTS =
+  /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|([+-])(\d{2}):(\d{2})))?$/
+
+interface ExactInstant {
+  /** Whole UTC seconds since the Unix epoch. */
+  readonly seconds: bigint
+  /** Fractional digits of the second with trailing zeros dropped, for exact comparison. */
+  readonly fraction: string
+}
+
+/**
+ * Parses a valid `dayOrTime` string into its exact UTC instant without passing
+ * through JavaScript `Date`'s millisecond truncation.
+ */
+function exactInstantIn(text: string): ExactInstant {
+  const [
+    ,
+    year = '0001',
+    month = '01',
+    day = '01',
+    hour = '00',
+    minute = '00',
+    second = '00',
+    rawFraction = '',
+    zone,
+    sign,
+    offHour,
+    offMinute,
+  ] = DAY_OR_TIME_PARTS.exec(text) ?? []
+  // Parse the calendar date/time as UTC (four-digit year; Date.UTC maps 0001 to 1901).
+  const baseMs = Date.parse(`${year}-${month}-${day}T${hour}:${minute}:${second}Z`)
+  let offsetSeconds = 0n
+  if (zone !== undefined && zone !== 'Z') {
+    const minutes = BigInt(Number(offHour) * 60 + Number(offMinute))
+    offsetSeconds = (sign === '+' ? 1n : -1n) * minutes * 60n
+  }
+  return {
+    seconds: BigInt(baseMs / 1000) - offsetSeconds,
+    fraction: rawFraction.replace(/0+$/, ''),
+  }
+}
+
+function compareInstants(left: ExactInstant, right: ExactInstant): number {
+  if (left.seconds !== right.seconds) return left.seconds < right.seconds ? -1 : 1
+  return left.fraction < right.fraction ? -1 : left.fraction > right.fraction ? 1 : 0
+}
+
+/**
+ * Converts a valid `dayOrTime` string to an integer number of UTC microseconds
+ * since the Unix epoch, rounding sub-microsecond digits upward. Because
+ * `audit_events.ts` holds whole microseconds, both `ts >= x` and `ts < x` are
+ * exact against `ceil(x)` in microseconds.
+ */
+export function auditMicrosIn(text: string): bigint {
+  const { seconds, fraction } = exactInstantIn(text)
+  const micros = BigInt(fraction.slice(0, 6).padEnd(6, '0'))
+  const hasSubMicro = /[1-9]/.test(fraction.slice(6))
+  return seconds * 1_000_000n + micros + (hasSubMicro ? 1n : 0n)
+}
+
+const pad = (value: number, width: number): string => String(value).padStart(width, '0')
+
+/**
+ * Formats a valid `dayOrTime` string as a UTC microsecond timestamp
+ * (`YYYY-MM-DDTHH:MM:SS.UUUUUUZ`) for PostgreSQL `timestamptz` comparison.
+ * Keeps microsecond bounds exact and normalises offsets (including those beyond
+ * ±15:59) to UTC so they never fail PostgreSQL's timezone parser.
+ */
+export function auditTimeIn(text: string): string {
+  const totalMicros = auditMicrosIn(text)
+  const rem = ((totalMicros % 1_000_000n) + 1_000_000n) % 1_000_000n
+  const wholeSeconds = (totalMicros - rem) / 1_000_000n
+  const date = new Date(Number(wholeSeconds) * 1000)
+  return (
+    `${pad(date.getUTCFullYear(), 4)}-${pad(date.getUTCMonth() + 1, 2)}-${pad(date.getUTCDate(), 2)}` +
+    `T${pad(date.getUTCHours(), 2)}:${pad(date.getUTCMinutes(), 2)}:${pad(date.getUTCSeconds(), 2)}` +
+    `.${pad(Number(rem), 6)}Z`
+  )
 }
 
 export interface AuditListRequest {
@@ -259,7 +341,7 @@ export function auditDisagreementIn(query: {
   if (
     query.from !== undefined &&
     query.to !== undefined &&
-    new Date(query.to) <= new Date(query.from)
+    compareInstants(exactInstantIn(query.to), exactInstantIn(query.from)) <= 0
   ) {
     return {
       path: ['to'],
@@ -302,8 +384,8 @@ export function auditFilterIn(query: {
     ...(query.client === undefined ? {} : { clientId: query.client }),
     ...(actors === undefined ? {} : { actors }),
     ...(actions === undefined ? {} : { actions: actions as AuditAction[] }),
-    ...(query.from === undefined ? {} : { from: new Date(query.from) }),
-    ...(query.to === undefined ? {} : { to: new Date(query.to) }),
+    ...(query.from === undefined ? {} : { from: auditTimeIn(query.from) }),
+    ...(query.to === undefined ? {} : { to: auditTimeIn(query.to) }),
   }
 }
 

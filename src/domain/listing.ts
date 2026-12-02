@@ -130,9 +130,11 @@ const labelSelector = storable(z.string().max(400)).check((ctx) => {
 /**
  * A day, `2026-11-01`, or a date and a time with its offset, `2026-11-01T10:00:00Z`. A day is read as midnight in UTC.
  *
- * The year 0000 is refused. Zod and JavaScript read it as a year and the store
- * does not keep it, since its first year is 0001: a time of that year reached
- * the store from both routes and was a 500 (found in the review of R1.7).
+ * Years outside `0001..9999` in UTC are refused. Zod and JavaScript read `0000`
+ * (and `0001-01-01T00:00:00+05:00`, which shifts into `0000` in UTC) as well as
+ * `9999-12-31T23:59:59-05:00` (which shifts into `+010000`, rejected by
+ * PostgreSQL as a 22009 timezone error): any of those reached the store and was
+ * a 500 (found in the reviews of R1.7 and R1.13).
  */
 export const dayOrTime = z
   .union([z.iso.date(), z.iso.datetime({ offset: true })], {
@@ -140,11 +142,18 @@ export const dayOrTime = z
       'is neither a day, 2026-11-01, nor a date and a time with its offset, 2026-11-01T10:00:00Z',
   })
   .check((ctx) => {
-    if (ctx.value.startsWith('0000')) {
+    const year = new Date(ctx.value).getUTCFullYear()
+    if (ctx.value.startsWith('0000') || year < 1) {
       ctx.issues.push({
         code: 'custom',
         input: ctx.value,
         message: 'names the year 0000, which the store does not keep. Its first year is 0001',
+      })
+    } else if (year > 9999) {
+      ctx.issues.push({
+        code: 'custom',
+        input: ctx.value,
+        message: 'is past the year 9999 in UTC, which the store does not keep',
       })
     }
   })

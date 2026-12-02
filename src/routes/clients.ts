@@ -1,6 +1,7 @@
 import { Hono } from 'hono'
 import { describeRoute, validator } from 'hono-openapi'
 import { z } from 'zod'
+import { CLIENT_NAME, CLIENT_NAME_MESSAGE } from '../domain/auth/principal'
 import { scopes } from '../domain/auth/scopes'
 import type { AppEnv } from '../domain/http'
 import { problems } from '../domain/problems'
@@ -18,9 +19,6 @@ import {
 } from './openapi'
 import { jsonOnly, onInvalid } from './validation'
 
-/** Lowercase letters, digits and hyphens; a letter or a digit first; at most 63 characters. */
-const CLIENT_NAME = /^[a-z0-9][a-z0-9-]{0,62}$/
-
 export const clientSchema = z
   .object({
     id: z.string().uuid(),
@@ -37,9 +35,7 @@ const clientListSchema = z.object({ clients: z.array(clientSchema) }).meta({ ref
 const createClientRequest = requestExample(
   z
     .object({
-      name: z
-        .string()
-        .regex(CLIENT_NAME, 'must be lowercase letters, digits and hyphens, at most 63 characters'),
+      name: z.string().regex(CLIENT_NAME, CLIENT_NAME_MESSAGE),
       scopes: z.array(z.enum(scopes)).min(1, 'at least one scope is needed'),
     })
     .meta({ ref: 'CreateClientRequest' }),

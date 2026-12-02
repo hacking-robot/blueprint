@@ -2,7 +2,7 @@ import { userInfo } from 'node:os'
 import { parseArgs } from 'node:util'
 import pino from 'pino'
 import { type Config, ConfigError, loadConfig } from '../src/config'
-import type { Principal } from '../src/domain/auth/principal'
+import { CLIENT_NAME, CLIENT_NAME_MESSAGE, type Principal } from '../src/domain/auth/principal'
 import { isScope } from '../src/domain/auth/scopes'
 import { newId } from '../src/domain/ids'
 import { Problem } from '../src/domain/problems'
@@ -37,6 +37,9 @@ const { values } = parseArgs({
 })
 
 if (values.name === undefined || values.scopes === undefined) fail(USAGE)
+if (!CLIENT_NAME.test(values.name)) {
+  fail(`Invalid client name "${values.name}": ${CLIENT_NAME_MESSAGE}`)
+}
 const scopes = values.scopes.split(',').map((scope) => scope.trim())
 const unknown = scopes.filter((scope) => !isScope(scope))
 if (unknown.length > 0) fail(`Not scopes of this API: ${unknown.join(', ')}`)

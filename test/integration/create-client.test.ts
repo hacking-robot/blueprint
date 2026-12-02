@@ -51,6 +51,14 @@ describe('create-client', () => {
       const badScope = runScript(container.getConnectionUri(), 'x', 'docs:admin')
       expect(await badScope.stderr).toContain('docs:admin')
       expect(await badScope.exited).toBe(1)
+
+      for (const badName of ['', 'MyBot', 'docs_bot', 'a'.repeat(64)]) {
+        const invalid = runScript(container.getConnectionUri(), badName, 'docs:read')
+        expect(await invalid.stderr, JSON.stringify(badName)).toContain('Invalid client name')
+        expect(await invalid.exited, JSON.stringify(badName)).toBe(1)
+      }
+      // None of the invalid names created a client row.
+      expect((await auth.listClients()).map((client) => client.name)).toEqual(['ci'])
     } finally {
       await database.close()
       await container.stop()

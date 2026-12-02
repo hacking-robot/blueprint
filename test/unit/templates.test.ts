@@ -156,6 +156,58 @@ describe('the templates', () => {
     }
   })
 
+  test('quotes a caller slug that YAML 1.2 would read as null, a boolean or a number', async () => {
+    const ambiguous = [
+      'true',
+      'false',
+      'null',
+      '0',
+      '007',
+      '123',
+      '1.',
+      '1.0',
+      '1.5',
+      '0x10',
+      '0o7',
+      '1e5',
+      '1.0e-5',
+    ]
+    for (const actor of ambiguous) {
+      for (const type of ['prd', 'adr'] as const) {
+        const text = templateOf(type, { actor, today: TODAY })
+        expect(text, `${type}:${actor}`).toContain(`owners: ["${actor}"]`)
+        expect(text, `${type}:${actor}`).toContain(`# authors: ["${actor}"]`)
+        if (type === 'adr') {
+          expect(text, `${type}:${actor}`).toContain(`decision_makers: ["${actor}"]`)
+        }
+        const result = await written(type, text, actor)
+        expect(result.ok, `${type}:${actor}`).toBe(true)
+        if (!result.ok) continue
+        expect(result.warnings, `${type}:${actor}`).toEqual([])
+        expect(result.header.owners, `${type}:${actor}`).toEqual([actor])
+        expect(result.header.authors, `${type}:${actor}`).toEqual([actor])
+        if (type === 'adr') {
+          expect(result.header, `${type}:${actor}`).toMatchObject({
+            type: 'adr',
+            adr: { decision_makers: [actor] },
+          })
+        }
+        // Uncommenting `# authors:` must also stay valid text.
+        const withAuthors = text.replace(`# authors: ["${actor}"]`, `authors: ["${actor}"]`)
+        const authored = await written(type, withAuthors, actor)
+        expect(authored.ok, `${type}:${actor} authors`).toBe(true)
+        if (authored.ok) expect(authored.header.authors, `${type}:${actor}`).toEqual([actor])
+      }
+    }
+    // Slugs that YAML 1.2 already keeps as text stay unquoted.
+    for (const plain of ['alice', 'my-pipeline', 'v1.0', '2026-12-01', '1_000', 'yes', 'no']) {
+      const text = templateOf('prd', { actor: plain, today: TODAY })
+      expect(text, plain).toContain(`owners: [${plain}]`)
+      const result = await written('prd', text, plain)
+      expect(result.ok, plain).toBe(true)
+    }
+  })
+
   test('refuse a caller whose name is not a slug, since the file could not own the document', () => {
     for (const actor of ['Alice Smith', '', 'team/payments', 'a'.repeat(65)]) {
       expect(() => templateOf('prd', { actor, today: TODAY }), JSON.stringify(actor)).toThrow(

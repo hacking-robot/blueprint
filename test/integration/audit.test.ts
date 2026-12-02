@@ -570,6 +570,69 @@ describe('the story the audit log tells', () => {
       ),
     ).toEqual([])
   })
+
+  test('filters by from and to to the microsecond, and accepts offsets beyond ±15:59', async () => {
+    const ids = await writeEvents([
+      {
+        ts: '2026-11-29T23:59:59.999100Z',
+        actor: 'micro-range',
+        action: 'job.retried',
+        document_id: other.id,
+      },
+      {
+        ts: '2026-11-29T23:59:59.999500Z',
+        actor: 'micro-range',
+        action: 'job.retried',
+        document_id: other.id,
+      },
+      {
+        ts: '2026-11-29T23:59:59.999900Z',
+        actor: 'micro-range',
+        action: 'job.retried',
+        document_id: other.id,
+      },
+    ])
+    const [first = '', second = '', third = ''] = ids
+    // Before this fix, JS Date truncated .999500Z to .999000Z and included the earlier event at .999100Z.
+    expect(
+      (await list('?actor=micro-range&from=2026-11-29T23:59:59.999500Z', asAlice())).events.map(
+        (event) => event.id,
+      ),
+    ).toEqual([third, second])
+    // Before this fix, JS Date truncated .999900Z to .999000Z and returned nothing at all.
+    expect(
+      (await list('?actor=micro-range&to=2026-11-29T23:59:59.999900Z', asAlice())).events.map(
+        (event) => event.id,
+      ),
+    ).toEqual([second, first])
+    // A range strictly inside one millisecond was refused as 400 before this fix.
+    expect(
+      (
+        await list(
+          '?actor=micro-range&from=2026-11-29T23:59:59.999200Z&to=2026-11-29T23:59:59.999800Z',
+          asAlice(),
+        )
+      ).events.map((event) => event.id),
+    ).toEqual([second])
+    // Sub-microsecond bounds ceil to microseconds, so both >= and < remain exact against microsecond rows.
+    expect(
+      (
+        await list(
+          '?actor=micro-range&from=2026-11-29T23:59:59.9995001Z&to=2026-11-29T23:59:59.9999001Z',
+          asAlice(),
+        )
+      ).events.map((event) => event.id),
+    ).toEqual([third])
+    // An offset beyond PostgreSQL's ±15:59 parser limit normalises to UTC and succeeds.
+    expect(
+      (
+        await list(
+          `?actor=micro-range&from=${encodeURIComponent('2026-11-30T23:58:59.999500+23:59')}`,
+          asAlice(),
+        )
+      ).events.map((event) => event.id),
+    ).toEqual([third, second])
+  })
 })
 
 describe('the pages', () => {
@@ -641,6 +704,25 @@ describe('the pages', () => {
       },
     ])
   })
+
+  test('breaks ties cleanly across page boundaries when events share the exact same microsecond', async () => {
+    const sameTs = '2026-07-02T12:00:00.123456Z'
+    const ids = await writeEvents(
+      Array.from({ length: 4 }, () => ({
+        ts: sameTs,
+        actor: 'tie-bot',
+        action: 'job.retried',
+        document_id: other.id,
+      })),
+    )
+    const expected = [...ids].sort((a, b) => (a < b ? 1 : -1))
+    const first = await list('?actor=tie-bot&limit=2', asAlice())
+    expect(first.events.map((event) => event.id)).toEqual(expected.slice(0, 2))
+    expect(first.next_cursor).not.toBeNull()
+    const second = await list(`?actor=tie-bot&limit=2&cursor=${first.next_cursor}`, asAlice())
+    expect(second.events.map((event) => event.id)).toEqual(expected.slice(2))
+    expect(second.next_cursor).toBeNull()
+  })
 })
 
 describe('who may read the log', () => {
@@ -667,6 +749,8 @@ describe('what is refused over the route', () => {
       ['?cursor=bm90IGEgY3Vyc29y', 'query.cursor'],
       ['?action=job.retry', 'query.action'],
       ['?from=0000-01-01', 'query.from'],
+      [`?from=${encodeURIComponent('0001-01-01T00:00:00+05:00')}`, 'query.from'],
+      [`?to=${encodeURIComponent('9999-12-31T23:59:59-05:00')}`, 'query.to'],
     ]
     for (const [query, path] of refused) {
       const response = await app.request(`/v1/audit${query}`, { headers: asAlice() })
@@ -744,12 +828,15 @@ describe('the statements in the store', () => {
       ['an action', { where: { actions: ['job.retried'] }, limit: 51 }, 'audit_events_action_idx'],
       [
         'a time range',
-        { where: { from: new Date('2026-07-01'), to: new Date('2026-07-02') }, limit: 51 },
+        {
+          where: { from: '2026-07-01T00:00:00.000000Z', to: '2026-07-02T00:00:00.000000Z' },
+          limit: 51,
+        },
         'audit_events_ts_idx',
       ],
       [
         'a time range, after a cursor',
-        { where: { from: new Date('2026-07-01') }, position, limit: 51 },
+        { where: { from: '2026-07-01T00:00:00.000000Z' }, position, limit: 51 },
         'audit_events_ts_idx',
       ],
       ['everything, after a cursor', { where: {}, position, limit: 51 }, 'audit_events_ts_idx'],

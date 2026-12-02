@@ -248,6 +248,36 @@ describe('the templates over the route', () => {
     )
   })
 
+  test('creates a document from the template of a client whose name YAML reads as a boolean, null or number', async () => {
+    const auth = createAuthService({ database, logger: pino({ level: 'silent' }) })
+    for (const name of ['true', 'null', '007']) {
+      const { token } = await auth.createClient(
+        { name, scopes: ['docs:read', 'docs:write'] },
+        alice,
+        `req_${crypto.randomUUID()}`,
+      )
+      const headers = { Authorization: `Bearer ${token}` }
+      for (const type of ['prd', 'adr'] as const) {
+        const text = await template(type, headers)
+        const created = await create(
+          `applications/checkout/${type}/actor-${name}.md`,
+          text,
+          headers,
+        )
+        expect(created.status, `${type}:${name}`).toBe(201)
+        const header = (created.body.document as Record<string, unknown>).header as Record<
+          string,
+          unknown
+        >
+        expect(header.owners, `${type}:${name}`).toEqual([name])
+        expect(header.authors, `${type}:${name}`).toEqual([name])
+        if (type === 'adr') {
+          expect(header.adr, `${type}:${name}`).toMatchObject({ decision_makers: [name] })
+        }
+      }
+    }
+  })
+
   test('need credentials and the scope to read, and refuse a type that is not one of the six', async () => {
     expect((await app.request('/v1/templates/prd')).status).toBe(401)
     // The client of the test may read and write; one that may only write is refused.

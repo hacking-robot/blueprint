@@ -560,6 +560,9 @@ describe('a day or a date and a time', () => {
       '0001-01-01',
       '0999-12-31',
       '0001-01-01T00:00:00.000Z',
+      '0001-01-01T00:00:00-05:00',
+      '9999-12-31T23:59:59+05:00',
+      '9999-12-31T23:59:59.999999Z',
     ]) {
       expect(dayOrTime.safeParse(value).success, value).toBe(true)
     }
@@ -578,6 +581,13 @@ describe('a day or a date and a time', () => {
       '0000-12-31',
       '0000-01-01T00:00:00Z',
       '0000-01-01T00:00:00.000Z',
+      // Offsets that shift the UTC instant into year 0000 or year 10000 also reached PostgreSQL and answered 500.
+      '0001-01-01T00:00:00+00:01',
+      '0001-01-01T00:00:00+05:00',
+      '0001-01-01T00:00:00+23:59',
+      '9999-12-31T23:59:59-00:01',
+      '9999-12-31T23:59:59-05:00',
+      '9999-12-31T23:59:59-23:59',
     ]) {
       expect(dayOrTime.safeParse(value).success, value).toBe(false)
     }

@@ -2,7 +2,9 @@ import {
   type AuditListRequest,
   type AuditView,
   auditCursorAfter,
+  auditMicrosIn,
   auditPositionIn,
+  auditTimeIn,
   NOT_AN_AUDIT_CURSOR,
 } from '../../src/domain/audit'
 import { DEFAULT_PAGE_SIZE } from '../../src/domain/documents'
@@ -26,7 +28,7 @@ export interface FakeAudit {
 /** The events of the examples, each with the time the store would print for it. */
 const ofExamples = EXAMPLES.auditList.answer.events.map((event) => ({
   ...event,
-  stored: `${event.ts.slice(0, 19)}.000000Z`,
+  stored: auditTimeIn(event.ts),
 }))
 
 /**
@@ -48,16 +50,20 @@ export function fakeAuditService(initial: readonly FakeAuditEvent[] = ofExamples
         }
         const limit = request.limit ?? DEFAULT_PAGE_SIZE
         const { documentId, clientId, actors, actions, from, to } = request.filter
+        const fromMicros = from === undefined ? undefined : auditMicrosIn(from)
+        const toMicros = to === undefined ? undefined : auditMicrosIn(to)
         const matching = fake.events
-          .filter(
-            (event) =>
+          .filter((event) => {
+            const at = auditMicrosIn(event.stored)
+            return (
               (documentId === undefined || event.document_id === documentId.toLowerCase()) &&
               (clientId === undefined || event.client_id === clientId.toLowerCase()) &&
               (actors === undefined || actors.includes(event.actor)) &&
               (actions === undefined || actions.includes(event.action)) &&
-              (from === undefined || Date.parse(event.stored) >= from.getTime()) &&
-              (to === undefined || Date.parse(event.stored) < to.getTime()),
-          )
+              (fromMicros === undefined || at >= fromMicros) &&
+              (toMicros === undefined || at < toMicros)
+            )
+          })
           // The newest first. The time as the store prints it orders as text, since it is always the same width; two events of one time are ordered by their identifier.
           .sort(newestFirst)
         const afterPosition = (event: FakeAuditEvent): boolean =>
@@ -96,8 +102,8 @@ export function anAuditEvent(
 ): FakeAuditEvent {
   const base = ofExamples[0] as FakeAuditEvent
   const merged: FakeAuditEvent = { ...base, ...fields }
-  // A time named to the millisecond is kept as the store would: to the microsecond.
-  return fields.ts === undefined
+  // A time named to the millisecond is kept as the store would: to the microsecond, unless an exact stored time was supplied.
+  return fields.stored !== undefined || fields.ts === undefined
     ? merged
-    : { ...merged, stored: `${fields.ts.slice(0, 19)}.000000Z` }
+    : { ...merged, stored: auditTimeIn(fields.ts) }
 }

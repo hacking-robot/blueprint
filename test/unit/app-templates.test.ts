@@ -70,6 +70,27 @@ describe('reading a template: what it answers', () => {
     expect(text).toBe(templateOf('prd', { actor: 'alice', today: TODAY }))
   })
 
+  test('carries X-Request-Id on GET and HEAD, echoing a client-supplied identifier', async () => {
+    const { app } = createTestApp()
+    for (const method of ['GET', 'HEAD'] as const) {
+      const generated = await app.request('/v1/templates/prd', { method, headers: asAlice() })
+      expect(generated.status, method).toBe(200)
+      expect(generated.headers.get('X-Request-Id'), method).toMatch(/^[\da-f-]{36}$/)
+      expect(generated.headers.get('X-Content-Type-Options'), method).toBe('nosniff')
+      expect(generated.headers.get('Content-Length'), method).toBe(
+        String(new TextEncoder().encode(EXAMPLES.templates.prd).byteLength),
+      )
+      if (method === 'HEAD') expect(await generated.text()).toBe('')
+
+      const echoed = await app.request('/v1/templates/prd', {
+        method,
+        headers: { ...asAlice(), 'X-Request-Id': 'req-template-check' },
+      })
+      expect(echoed.status, `${method} echo`).toBe(200)
+      expect(echoed.headers.get('X-Request-Id'), `${method} echo`).toBe('req-template-check')
+    }
+  })
+
   test('the template of each of the six types', async () => {
     const { app } = createTestApp()
     for (const type of documentTypes) {

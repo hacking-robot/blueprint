@@ -822,6 +822,14 @@ describe('the listing and the folders against PostgreSQL and the object store', 
         expect((refusedFolders.body as ProblemBody).errors).toEqual([
           { path: `query.${parameter}`, message: noYear },
         ])
+        // Offsets that shift the UTC instant into year 0000 or year 10000 must also be 400, never 500.
+        for (const shifted of ['0001-01-01T00:00:00+05:00', '9999-12-31T23:59:59-05:00']) {
+          const shiftedResponse = await list(
+            `collection=${CHECKOUT}&${parameter}=${encodeURIComponent(shifted)}`,
+          )
+          expect(shiftedResponse.status, `${parameter}=${shifted}`).toBe(400)
+          expect((shiftedResponse.body as ProblemBody).errors?.[0]?.path).toBe(`query.${parameter}`)
+        }
       }
       // The first year the store keeps is read, on both routes.
       expect(await between('0001-01-01', '0002-01-01')).toEqual([])

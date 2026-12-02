@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, inArray, lt, type SQL, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, type SQL, sql } from 'drizzle-orm'
 import type { AuditAction, AuditFilter, AuditPosition } from '../../domain/audit'
 import type { Principal } from '../../domain/auth/principal'
 import { newId } from '../../domain/ids'
@@ -82,8 +82,9 @@ export function auditConditions(where: AuditFilter): SQL {
   if (where.actions !== undefined) {
     conditions.push(inArray(auditEvents.action, [...where.actions]))
   }
-  if (where.from !== undefined) conditions.push(gte(auditEvents.ts, where.from))
-  if (where.to !== undefined) conditions.push(lt(auditEvents.ts, where.to))
+  if (where.from !== undefined)
+    conditions.push(sql`${auditEvents.ts} >= ${where.from}::timestamptz`)
+  if (where.to !== undefined) conditions.push(sql`${auditEvents.ts} < ${where.to}::timestamptz`)
   return and(...conditions) ?? sql`true`
 }
 

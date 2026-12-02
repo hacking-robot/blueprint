@@ -6,6 +6,7 @@ import {
   auditFilterIn,
   auditMayRepeat,
   auditPositionIn,
+  auditTimeIn,
   listAuditQuery,
   listAuditQueryShowing,
   storedTimeIn,
@@ -69,9 +70,9 @@ describe('the query of the audit log', () => {
       clientId: CLIENT,
       actors: ['my-pipeline', 'alice'],
       actions: ['document.deleted', 'document.moved'],
-      // A day counts from its midnight in UTC.
-      from: new Date('2026-11-29T00:00:00.000Z'),
-      to: new Date('2026-11-30T10:00:00.000Z'),
+      // A day counts from its midnight in UTC, normalised to microseconds for PostgreSQL.
+      from: '2026-11-29T00:00:00.000000Z',
+      to: '2026-11-30T10:00:00.000000Z',
     })
   })
 
@@ -81,12 +82,20 @@ describe('the query of the audit log', () => {
     expect(auditFilterIn(listAuditQuery.parse({}))).toEqual({})
   })
 
-  test('reads a day with an offset as the same instant', () => {
+  test('reads a day with an offset as the same instant, keeping microsecond precision', () => {
     const { from, to } = auditFilterIn(
-      listAuditQuery.parse({ from: '2026-12-01T20:00:00-05:00', to: '2026-12-03' }),
+      listAuditQuery.parse({
+        from: '2026-12-01T20:00:00.123456-05:00',
+        to: '2026-12-03',
+      }),
     )
-    expect(from?.toISOString()).toBe('2026-12-02T01:00:00.000Z')
-    expect(to?.toISOString()).toBe('2026-12-03T00:00:00.000Z')
+    expect(from).toBe('2026-12-02T01:00:00.123456Z')
+    expect(to).toBe('2026-12-03T00:00:00.000000Z')
+    // Offsets beyond ±15:59 normalise to UTC; pre-1970 and sub-microsecond inputs ceil cleanly.
+    expect(auditTimeIn('2026-11-29T10:00:00.123456+23:59')).toBe('2026-11-28T10:01:00.123456Z')
+    expect(auditTimeIn('0001-01-01T00:00:00.000001Z')).toBe('0001-01-01T00:00:00.000001Z')
+    expect(auditTimeIn('2026-11-29T23:59:59.9999991Z')).toBe('2026-11-30T00:00:00.000000Z')
+    expect(auditTimeIn('9999-12-31T23:59:59.9999991Z')).toBe('10000-01-01T00:00:00.000000Z')
   })
 
   test('may send actor and action more than once, and nothing else twice', () => {
@@ -138,7 +147,7 @@ describe('the query of the audit log', () => {
     expect(issuesOf({ actor: [] })).toHaveLength(1)
   })
 
-  test('refuses a time that is neither a day nor a date and a time, and the year 0000', () => {
+  test('refuses a time that is neither a day nor a date and a time, and years outside 0001..9999 in UTC', () => {
     for (const name of ['from', 'to']) {
       for (const value of [
         'yesterday',
@@ -146,6 +155,8 @@ describe('the query of the audit log', () => {
         '2026-11-29T10:00',
         '0000-01-01',
         '0000-01-01T00:00:00Z',
+        '0001-01-01T00:00:00+05:00',
+        '9999-12-31T23:59:59-05:00',
       ]) {
         const issues = issuesOf({ [name]: value })
         expect(issues, `${name}=${value}`).toHaveLength(1)
@@ -160,15 +171,20 @@ describe('the query of the audit log', () => {
       ['2026-11-30', '2026-11-29'],
       ['2026-11-29T10:00:00Z', '2026-11-29T10:00:00.000Z'],
       ['2026-11-29T10:00:00Z', '2026-11-29T05:00:00-05:00'],
+      ['2026-11-29T10:00:00.000200Z', '2026-11-29T10:00:00.000100Z'],
+      ['2026-11-29T10:00:00.000100Z', '2026-11-29T10:00:00.0001000Z'],
     ]) {
       const issues = issuesOf({ from, to })
       expect(issues, `${from} … ${to}`).toEqual([
         { path: ['to'], message: expect.stringContaining('is not after from') },
       ])
     }
-    // A millisecond apart is a range, as is a day boundary.
+    // A microsecond, millisecond or day apart is a range.
     expect(issuesOf({ from: '2026-11-29', to: '2026-11-30' })).toEqual([])
     expect(issuesOf({ from: '2026-11-29T10:00:00Z', to: '2026-11-29T10:00:00.001Z' })).toEqual([])
+    expect(
+      issuesOf({ from: '2026-11-29T10:00:00.000100Z', to: '2026-11-29T10:00:00.000200Z' }),
+    ).toEqual([])
     // One bound alone needs nothing.
     expect(issuesOf({ from: '2026-11-29' })).toEqual([])
     expect(issuesOf({ to: '2026-11-29' })).toEqual([])

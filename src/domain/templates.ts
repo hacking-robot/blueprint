@@ -31,6 +31,19 @@ export interface TemplateContext {
 const dayOf = (date: Date): string => date.toISOString().slice(0, 10)
 
 /**
+ * Valid slugs that YAML 1.2's core schema reads as null, a boolean or a number
+ * instead of text (for example `true`, `false`, `null`, `007`, `1.5`, `0x10`,
+ * `1e5`). Every character a slug may hold is in `[a-z0-9._-]`, so double quotes
+ * around one always read back as the exact slug.
+ */
+const YAML_NON_STRING_SLUG =
+  /^(?:null|true|false|0o[0-7]+|0x[0-9a-f]+|[0-9]+(?:\.[0-9]*)?(?:e-?[0-9]+)?)$/
+
+/** A slug written into YAML so the header reader always keeps it as text. */
+const yamlSlug = (actor: string): string =>
+  YAML_NON_STRING_SLUG.test(actor) ? `"${actor}"` : actor
+
+/**
  * The file: its header between the two fences, a blank line, and its body.
  * Each section of the body ends with a blank line, which separates it from the
  * next; after the last one that line is dropped, so that the file ends with
@@ -269,6 +282,7 @@ export function templateOf(type: DocumentType, context: TemplateContext): string
   if (!slug.safeParse(actor).success) {
     throw new Error(`The name "${actor}" of the caller is not a slug, so it cannot own a document`)
   }
+  const owner = yamlSlug(actor)
   const skeleton = SKELETONS[type]
   const header = [
     'schema_version: 1',
@@ -279,12 +293,12 @@ export function templateOf(type: DocumentType, context: TemplateContext): string
     ...(skeleton.stage
       ? ['stage: not-started']
       : ['# stage: implemented  # whether what the document describes is delivered']),
-    `owners: [${actor}]`,
+    `owners: [${owner}]`,
     // The authors come first among the hints, since who writes is one of them.
-    `# authors: [${actor}]  # the service adds the account that writes when the header names none`,
+    `# authors: [${owner}]  # the service adds the account that writes when the header names none`,
     ...COMMON_HINTS,
     ...skeleton.block.map((line) =>
-      line.replaceAll('{actor}', actor).replaceAll('{today}', dayOf(context.today)),
+      line.replaceAll('{actor}', owner).replaceAll('{today}', dayOf(context.today)),
     ),
   ]
   const body = [`# ${skeleton.title}`, '', ...skeleton.sections.flat()]

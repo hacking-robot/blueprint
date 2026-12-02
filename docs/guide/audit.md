@@ -494,4 +494,4 @@ Content-Type: application/problem+json
 }
 ```
 
-Also refused with `400`: a parameter the route does not read; an identifier of a document or of a client that is no UUID; an `action` that is not one of the eighteen, or an `actor` that is empty; the year `0000` in a time; a `limit` out of range; and a `cursor` that is not the `next_cursor` of an answer. A document, a client or an actor that does not exist is no error: the page is empty. A service client without the `admin` scope is answered `403`.
+Also refused with `400`: a parameter the route does not read; an identifier of a document or of a client that is no UUID; an `action` that is not one of the eighteen, or an `actor` that is empty; a time outside the years `0001` to `9999` in UTC; a `limit` out of range; and a `cursor` that is not the `next_cursor` of an answer. A document, a client or an actor that does not exist is no error: the page is empty. A service client without the `admin` scope is answered `403`.

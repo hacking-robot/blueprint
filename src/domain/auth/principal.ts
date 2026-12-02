@@ -1,5 +1,12 @@
 import { type Scope, scopes } from './scopes'
 
+/** Lowercase letters, digits and hyphens; a letter or a digit first; at most 63 characters. */
+export const CLIENT_NAME = /^[a-z0-9][a-z0-9-]{0,62}$/
+
+/** How a client name refusal explains the rule, shared by the API and the CLI script. */
+export const CLIENT_NAME_MESSAGE =
+  'must be lowercase letters, digits and hyphens, at most 63 characters'
+
 /** A person who signed in with an account of the configured list. */
 export interface HumanPrincipal {
   readonly kind: 'human'
