@@ -8,6 +8,7 @@ import type { Scope } from '../../src/domain/auth/scopes'
 import { cursorOf } from '../../src/domain/cursor'
 import { NOT_A_CURSOR } from '../../src/domain/listing'
 import { createAssetService } from '../../src/services/asset/service'
+import { createAuditService } from '../../src/services/audit/service'
 import { type AuthService, createAuthService } from '../../src/services/auth/service'
 import {
   type CollectionService,
@@ -313,6 +314,7 @@ describe('the listing and the folders against PostgreSQL and the object store', 
       }),
       jobs: createJobService({ database }),
       search: createSearchService({ database }),
+      audit: createAuditService({ database }),
       verifyPassword: (name, password) => name === 'alice' && password === 'alice-password',
       documentBytes: LIMIT,
       assetBytes: 25 * 1024 * 1024,

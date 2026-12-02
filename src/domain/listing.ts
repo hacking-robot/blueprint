@@ -89,8 +89,10 @@ function refusedByUnion(issue: UnionIssue): string {
  * values is listed. The parameter is read as it was sent: a schema that
  * changes what it reads loses the example the reference shows for it (found
  * while building R1.7), so `listingFilterIn` makes the values a list.
+ *
+ * Exported for the query of the audit log (R1.13), whose filters follow the same rule.
  */
-function anyOf<T extends z.ZodType>(value: T) {
+export function anyOf<T extends z.ZodType>(value: T) {
   return z.union([value, z.array(value).min(1).max(MAX_FILTER_VALUES)], {
     error: refusedByUnion,
   })

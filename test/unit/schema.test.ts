@@ -94,15 +94,22 @@ describe('the audit_events table', () => {
 
   test('is indexed for the queries the audit log answers', () => {
     expect(indexes.map((index) => index?.name).sort()).toEqual([
+      'audit_events_action_idx',
+      'audit_events_actor_idx',
       'audit_events_client_idx',
       'audit_events_document_idx',
       'audit_events_ts_idx',
     ])
-    const byDocument = indexes.find((index) => index?.name === 'audit_events_document_idx')
-    expect(byDocument?.columns.map((column) => (column as { name: string }).name)).toEqual([
-      'document_id',
-      'ts',
-    ])
+    const columnsOf = (name: string): string[] | undefined =>
+      indexes
+        .find((index) => index?.name === name)
+        ?.columns.map((column) => (column as { name: string }).name)
+    // Each filter of the log leads an index, and the time follows it: a page is read from the index in the order of the list.
+    expect(columnsOf('audit_events_document_idx')).toEqual(['document_id', 'ts'])
+    expect(columnsOf('audit_events_client_idx')).toEqual(['client_id', 'ts'])
+    expect(columnsOf('audit_events_actor_idx')).toEqual(['actor', 'ts'])
+    expect(columnsOf('audit_events_action_idx')).toEqual(['action', 'ts'])
+    expect(columnsOf('audit_events_ts_idx')).toEqual(['ts'])
     for (const index of indexes) expect(index?.unique).toBe(false)
   })
 })

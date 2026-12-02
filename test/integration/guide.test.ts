@@ -6,6 +6,7 @@ import { createApp } from '../../src/app'
 import { createPasswordVerifier } from '../../src/domain/auth/accounts'
 import { parseStoredPassword } from '../../src/domain/auth/passwords'
 import { createAssetService } from '../../src/services/asset/service'
+import { createAuditService } from '../../src/services/audit/service'
 import { createAuthService } from '../../src/services/auth/service'
 import { createCollectionService } from '../../src/services/collection/service'
 import { createDocumentService } from '../../src/services/document/service'
@@ -127,6 +128,7 @@ describe('the developer guide', () => {
             }),
             jobs: createJobService({ database: current.database }),
             search: createSearchService({ database: current.database }),
+            audit: createAuditService({ database: current.database }),
             documentBytes: DOCUMENT_BYTES,
             assetBytes: ASSET_BYTES,
             verifyPassword: account
@@ -160,6 +162,8 @@ describe('the developer guide', () => {
       expect(pages).toContain('docs/guide/links.md')
       expect(pages).toContain('docs/guide/assets.md')
       expect(pages).toContain('docs/guide/jobs.md')
+      expect(pages).toContain('docs/guide/templates.md')
+      expect(pages).toContain('docs/guide/audit.md')
       for (const [index, page] of pages.entries()) {
         values.clear()
         // A database of its own for each page: what one page creates is never in the answer of another.

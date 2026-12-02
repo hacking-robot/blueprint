@@ -9,6 +9,7 @@ import { createDeriveThread, type Derive } from '../../src/indexing/derive-threa
 import { deriveFile } from '../../src/indexing/pipeline'
 import { createWorker } from '../../src/indexing/worker'
 import { createAssetService } from '../../src/services/asset/service'
+import { createAuditService } from '../../src/services/audit/service'
 import { createAuthService } from '../../src/services/auth/service'
 import { createCollectionService } from '../../src/services/collection/service'
 import { createDocumentService, type DocumentService } from '../../src/services/document/service'
@@ -135,6 +136,7 @@ describe('link rewriting on read and document links against real stores', () => 
       }),
       jobs: createJobService({ database }),
       search: createSearchService({ database }),
+      audit: createAuditService({ database }),
       verifyPassword: (name, password) => name === 'alice' && password === 'alice-password',
       documentBytes: DOCUMENT_BYTES,
       assetBytes: ASSET_BYTES,

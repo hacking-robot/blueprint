@@ -16,6 +16,7 @@ import type { DocumentLinksView } from '../../src/domain/links'
 import { createDeriveThread, type Derive } from '../../src/indexing/derive-thread'
 import { createWorker } from '../../src/indexing/worker'
 import { createAssetService } from '../../src/services/asset/service'
+import { createAuditService } from '../../src/services/audit/service'
 import { createAuthService } from '../../src/services/auth/service'
 import { createCollectionService } from '../../src/services/collection/service'
 import { createDocumentService, type DocumentService } from '../../src/services/document/service'
@@ -160,6 +161,7 @@ describe('assets (PostgreSQL + RustFS + live worker)', () => {
       assets,
       jobs: createJobService({ database }),
       search: createSearchService({ database }),
+      audit: createAuditService({ database }),
       verifyPassword: (name, password) => name === 'alice' && password === 'alice-password',
       documentBytes: DOCUMENT_BYTES,
       assetBytes: ASSET_BYTES,
@@ -185,6 +187,7 @@ describe('assets (PostgreSQL + RustFS + live worker)', () => {
       }),
       jobs: createJobService({ database }),
       search: createSearchService({ database }),
+      audit: createAuditService({ database }),
       verifyPassword: (name, password) => name === 'alice' && password === 'alice-password',
       documentBytes: 1024,
       assetBytes: smallAssetBytes,
@@ -1157,6 +1160,7 @@ describe('assets (PostgreSQL + RustFS + live worker)', () => {
       assets: countedAssets,
       jobs: createJobService({ database: counted }),
       search: createSearchService({ database: counted }),
+      audit: createAuditService({ database: counted }),
       verifyPassword: (name, password) => name === 'alice' && password === 'alice-password',
       documentBytes: DOCUMENT_BYTES,
       assetBytes: ASSET_BYTES,

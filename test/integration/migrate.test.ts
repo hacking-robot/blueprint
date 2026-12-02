@@ -261,11 +261,30 @@ describe('database migrations', () => {
         ['assets_pkey', true, false],
       ])
 
+      // The tenth migration gives the audit log an index for the actor and one for the action. Each index of the log leads with what a filter names and goes on with the time.
+      const auditIndexes = await pool.query(
+        "select indexname, indexdef from pg_indexes where tablename = 'audit_events' order by indexname",
+      )
+      expect(
+        auditIndexes.rows.map((row) => [
+          row.indexname,
+          /\((actor|action|client_id|document_id), ts\)/i.exec(row.indexdef)?.[1]?.toLowerCase() ??
+            null,
+        ]),
+      ).toEqual([
+        ['audit_events_action_idx', 'action'],
+        ['audit_events_actor_idx', 'actor'],
+        ['audit_events_client_idx', 'client_id'],
+        ['audit_events_document_idx', 'document_id'],
+        ['audit_events_pkey', null],
+        ['audit_events_ts_idx', null],
+      ])
+
       const applied = () =>
         pool.query('select hash from drizzle.__drizzle_migrations order by id').then((r) => r.rows)
-      expect(await applied()).toHaveLength(9)
+      expect(await applied()).toHaveLength(10)
       await runMigrations(pool)
-      expect(await applied()).toHaveLength(9)
+      expect(await applied()).toHaveLength(10)
     } finally {
       await pool.end()
       await container.stop()
@@ -351,9 +370,9 @@ describe('database migrations', () => {
       // Once more, nothing happens.
       const applied = () =>
         pool.query('select hash from drizzle.__drizzle_migrations order by id').then((r) => r.rows)
-      expect(await applied()).toHaveLength(9)
+      expect(await applied()).toHaveLength(10)
       await runMigrations(pool)
-      expect(await applied()).toHaveLength(9)
+      expect(await applied()).toHaveLength(10)
     } finally {
       rmSync(earlier, { recursive: true, force: true })
       await pool.end()
@@ -439,9 +458,9 @@ describe('database migrations', () => {
       }
       const applied = () =>
         pool.query('select hash from drizzle.__drizzle_migrations order by id').then((r) => r.rows)
-      expect(await applied()).toHaveLength(9)
+      expect(await applied()).toHaveLength(10)
       await runMigrations(pool)
-      expect(await applied()).toHaveLength(9)
+      expect(await applied()).toHaveLength(10)
     } finally {
       rmSync(earlier, { recursive: true, force: true })
       await pool.end()

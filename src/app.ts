@@ -14,6 +14,7 @@ import { SERVICE_VERSION } from './domain/service'
 import { requestLogging } from './obs/http'
 import type { Logger } from './obs/logger'
 import { assetRoutes } from './routes/assets'
+import { auditRoutes } from './routes/audit'
 import { authenticate, type PasswordVerifier } from './routes/auth'
 import { clientRoutes } from './routes/clients'
 import { collectionRoutes } from './routes/collections'
@@ -22,9 +23,11 @@ import { jobRoutes } from './routes/jobs'
 import { metaRoutes } from './routes/meta'
 import { internalProblem, jsonContent, securitySchemes } from './routes/openapi'
 import { searchRoutes } from './routes/search'
+import { templateRoutes } from './routes/templates'
 import { bodyWithin } from './routes/validation'
 import { whoamiRoute } from './routes/whoami'
 import type { AssetService } from './services/asset/service'
+import type { AuditService } from './services/audit/service'
 import type { AuthService } from './services/auth/service'
 import type { CollectionService } from './services/collection/service'
 import type { DocumentService } from './services/document/service'
@@ -74,6 +77,7 @@ export interface AppDeps {
   assets: AssetService
   jobs: JobService
   search: SearchService
+  audit: AuditService
   verifyPassword: PasswordVerifier
   /** The most the file of a document may be, in bytes. The limit of a non-asset request body follows from it. */
   documentBytes: number
@@ -85,6 +89,8 @@ export interface AppDeps {
   requestTimeoutMs?: number
   /** Defaults to `ASSET_BODY_TIMEOUT_MS`. Tests pass a longer one than `requestTimeoutMs`. */
   assetBodyTimeoutMs?: number
+  /** The day a template dates an ADR and an RFC with. Defaults to the clock. Tests pass the day of the examples. */
+  today?: () => Date
 }
 
 export function createApp(deps: AppDeps): Hono<AppEnv> {
@@ -171,10 +177,12 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
   app.route('/', whoamiRoute())
   app.route('/', clientRoutes({ auth: deps.auth }))
   app.route('/', collectionRoutes({ collections: deps.collections }))
+  app.route('/', templateRoutes({ today: deps.today }))
   app.route('/', documentRoutes({ documents: deps.documents }))
   app.route('/', assetRoutes({ assets: deps.assets, assetBytes: deps.assetBytes }))
   app.route('/', jobRoutes({ jobs: deps.jobs }))
   app.route('/', searchRoutes({ search: deps.search }))
+  app.route('/', auditRoutes({ audit: deps.audit }))
 
   app.onError((error, c) => {
     const problem = toProblem(error)

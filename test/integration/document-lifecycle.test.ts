@@ -5,6 +5,7 @@ import { createApp } from '../../src/app'
 import type { Principal } from '../../src/domain/auth/principal'
 import { readFile } from '../../src/markdown/header'
 import { createAssetService } from '../../src/services/asset/service'
+import { createAuditService } from '../../src/services/audit/service'
 import { type AuthService, createAuthService } from '../../src/services/auth/service'
 import {
   type CollectionService,
@@ -174,6 +175,7 @@ describe('moving, deleting and restoring a document against PostgreSQL and the o
       }),
       jobs: createJobService({ database }),
       search: createSearchService({ database }),
+      audit: createAuditService({ database }),
       verifyPassword: (name, password) =>
         (name === 'alice' && password === 'alice-password') ||
         (name === 'bob' && password === 'bob-password'),

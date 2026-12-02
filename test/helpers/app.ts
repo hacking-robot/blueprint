@@ -3,6 +3,7 @@ import type { AppDeps } from '../../src/app'
 import { createApp } from '../../src/app'
 import type { Readiness, ReadinessReport } from '../../src/storage/readiness'
 import { fakeAssetService } from './asset'
+import { fakeAuditService } from './audit'
 import { fakeAuthService } from './auth'
 import { fakeCollectionService } from './collection'
 import { fakeDocumentService } from './document'
@@ -63,6 +64,9 @@ export const ASSET_BYTES = 25 * 1024 * 1024
 /** For how long a deleted document or asset can be restored in the tests: the default of the service (`RETENTION_DELETED_DAYS`). */
 export const RETENTION_DELETED_DAYS = 30
 
+/** The day the tests date a template with: the day of the story of the examples, on which the template of the reference is dated. */
+export const TODAY = new Date('2026-11-29T10:15:30Z')
+
 export function createTestApp(overrides: Partial<AppDeps> = {}) {
   const auth = fakeAuthService()
   const collections = fakeCollectionService()
@@ -70,6 +74,7 @@ export function createTestApp(overrides: Partial<AppDeps> = {}) {
   const assets = fakeAssetService({ assetBytes: overrides.assetBytes ?? ASSET_BYTES })
   const jobs = fakeJobService()
   const search = fakeSearchService()
+  const audit = fakeAuditService()
   const passwords: Record<string, string> = HUMANS
   const verifyPassword = (name: string, password: string) => passwords[name] === password
   const app = createApp({
@@ -82,11 +87,13 @@ export function createTestApp(overrides: Partial<AppDeps> = {}) {
     assets: assets.service,
     jobs: jobs.service,
     search: search.service,
+    audit: audit.service,
     verifyPassword,
     documentBytes: DOCUMENT_BYTES,
     assetBytes: ASSET_BYTES,
     publicBaseUrl: PUBLIC_BASE_URL,
+    today: () => TODAY,
     ...overrides,
   })
-  return { app, auth, collections, documents, assets, jobs, search, verifyPassword }
+  return { app, auth, collections, documents, assets, jobs, search, audit, verifyPassword }
 }

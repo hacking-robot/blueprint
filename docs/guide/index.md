@@ -15,6 +15,8 @@ The pages are written with the code they describe, in the repository, and they c
 | [Links and link rewriting](links.md) | Reading outgoing links of a document and rewriting resolved internal links in place on read (`links=resolved`), live target checks when a target is deleted, and freshness |
 | [Assets](assets.md) | Uploading one or more files attached to a document, byte-first type detection and refusal of executables/HTML, safe download headers and sandboxing for SVG, replacing and downloading versions, soft-deleting and restoring, and asset link rewriting |
 | [Jobs and the index](jobs.md) | What the worker does with the job every write makes: a document from `pending` to `indexed`, a job that is dead with its last error, putting it back on the queue, the pages of the list, and the queue in `/readyz` |
+| [Templates](templates.md) | Starting a document from the template of its type: reading the six skeletons, what each leaves out and why, a document made from one, and the day an ADR and an RFC are dated with |
+| [The audit log](audit.md) | Who did what, when: the events of a document, of a client, of an actor, of an action and of a time range, what an event says, and the pages of the list |
 | [Move, rename, delete and restore](lifecycle.md) | A document keeps its id: renaming it and moving it to another folder or collection, with every former path still resolving to it; what a deletion keeps, for how long a document can be restored, and what happens when its path was taken meanwhile |
 
 Still to come in release R1: credentials and scopes in depth; the header field by field; errors and what to do about them; how to generate a typed client from the OpenAPI document.

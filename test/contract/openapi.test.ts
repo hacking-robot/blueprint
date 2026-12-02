@@ -309,7 +309,7 @@ describe('the reference', () => {
       }
     }
     // Every operation with an example of its answer: a 204 is its own example and adds none.
-    expect(checked).toBe(35)
+    expect(checked).toBe(37)
   })
 
   test('answers the multipart example of replacing an asset with the shape of the answer', async () => {

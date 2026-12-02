@@ -6,6 +6,7 @@ import type { Principal } from '../../src/domain/auth/principal'
 import { cursorOf } from '../../src/domain/cursor'
 import { etagOf } from '../../src/domain/documents'
 import { createAssetService } from '../../src/services/asset/service'
+import { createAuditService } from '../../src/services/audit/service'
 import { type AuthService, createAuthService } from '../../src/services/auth/service'
 import {
   type CollectionService,
@@ -193,6 +194,7 @@ describe('the writes on a document against PostgreSQL and the object store', () 
       }),
       jobs: createJobService({ database }),
       search: createSearchService({ database }),
+      audit: createAuditService({ database }),
       verifyPassword: (name, password) =>
         (name === 'alice' && password === 'alice-password') ||
         (name === 'bob' && password === 'bob-password'),

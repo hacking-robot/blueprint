@@ -6,6 +6,7 @@ import type { Principal } from '../../src/domain/auth/principal'
 import { etagOf, type NewDocument } from '../../src/domain/documents'
 import { Problem } from '../../src/domain/problems'
 import { createAssetService } from '../../src/services/asset/service'
+import { createAuditService } from '../../src/services/audit/service'
 import { type AuthService, createAuthService } from '../../src/services/auth/service'
 import {
   type CollectionService,
@@ -144,6 +145,7 @@ describe('documents against PostgreSQL and the object store', () => {
       }),
       jobs: createJobService({ database }),
       search: createSearchService({ database }),
+      audit: createAuditService({ database }),
       verifyPassword: (name, password) => name === 'alice' && password === 'alice-password',
       documentBytes,
       assetBytes: ASSET_BYTES,

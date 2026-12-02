@@ -15,6 +15,7 @@ import {
 import { deriveFile } from '../../src/indexing/pipeline'
 import { createWorker, type Worker, type WorkerDependencies } from '../../src/indexing/worker'
 import { createAssetService } from '../../src/services/asset/service'
+import { createAuditService } from '../../src/services/audit/service'
 import { createAuthService } from '../../src/services/auth/service'
 import { createCollectionService } from '../../src/services/collection/service'
 import { createDocumentService, type DocumentService } from '../../src/services/document/service'
@@ -343,6 +344,7 @@ beforeAll(async () => {
     }),
     jobs: createJobService({ database }),
     search: createSearchService({ database }),
+    audit: createAuditService({ database }),
     verifyPassword: (name, password) => name === 'alice' && password === 'alice-password',
     documentBytes: LIMIT,
     assetBytes: 25 * 1024 * 1024,
@@ -2404,6 +2406,7 @@ describe('the jobs as administrators see them, and readiness', () => {
       }),
       jobs: createJobService({ database }),
       search: createSearchService({ database }),
+      audit: createAuditService({ database }),
       verifyPassword: (name, password) => name === 'alice' && password === 'alice-password',
       documentBytes: LIMIT,
       assetBytes: 25 * 1024 * 1024,

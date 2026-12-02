@@ -1,8 +1,10 @@
 import { resolver } from 'hono-openapi'
 import { z } from 'zod'
+import { auditCursorAfter } from '../domain/audit'
 import { cursorOf } from '../domain/cursor'
 import { MAX_JOB_ATTEMPTS } from '../domain/jobs'
 import { checkedAgainst, requestExample } from '../domain/reference'
+import { templateOf } from '../domain/templates'
 import { withHeaderFields } from '../markdown/header'
 import { sha256Hex } from '../storage/blob/keys'
 
@@ -110,6 +112,8 @@ function stamped(file: string, written: { updated: string; revision: number }): 
 
 /** The document of the examples: its id, and the times of its writes. */
 const DOCUMENT_ID = '01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a'
+/** The id of the client of the examples. It is a UUIDv7, which carries the time of its creation. */
+const CLIENT_ID = '01a228b1-6888-7e41-9a6b-8f2d4c1e9b7a'
 /** The asset of the examples: a small SVG diagram attached to the document of the examples. */
 const ASSET_ID = '01a228c5-7100-7e41-9a6b-3c4d5e6f7a8b'
 const ASSET_CREATED_AT = '2026-11-29T19:26:00.000Z'
@@ -370,7 +374,7 @@ const DEAD_JOB = {
 export const EXAMPLES = {
   /** A client that exists in the examples. Its id is a UUIDv7, which carries the time of its creation. */
   client: {
-    id: '01a228b1-6888-7e41-9a6b-8f2d4c1e9b7a',
+    id: CLIENT_ID,
     name: 'my-pipeline',
     scopes: ['docs:read', 'docs:write'],
     created_at: '2026-11-29T19:04:05.000Z',
@@ -591,6 +595,80 @@ export const EXAMPLES = {
   },
   /** A reference to the document of the examples, as a header writes a path. */
   reference: '/applications/checkout/prd/checkout-v2.md',
+  /**
+   * The template of a PRD, as the account alice reads it on the day of the
+   * examples: a caller is the owner of the document a template starts, and a
+   * template is dated with the day it is read (FR-H11).
+   */
+  templates: {
+    type: 'prd' as const,
+    prd: templateOf('prd', { actor: 'alice', today: new Date('2026-11-29T10:15:30Z') }),
+  },
+  /**
+   * A page of the audit log: the two writes that changed the document of the
+   * examples after its creation, as the client of the examples made them, in
+   * the order of the list. Every filter is sent, and they leave these two
+   * alone. The cursor names a time above every event of the examples, so that
+   * the page starts with the newest.
+   */
+  auditList: {
+    request: {
+      document: DOCUMENT_ID,
+      client: CLIENT_ID,
+      actor: 'my-pipeline',
+      action: ['document.updated', 'document.moved'],
+      from: '2026-11-29',
+      to: '2026-11-30',
+      limit: 20,
+      cursor: auditCursorAfter({
+        ts: '2026-11-30T00:00:00.000000Z',
+        id: 'ffffffff-7e41-9a6b-8f2d-ffffffffffff',
+      }),
+    },
+    answer: {
+      events: [
+        {
+          id: '01a228d2-b3f8-7e41-9a6b-9a0b1c2d3e4f',
+          ts: CHANGED_AT,
+          client_id: CLIENT_ID,
+          actor: 'my-pipeline',
+          action: 'document.updated',
+          document_id: DOCUMENT_ID,
+          revision: 3,
+          request_id: '8d2e4f60-7a1b-4c3d-9e5f-102132435465',
+          detail: {
+            kind: 'header',
+            from_revision: 2,
+            revision: 3,
+            change_note: 'Retries belong to the next milestone',
+            authors: ['my-pipeline'],
+            ...versionOf(DOCUMENT_CONTENT_CHANGED),
+            fields: ['milestone', 'tags'],
+          },
+        },
+        {
+          // Its id is a UUIDv7, which carries the time of the write that made it.
+          id: '01a228ca-3c00-7e41-9a6b-8c9d0e1f2a3b',
+          ts: REPLACED_AT,
+          client_id: CLIENT_ID,
+          actor: 'my-pipeline',
+          action: 'document.updated',
+          document_id: DOCUMENT_ID,
+          revision: 2,
+          request_id: 'c4d5e6f7-8a9b-4c0d-8e1f-a2b3c4d5e6f7',
+          detail: {
+            kind: 'content',
+            from_revision: 1,
+            revision: 2,
+            change_note: 'Add the retry of a failed reconciliation',
+            authors: ['my-pipeline'],
+            ...versionOf(DOCUMENT_CONTENT_REPLACED),
+          },
+        },
+      ],
+      next_cursor: null,
+    },
+  },
   /**
    * A page of the listing: every filter the table of the portal sends, the
    * count, and ten documents a page. The cursor is the one a page ends with

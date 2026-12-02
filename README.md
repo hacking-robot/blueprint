@@ -49,8 +49,9 @@ and `bun run compose:down` removes the containers and keeps their volumes.
   [collections](docs/guide/collections.md), [documents](docs/guide/documents.md),
   [versions](docs/guide/versions.md), [listing](docs/guide/listing.md),
   [search](docs/guide/search.md), [links](docs/guide/links.md),
-  [assets](docs/guide/assets.md), [lifecycle](docs/guide/lifecycle.md) and
-  [jobs](docs/guide/jobs.md).
+  [assets](docs/guide/assets.md), [lifecycle](docs/guide/lifecycle.md),
+  [jobs](docs/guide/jobs.md), [templates](docs/guide/templates.md) and
+  [the audit log](docs/guide/audit.md).
 - [The user manual](docs/manual/index.md) is for the people who use the portal.
   It is written with the portal, screen by screen.
 - The API reference describes every operation with an example of a request and

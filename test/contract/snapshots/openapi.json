@@ -5234,6 +5234,138 @@
           "count"
         ],
         "additionalProperties": false
+      },
+      "AuditEvent": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+            "description": "The identifier of the event."
+          },
+          "ts": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+            "description": "When it happened, by the clock of the database: the moment the write that made the event began."
+          },
+          "client_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The service client that acted. Null for a human account, which has none."
+          },
+          "actor": {
+            "type": "string",
+            "description": "The name of the account or of the service client that acted."
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "collection.created",
+              "collection.updated",
+              "collection.archived",
+              "client.created",
+              "client.revoked",
+              "document.created",
+              "document.updated",
+              "document.moved",
+              "document.reverted",
+              "document.deleted",
+              "document.restored",
+              "document.approval_refused",
+              "asset.created",
+              "asset.updated",
+              "asset.renamed",
+              "asset.deleted",
+              "asset.restored",
+              "job.retried"
+            ],
+            "description": "What was done."
+          },
+          "document_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The document the event is about. Null when it is about none: a collection, a client or a job."
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The revision the document was at after the write. Null when the event is about no revision."
+          },
+          "request_id": {
+            "type": "string",
+            "description": "The identifier of the request that made the event, as its answer carried in X-Request-Id."
+          },
+          "detail": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {},
+            "description": "What the event says of itself, which depends on its action: the path of a document, the fields of its header that changed, a change of status as `status: { from, to }`, who approved and when, the name of an asset, the error a job died of."
+          }
+        },
+        "required": [
+          "id",
+          "ts",
+          "client_id",
+          "actor",
+          "action",
+          "document_id",
+          "revision",
+          "request_id",
+          "detail"
+        ],
+        "additionalProperties": false
+      },
+      "AuditList": {
+        "type": "object",
+        "properties": {
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AuditEvent"
+            },
+            "description": "The events of this page, the newest first."
+          },
+          "next_cursor": {
+            "description": "What to send as cursor for the page after, when more events follow. Null after the last.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "events",
+          "next_cursor"
+        ],
+        "additionalProperties": false
       }
     }
   },
@@ -6367,6 +6499,98 @@
               "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
               "examples": [
                 "checkout"
+              ]
+            },
+            "required": true
+          }
+        ]
+      }
+    },
+    "/v1/templates/{type}": {
+      "get": {
+        "operationId": "getV1TemplatesByType",
+        "summary": "Read the template of a document type",
+        "description": "The skeleton of a document of the type, as a Markdown file whose header the service accepts as it is (FR-H11). The types are prd, architecture, adr, rfc, runbook and guide. The caller is the owner of the document, and its decision maker for an ADR; an ADR and an RFC are dated with the day of the read. The collection is left out, since it is read from the path of the document, and the service adds the caller to the authors when the header names none. The optional fields of the header stand in it as comments: each is a valid line once its # is taken off. Send the file back as the content of POST /v1/documents, changed as the document needs. A service client needs the docs:read scope.",
+        "tags": [
+          "Templates"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The template, as text. The example is the template of a PRD as an account called alice reads it on 2026-11-29.",
+            "content": {
+              "text/markdown": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "---\nschema_version: 1\ntitle: \"Untitled PRD\"\ntype: prd\nstatus: draft\nstage: not-started\nowners: [alice]\n# authors: [alice]  # the service adds the account that writes when the header names none\n# collection: applications/checkout  # read from the path of the document when it is left out\n# reviewers: [bob]\n# tags: [checkout, payments]\n# labels:\n#   team: payments\n# classification: internal\n# language: en\n# milestone: \"v2\"\n# summary: >-\n#   One paragraph that says what the document is about.\n# links:\n#   - { url: \"https://github.com/acme/checkout\", title: Repository, type: repo }\n# related:\n#   - /applications/checkout/architecture.md\n# supersedes:\n#   - /applications/checkout/prd/checkout-v1.md\n# superseded_by: /applications/checkout/prd/checkout-v3.md  # required once the status is superseded\n# The service stamps id, created, updated and revision, and approved_by and approved_at once a person approves.\n# It keeps the aliases of a document that was renamed. Leave all of them out.\nprd:\n  priority: P2\n  # initiative: initiatives/psd2\n  # applications: [applications/checkout]\n  # infrastructure: [infrastructure/kafka]\n  # stakeholders: [finance]\n---\n\n# Untitled PRD\n\n## Problem\n\n*What is wrong today, and for whom.*\n\n## Goals and non-goals\n\n*What this document asks for, and what it leaves out on purpose.*\n\n## Requirements\n\n*What must be true of whatever is built.*\n\n## Success metrics\n\n*How it will be known that the problem is solved.*\n\n## Open questions\n\n*What is not decided yet, and who decides it.*\n"
+              }
+            }
+          },
+          "400": {
+            "description": "The type is not one of the six document types.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or credentials that are not recognised.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is valid, but is not allowed to use this route.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "type",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "prd",
+                "architecture",
+                "adr",
+                "rfc",
+                "runbook",
+                "guide"
+              ],
+              "examples": [
+                "prd"
               ]
             },
             "required": true
@@ -11811,6 +12035,318 @@
               ]
             },
             "description": "true for the answer to say how many documents match the query and filters, across all pages."
+          }
+        ]
+      }
+    },
+    "/v1/audit": {
+      "get": {
+        "operationId": "getV1Audit",
+        "summary": "List audit events",
+        "description": "Who did what, when (FR-U3, FR-U4): one page of the events of every write, the newest first. An event carries the account or the service client that acted, the action, the document it is about and the revision the write left it at, the identifier of the request, and a detail that depends on the action. A change of status is in the detail as status: { from, to }, with who approved and when. Filter by document, by client, by actor, by action and by time range: from is in the range and to is not, and a day counts from its midnight in UTC. Across two filters an event must meet both; within actor or action, which may be sent more than once, any of the values. A page holds 50 events unless limit says otherwise, 200 at most. When more follow, next_cursor is what to send as cursor for the page after, in the same order: the page starts after the last event of this one. The events of a document that is deleted stay, and its deletion is among them. A service client needs the admin scope.",
+        "tags": [
+          "Audit"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of events. The example holds the two events of the document of the examples that are changes of it, as the client of the examples made them.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditList"
+                },
+                "example": {
+                  "events": [
+                    {
+                      "id": "01a228d2-b3f8-7e41-9a6b-9a0b1c2d3e4f",
+                      "ts": "2026-11-29T19:40:27.000Z",
+                      "client_id": "01a228b1-6888-7e41-9a6b-8f2d4c1e9b7a",
+                      "actor": "my-pipeline",
+                      "action": "document.updated",
+                      "document_id": "01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a",
+                      "revision": 3,
+                      "request_id": "8d2e4f60-7a1b-4c3d-9e5f-102132435465",
+                      "detail": {
+                        "kind": "header",
+                        "from_revision": 2,
+                        "revision": 3,
+                        "change_note": "Retries belong to the next milestone",
+                        "authors": [
+                          "my-pipeline"
+                        ],
+                        "sha256": "0aea90db36f60f0b25818f20e5771b7200046bec9cdcddddf71576a79983a432",
+                        "size_bytes": 1151,
+                        "fields": [
+                          "milestone",
+                          "tags"
+                        ]
+                      }
+                    },
+                    {
+                      "id": "01a228ca-3c00-7e41-9a6b-8c9d0e1f2a3b",
+                      "ts": "2026-11-29T19:31:12.000Z",
+                      "client_id": "01a228b1-6888-7e41-9a6b-8f2d4c1e9b7a",
+                      "actor": "my-pipeline",
+                      "action": "document.updated",
+                      "document_id": "01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a",
+                      "revision": 2,
+                      "request_id": "c4d5e6f7-8a9b-4c0d-8e1f-a2b3c4d5e6f7",
+                      "detail": {
+                        "kind": "content",
+                        "from_revision": 1,
+                        "revision": 2,
+                        "change_note": "Add the retry of a failed reconciliation",
+                        "authors": [
+                          "my-pipeline"
+                        ],
+                        "sha256": "05f4c5b8ed54f15bc3c466b08b727afc7d0a800416ce7ee33dadbd8ed533dbab",
+                        "size_bytes": 1138
+                      }
+                    }
+                  ],
+                  "next_cursor": null
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The query does not match the schema, a parameter was sent more than once, to is not after from, or the cursor is not one this service gave.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or credentials that are not recognised.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is valid, but is not allowed to use this route.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "in": "query",
+            "name": "document",
+            "schema": {
+              "examples": [
+                "01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a"
+              ],
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "description": "Only the events about one document, by its id: its activity, with its deletions and its restorations."
+          },
+          {
+            "in": "query",
+            "name": "client",
+            "schema": {
+              "examples": [
+                "01a228b1-6888-7e41-9a6b-8f2d4c1e9b7a"
+              ],
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "description": "Only the events of one service client, by its id. A human account has no client: name it in actor."
+          },
+          {
+            "in": "query",
+            "name": "actor",
+            "schema": {
+              "examples": [
+                "my-pipeline"
+              ],
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                {
+                  "minItems": 1,
+                  "maxItems": 50,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  }
+                }
+              ]
+            },
+            "description": "Only the events of the account or of the service client with this name, as an event shows it. Sent more than once, any of them."
+          },
+          {
+            "in": "query",
+            "name": "action",
+            "schema": {
+              "examples": [
+                [
+                  "document.updated",
+                  "document.moved"
+                ]
+              ],
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "collection.created",
+                    "collection.updated",
+                    "collection.archived",
+                    "client.created",
+                    "client.revoked",
+                    "document.created",
+                    "document.updated",
+                    "document.moved",
+                    "document.reverted",
+                    "document.deleted",
+                    "document.restored",
+                    "document.approval_refused",
+                    "asset.created",
+                    "asset.updated",
+                    "asset.renamed",
+                    "asset.deleted",
+                    "asset.restored",
+                    "job.retried"
+                  ]
+                },
+                {
+                  "minItems": 1,
+                  "maxItems": 50,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "collection.created",
+                      "collection.updated",
+                      "collection.archived",
+                      "client.created",
+                      "client.revoked",
+                      "document.created",
+                      "document.updated",
+                      "document.moved",
+                      "document.reverted",
+                      "document.deleted",
+                      "document.restored",
+                      "document.approval_refused",
+                      "asset.created",
+                      "asset.updated",
+                      "asset.renamed",
+                      "asset.deleted",
+                      "asset.restored",
+                      "job.retried"
+                    ]
+                  }
+                }
+              ]
+            },
+            "description": "Only the events of this kind. Sent more than once, any of them."
+          },
+          {
+            "in": "query",
+            "name": "from",
+            "schema": {
+              "examples": [
+                "2026-11-29"
+              ],
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date",
+                  "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                },
+                {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                }
+              ]
+            },
+            "description": "Events at this time or after it. A day counts from its midnight in UTC."
+          },
+          {
+            "in": "query",
+            "name": "to",
+            "schema": {
+              "examples": [
+                "2026-11-30"
+              ],
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date",
+                  "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                },
+                {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                }
+              ]
+            },
+            "description": "Events before this time, which is left out of the range. A day stops at its midnight in UTC."
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "examples": [
+                20
+              ],
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            },
+            "description": "How many events to return. 50 when left out; 200 at most."
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "examples": [
+                "eyJ0cyI6IjIwMjYtMTEtMzBUMDA6MDA6MDAuMDAwMDAwWiIsImlkIjoiZmZmZmZmZmYtN2U0MS05YTZiLThmMmQtZmZmZmZmZmZmZmZmIn0"
+              ],
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "description": "Where a page ended, as the answer gave it in next_cursor. The next page starts after the last event of that one. A first page sends none."
           }
         ]
       }

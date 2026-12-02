@@ -19,6 +19,7 @@ import {
 import { createDeriveThread, type Derive } from '../../src/indexing/derive-thread'
 import { createWorker, type Worker } from '../../src/indexing/worker'
 import { createAssetService } from '../../src/services/asset/service'
+import { createAuditService } from '../../src/services/audit/service'
 import { type AuthService, createAuthService } from '../../src/services/auth/service'
 import {
   type CollectionService,
@@ -272,6 +273,7 @@ describe('keyword search against PostgreSQL, RustFS and the worker (R1.10)', () 
       }),
       jobs: createJobService({ database }),
       search: createSearchService({ database }),
+      audit: createAuditService({ database }),
       verifyPassword: (name, password) => name === 'alice' && password === 'alice-password',
       documentBytes: LIMIT,
       assetBytes: 25 * 1024 * 1024,

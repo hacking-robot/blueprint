@@ -1,5 +1,6 @@
 import { fileTypeFromBuffer } from 'file-type'
 import type { Logger } from 'pino'
+import type { AuditAction } from '../../domain/audit'
 import type { Principal } from '../../domain/auth/principal'
 import { cursorOf, valueInCursor } from '../../domain/cursor'
 import {
@@ -810,7 +811,8 @@ export function createDocumentService(deps: DocumentDependencies): DocumentServi
       content: Uint8Array
       warnings: readonly HeaderIssue[]
       changeNote?: string
-      event: { action: string; detail: AuditDetail }
+      // One of the actions the audit log records: the type keeps a new one to the list.
+      event: { action: AuditAction; detail: AuditDetail }
     },
     move?: { path: string; collectionId: string },
   ): Promise<WrittenDocument> => {

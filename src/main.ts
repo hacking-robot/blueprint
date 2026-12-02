@@ -8,6 +8,7 @@ import { createDeriveThread, type Derive } from './indexing/derive-thread'
 import { createWorker, type Worker, type WorkerSummary } from './indexing/worker'
 import { createLogger, type Logger } from './obs/logger'
 import { createAssetService } from './services/asset/service'
+import { createAuditService } from './services/audit/service'
 import { createAuthService } from './services/auth/service'
 import { createCollectionService } from './services/collection/service'
 import { createDocumentService } from './services/document/service'
@@ -212,6 +213,7 @@ async function main(): Promise<void> {
     assets,
     jobs: createJobService({ database }),
     search: createSearchService({ database }),
+    audit: createAuditService({ database }),
     verifyPassword,
     documentBytes: config.limits.documentBytes,
     assetBytes: config.limits.assetBytes,
