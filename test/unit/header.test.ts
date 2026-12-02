@@ -1,12 +1,12 @@
 import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
+import { findHeader, MAX_HEADER_BYTES } from '@blueprint/schemas'
 import {
   type HeaderContext,
   type HeaderIssue,
   processMarkdownHeader,
   type StoredHeader,
 } from '../../src/markdown/header'
-import { findHeader, MAX_HEADER_BYTES } from '../../src/markdown/header/frontmatter'
 import { PARAGRAPH_WINDOW_BYTES } from '../../src/markdown/parse'
 import {
   afterHeader,

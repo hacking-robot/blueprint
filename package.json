@@ -3,10 +3,13 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
   "scripts": {
     "dev": "docker compose --profile app up --build",
     "start": "bun src/main.ts",
-    "typecheck": "bun check",
+    "typecheck": "bun check && bun check --project packages/schemas/tsconfig.json",
     "lint": "biome check .",
     "format": "biome check --write .",
     "test": "bun test",
@@ -28,6 +31,7 @@
     "@aws-sdk/client-s3": "3.1179.0",
     "@aws-sdk/lib-storage": "3.1179.0",
     "@aws-sdk/s3-request-presigner": "3.1179.0",
+    "@blueprint/schemas": "workspace:*",
     "@hono/otel": "1.4.1",
     "@hono/standard-validator": "0.4.1",
     "@mastra/core": "1.86.0",

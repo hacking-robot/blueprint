@@ -1,11 +1,11 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import type { CollectionKind } from '@blueprint/schemas'
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from '@testcontainers/postgresql'
 import { pino } from 'pino'
 import type { Principal } from '../../src/domain/auth/principal'
 import { addressOf, type CollectionView } from '../../src/domain/collections'
 import { Problem } from '../../src/domain/problems'
 import { type HeaderContext, processMarkdownHeader } from '../../src/markdown/header'
-import type { CollectionKind } from '../../src/markdown/header/schema'
 import { type AuthService, createAuthService } from '../../src/services/auth/service'
 import {
   type CollectionService,

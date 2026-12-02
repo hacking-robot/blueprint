@@ -9,6 +9,7 @@
         "@aws-sdk/client-s3": "3.1179.0",
         "@aws-sdk/lib-storage": "3.1179.0",
         "@aws-sdk/s3-request-presigner": "3.1179.0",
+        "@blueprint/schemas": "workspace:*",
         "@hono/otel": "1.4.1",
         "@hono/standard-validator": "0.4.1",
         "@mastra/core": "1.86.0",
@@ -48,6 +49,14 @@
         "drizzle-kit": "0.31.11",
         "pino-pretty": "13.2.0",
         "testcontainers": "12.2.2",
+      },
+    },
+    "packages/schemas": {
+      "name": "@blueprint/schemas",
+      "version": "0.0.0",
+      "dependencies": {
+        "yaml": "2.9.1",
+        "zod": "4.6.7",
       },
     },
   },
@@ -155,6 +164,8 @@
     "@biomejs/cli-win32-arm64": ["@biomejs/cli-win32-arm64@2.6.9", "", { "os": "win32", "cpu": "arm64" }, "sha512-4yvNG4nQGJsJA/PTVAt8IBFXvY6hXk4UdjtPlTf4QTMIjH7ysOwBew78bKThkRv1eyRwH2mGLIk4lAZp8tfAdw=="],
 
     "@biomejs/cli-win32-x64": ["@biomejs/cli-win32-x64@2.6.9", "", { "os": "win32", "cpu": "x64" }, "sha512-mwarNc4GEg5JknsRaJDyJDFr4kICD7snsGM8yYFOoIHimSU1ekWNbcZ44QDa6/30fUZC9077wbBpXE8fp03aug=="],
+
+    "@blueprint/schemas": ["@blueprint/schemas@workspace:packages/schemas"],
 
     "@borewit/text-codec": ["@borewit/text-codec@0.2.3", "", {}, "sha512-49CycTz1aAZmvFcwkeFyhud1HUmRIB5Tabf7ALV+VA4Iu85MTfz2cUwzPagMFAdVBvrWdkCxG67I30tUwwpKsw=="],
 

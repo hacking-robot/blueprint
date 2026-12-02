@@ -8,7 +8,7 @@ owners: [blueprint]
 authors: [david]
 created: 2026-11-29
 updated: 2026-12-02
-revision: 44
+revision: 45
 tags: [tasks, checklist, blueprint]
 classification: internal
 summary: >-
@@ -229,7 +229,8 @@ The second review of R1.9 fixed, on 2026-11-30, one fault that stood outside its
 ## R1 — Store, portal track
 
 - [x] **P0 Frontend stack chosen.** Bun, React and Mantine, on 2026-11-29.
-- [ ] **P1 `packages/schemas`.**
+- [x] **P1 `packages/schemas`.**
+  Built on 2026-12-02 as the Bun workspace package `@blueprint/schemas` (`packages/schemas/`), exporting the header Zod schemas, types and constants (`schema.ts`), issue types and cap (`issue.ts`), frontmatter byte scan (`frontmatter.ts`), YAML 1.2 reader and writable-field check (`yaml.ts`), and the pure synchronous header validator (`validate.ts`: `validateHeaderObject` and `validateMarkdownHeader`) covering every non-DB rule the API enforces (`__proto__`, `superseded_by`, approvals, service fields, NUL and lone-surrogate text checks, `x_` finite/safe-integer/depth rules, path-collection consistency, and Markdown layout/position rules). `src/markdown/header/` calls `@blueprint/schemas` directly and keeps only remark summary extraction, database reference checks, and server-side stamping/patching (`file.ts`, `stamp.ts`); all 25 internal import sites moved to `@blueprint/schemas`, `Dockerfile` copies `packages/schemas/package.json` before `bun install --frozen-lockfile --production`, `compose.yaml` mounts `./packages:/app/packages`, and `bun run typecheck` checks both the root project and a browser-only `packages/schemas/tsconfig.json` (`lib: ["ESNext", "DOM"]`, `types: []`). Verified: `Bun.build({ target: 'browser', format: 'esm' })` bundles cleanly with zero Node/Bun imports; 8 parity tests in `test/unit/shared-schemas.test.ts` (264 assertions) prove object, Markdown, and HTTP `POST /v1/documents` accept/refuse equivalence with identical issue lists; 1,486 tests pass (99.70% functions, 99.54% lines; `packages/schemas/src/**` 100% functions / 99.1–100% lines), `drizzle-kit check` passes, OpenAPI snapshot unchanged, and Docker image builds and resolves `@blueprint/schemas`. Not committed: the product owner pushes himself.
   Done when a header accepted by the portal is accepted by the API, and one refused by either is refused by both.
 - [ ] **P2 The API side of the portal.** `PORTAL_ENABLED`, `PORTAL_API_BASE_URL`, serving the files, `config.json`, the reserved paths, the build stage, and `bun run dev` starting the portal's dev server when the switch is on.
   Done when, with the switch off, `/` answers `404` and every API route is unchanged; with it on, `/` answers the portal and `/v1`, `/docs`, `/mcp`, `/healthz` and `/readyz` stay API routes; `config.json` carries the configured backend address; and one image serves a deployment with the portal and one without.

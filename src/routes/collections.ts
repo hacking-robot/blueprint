@@ -1,3 +1,4 @@
+import { collectionKindBySegment, collectionSegments, collectionSlug } from '@blueprint/schemas'
 import { Hono } from 'hono'
 import { describeRoute, validator } from 'hono-openapi'
 import { z } from 'zod'
@@ -11,11 +12,6 @@ import {
 } from '../domain/collections'
 import type { AppEnv } from '../domain/http'
 import { problems } from '../domain/problems'
-import {
-  collectionKindBySegment,
-  collectionSegments,
-  collectionSlug,
-} from '../markdown/header/schema'
 import type { CollectionService } from '../services/collection/service'
 import { requireScope } from './auth'
 import {

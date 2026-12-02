@@ -1,13 +1,13 @@
 import { describe, expect, test } from 'bun:test'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { findHeader, textStartOf } from '@blueprint/schemas'
 import type { Nodes } from 'mdast'
 import { visit } from 'unist-util-visit'
 import { MAX_HEADING_PATH_LENGTH } from '../../src/domain/derived'
 import { type DocumentFile, fileOf } from '../../src/domain/documents'
 import { CHUNK_TOKENS, tokensIn } from '../../src/indexing/chunker'
 import { deriveFile } from '../../src/indexing/pipeline'
-import { findHeader, textStartOf } from '../../src/markdown/header/frontmatter'
 import { parseDocument } from '../../src/markdown/parse'
 
 /**

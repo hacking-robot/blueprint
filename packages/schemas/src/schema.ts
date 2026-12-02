@@ -249,7 +249,7 @@ export function isExtension(key: string): boolean {
  * The refusal of a key called `__proto__`. Zod leaves such a key out of every
  * object and record it reads without a word, because written into a plain
  * object it would replace the prototype, and no schema of keys can refuse it.
- * The header module therefore refuses it before the schemas, wherever a header
+ * The header validator therefore refuses it before the schemas, wherever a header
  * has a block of fields, and the API under the labels of a collection; the
  * schemas alone never see it.
  */

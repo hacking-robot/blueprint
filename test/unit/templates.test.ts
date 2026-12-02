@@ -1,12 +1,12 @@
 import { describe, expect, test } from 'bun:test'
-import { templateOf } from '../../src/domain/templates'
-import { processMarkdownHeader } from '../../src/markdown/header'
 import {
   type DocumentType,
   documentTypes,
   effectiveHeaderSchemas,
   serviceFields,
-} from '../../src/markdown/header/schema'
+} from '@blueprint/schemas'
+import { templateOf } from '../../src/domain/templates'
+import { processMarkdownHeader } from '../../src/markdown/header'
 import { afterHeader, decode, encode, fakeHeaderContext } from '../helpers/header'
 
 /**

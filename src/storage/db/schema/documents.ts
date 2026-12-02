@@ -1,3 +1,10 @@
+import {
+  classifications,
+  documentTypes,
+  type EffectiveHeader,
+  stages,
+  statuses,
+} from '@blueprint/schemas'
 import { sql } from 'drizzle-orm'
 import {
   bigint,
@@ -12,13 +19,6 @@ import {
   uuid,
 } from 'drizzle-orm/pg-core'
 import { indexStatuses } from '../../../domain/documents'
-import {
-  classifications,
-  documentTypes,
-  type EffectiveHeader,
-  stages,
-  statuses,
-} from '../../../markdown/header/schema'
 import { clients } from './clients'
 import { collections } from './collections'
 

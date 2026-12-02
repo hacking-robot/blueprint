@@ -1,3 +1,4 @@
+import { collectionAddressIn } from '@blueprint/schemas'
 import {
   and,
   arrayOverlaps,
@@ -19,7 +20,6 @@ import {
   type ListingSortField,
   sortKeys,
 } from '../../domain/listing'
-import { collectionAddressIn } from '../../markdown/header/schema'
 import { type DocumentRecord, toDocumentRecord } from './documents'
 import type { Executor } from './index'
 import { collections, documentAliases, documents } from './schema'

@@ -1,4 +1,4 @@
-import { type DocumentType, slug } from '../markdown/header/schema'
+import { type DocumentType, slug } from '@blueprint/schemas'
 
 /**
  * The templates of the six document types (prd.md, FR-H11; architecture.md,

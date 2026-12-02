@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
+import { documentTypes } from '@blueprint/schemas'
 import { problemTypes } from '../../src/domain/problems'
 import { templateOf } from '../../src/domain/templates'
-import { documentTypes } from '../../src/markdown/header/schema'
 import { EXAMPLES } from '../../src/routes/openapi'
 import { createTestApp, HUMANS, TODAY } from '../helpers/app'
 import { basicCredentials } from '../helpers/auth'

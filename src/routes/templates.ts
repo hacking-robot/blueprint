@@ -1,10 +1,10 @@
+import { documentTypes } from '@blueprint/schemas'
 import { Hono } from 'hono'
 import { describeRoute, validator } from 'hono-openapi'
 import { z } from 'zod'
 import { type DocumentFile, documentFileTypes, servingOf } from '../domain/documents'
 import type { AppEnv } from '../domain/http'
 import { templateOf } from '../domain/templates'
-import { documentTypes } from '../markdown/header/schema'
 import { requireScope } from './auth'
 import {
   anyCredentials,

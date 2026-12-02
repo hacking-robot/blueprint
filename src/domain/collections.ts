@@ -1,4 +1,3 @@
-import { z } from 'zod'
 import {
   type CollectionKind,
   classifications,
@@ -12,7 +11,8 @@ import {
   MAX_TITLE_LENGTH,
   slug,
   uniqueList,
-} from '../markdown/header/schema'
+} from '@blueprint/schemas'
+import { z } from 'zod'
 import { storable } from './text'
 
 /**

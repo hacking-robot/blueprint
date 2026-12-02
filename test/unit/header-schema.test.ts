@@ -1,12 +1,4 @@
 import { describe, expect, test } from 'bun:test'
-import { problemBody, problems, problemTypes, problemTypeUri } from '../../src/domain/problems'
-import {
-  type DocumentType,
-  type EffectiveHeader,
-  type HeaderContext,
-  type HeaderIssue,
-  processObjectHeader,
-} from '../../src/markdown/header'
 import {
   architectureLevels,
   classifications,
@@ -19,7 +11,15 @@ import {
   priorities,
   stages,
   statuses,
-} from '../../src/markdown/header/schema'
+} from '@blueprint/schemas'
+import { problemBody, problems, problemTypes, problemTypeUri } from '../../src/domain/problems'
+import {
+  type DocumentType,
+  type EffectiveHeader,
+  type HeaderContext,
+  type HeaderIssue,
+  processObjectHeader,
+} from '../../src/markdown/header'
 import { fakeHeaderContext, type HeaderContextFake, NEW_ID, NOW_STAMPED } from '../helpers/header'
 
 /** Remove a field. */

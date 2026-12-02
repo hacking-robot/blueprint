@@ -15,7 +15,7 @@ import { type Processor, unified } from 'unified'
  * one short when the file starts with a byte order mark, it moves when the
  * header holds a character outside the Basic Multilingual Plane, and it does
  * not say whether the line ending of the closing fence belongs to the header.
- * The header is located in the bytes instead (`markdown/header/frontmatter`),
+ * The header is located in the bytes instead (`@blueprint/schemas`),
  * and a test checks that the two agree on where the header is.
  */
 const processor = unified()

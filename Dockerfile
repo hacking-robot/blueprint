@@ -16,6 +16,7 @@
 FROM oven/bun:1.4.5-slim AS deps
 WORKDIR /app
 COPY package.json bun.lock ./
+COPY packages/schemas/package.json ./packages/schemas/
 RUN bun install --frozen-lockfile --production
 # onnxruntime-node ships binaries for every platform; keep only the one for this build's architecture.
 ARG TARGETARCH

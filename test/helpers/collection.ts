@@ -1,3 +1,8 @@
+import {
+  type CollectionKind,
+  type CollectionSegment,
+  collectionKindBySegment,
+} from '@blueprint/schemas'
 import type { Principal } from '../../src/domain/auth/principal'
 import {
   addressOf,
@@ -6,11 +11,6 @@ import {
   type CollectionView,
 } from '../../src/domain/collections'
 import { problems } from '../../src/domain/problems'
-import {
-  type CollectionKind,
-  type CollectionSegment,
-  collectionKindBySegment,
-} from '../../src/markdown/header/schema'
 import type { CollectionService } from '../../src/services/collection/service'
 
 type Called = { by: Principal; requestId: string }

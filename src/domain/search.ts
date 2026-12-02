@@ -1,5 +1,5 @@
+import type { Status } from '@blueprint/schemas'
 import { z } from 'zod'
-import type { Status } from '../markdown/header/schema'
 import { cursorOf, valueInCursor } from './cursor'
 import { type ChunkSource, chunkSources } from './derived'
 import { type DocumentView, documentSchema } from './documents'

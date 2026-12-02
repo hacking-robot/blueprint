@@ -8,7 +8,7 @@ owners: [blueprint]
 authors: [david]
 created: 2026-11-29
 updated: 2026-12-02
-revision: 50
+revision: 51
 approved_by: david
 approved_at: 2026-11-29
 tags: [architecture, bun, docker, hono, mastra, postgres, s3, mcp, search, portal]
@@ -210,17 +210,18 @@ Two ecosystem traps, both met while testing: `mdast-util-frontmatter` 2.0.1 expo
 
 The vocabulary is specified in PRD section 7. Technically the header is one Zod schema per document type: the common fields and the block of that type, selected by `type`. Keys prefixed `x_` pass through unchanged, at the top of the header and in its block. YAML parse errors are mapped to absolute file positions.
 
-Built in R1.2 on 2026-11-29, in `src/markdown/header/`, and extended in R1.5 with `file.ts`. It needs no storage, and nothing in it belongs to the service alone: the portal is to validate with the same schemas (ui.md, section 13.3). The templates of section 9.7 are files the module accepts as they are, and a test holds each of them to the module.
+Built in R1.2 on 2026-11-29 in `src/markdown/header/`, extended in R1.5 with `file.ts`, and split in P1 on 2026-12-02 so the shared browser-safe package lives in `packages/schemas/` (`@blueprint/schemas`) while `src/markdown/header/` keeps only remark summary extraction, database reference checks, and server-side file stamping/patching. Both the portal and the API validate through the same `@blueprint/schemas` module (`ui.md`, section 13.3), and the OpenAPI document is generated from its schemas. The templates of section 9.7 are files the module accepts as they are, and a test holds each of them to the module.
 
 | File | Holds |
 |---|---|
-| `schema.ts` | The fields, the six type blocks and the service fields, each defined once; the schema of a submitted header and that of an effective header, by `type` |
-| `frontmatter.ts` | The scan of the bytes that finds the header (D-04), and the splice that puts a new text into it |
-| `yaml.ts` | The text read as YAML 1.2, with the place of every field kept by its path |
-| `stamp.ts` | The three rules of writing a service field into a line |
-| `issue.ts` | The shape of an issue, and the limit on how many one refusal lists |
-| `index.ts` | The order of it all: `processMarkdownHeader` for a file, `processObjectHeader` for a header sent as JSON |
-| `file.ts` | What a file says before any rule is applied (`readFile`), and how the changed fields of a header are written into a file (`withHeaderFields`). Since R1.5 |
+| `packages/schemas/src/schema.ts` | The fields, the six type blocks and the service fields, each defined once; the schema of a submitted header and that of an effective header, by `type` |
+| `packages/schemas/src/frontmatter.ts` | The scan of the bytes that finds the header (D-04), and the splice that puts a new text into it |
+| `packages/schemas/src/yaml.ts` | The text read as YAML 1.2, with the place of every field kept by its path, and `isWritableField` |
+| `packages/schemas/src/issue.ts` | The shape of an issue, and the limit on how many one refusal lists |
+| `packages/schemas/src/validate.ts` | Pure, synchronous header validation (`validateHeaderObject`, `validateMarkdownHeader`) shared by the portal and the API: `__proto__`, `superseded_by`, approvals, service fields, storable texts, `x_` extension limits, and Markdown layout rules |
+| `src/markdown/header/stamp.ts` | Writing stamped service fields into a header line by line |
+| `src/markdown/header/index.ts` | The API layer on top of `@blueprint/schemas`: `processMarkdownHeader` and `processObjectHeader` add remark body summaries, async database reference checks, and byte stamping |
+| `src/markdown/header/file.ts` | What a file says before any rule is applied (`readFile`), and how the changed fields of a header are written into a file (`withHeaderFields`). Since R1.5 |
 
 **Two headers.** The submitted header is what a client sends: the service fields may be left out, because the service stamps them. The effective header is what the service stores and returns (FR-H5): the same fields with the defaults applied and the service fields set.
 
@@ -261,7 +262,7 @@ The index answers about a collection with its state: it is absent, active or arc
 | A title, a summary and a milestone | Stored without the spaces at their ends | |
 | The values under `x_` | Any YAML that is JSON. A number that is not finite, a whole number too large to be kept exactly, a key that is not text or is called `__proto__`, and nesting beyond 64 levels are refused | The header is stored and returned as JSON. `9223372036854775807` comes back from it as `9223372036854776000`, and a key written `~` as an empty one |
 | A text the service cannot store | A null character, or half of a surrogate pair, is refused wherever a header holds text: in a field, in the title of a link, in a reference, under `x_`, and as a key. A whole pair, such as an emoji, is text like any other | PostgreSQL refuses a null character in a text column and in JSON, and half of a surrogate pair is not a character: it would come back changed. The module accepted both, and the first write of a document holding one failed with a 500 (found in the review of R1.4). The check is `checkTexts` in `index.ts`, and it runs once the schema has passed, like the other rules that span fields |
-| A key called `__proto__` | Refused wherever a header has a block of fields: at its top, in a block of its type, in a link and under `labels`. All in the round that reports everything else | Zod leaves such a key out of an object or a record without a word, because written into a plain object it would replace the prototype. The header was accepted and the key dropped (found in the review of R1.3, through the labels of a collection). The module refuses the key before its schemas read the header, since no schema of keys can: a portal that validates a header with the schemas alone must add the rule (P1) |
+| A key called `__proto__` | Refused wherever a header has a block of fields: at its top, in a block of its type, in a link and under `labels`. All in the round that reports everything else | Zod leaves such a key out of an object or a record without a word, because written into a plain object it would replace the prototype. The header was accepted and the key dropped (found in the review of R1.3, through the labels of a collection). The shared validator in `packages/schemas/src/validate.ts` (P1) refuses the key before its schemas read the header, so both the portal and the API refuse it identically |
 | A YAML tag, anywhere | Refused, on a key as on a value | A tag can give a value that is not JSON: a `Date`, a `Buffer`, a `Set` |
 | A lone carriage return | Refused on any line of the header, and the line is named | The reader of YAML takes it for no line ending, and reports the lines after it as errors of its own |
 | A header whose `type` is missing or unknown | Its common fields are checked and its blocks are left alone | One round of correction fixes everything |
@@ -1429,7 +1430,7 @@ src/                 the API, at the repository root
   storage/           blob store, readiness; db/ holds the table definitions, the migrations runner and the queries for clients, collections, documents, the listing, the rows the indexer derives, jobs, search (R1.10) and audit events
   obs/               logging, tracing
 web/                 the portal: React with Mantine, on Bun; its dev server runs as the Compose service `web` (from R1; ui.md, section 13)
-packages/schemas/    header schemas and API types shared by the API and the portal (from R1)
+packages/schemas/    @blueprint/schemas: header schemas, frontmatter/YAML reader, types and pure validator shared by the API and the portal (P1)
 drizzle/             migrations
 docs/                the product's documents; guide/ is the developer guide and manual/ the user manual (R1.D1, section 12.6)
 scripts/             bootstrap (bucket), migrate, download-model, hash-password, create-client, worker (runs a worker until no job is due, once, and gives a job in hand back when it is stopped; R1.9)

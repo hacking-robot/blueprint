@@ -5,7 +5,7 @@ import {
   headerText,
   MAX_HEADER_BYTES,
   withHeaderText,
-} from '../../src/markdown/header/frontmatter'
+} from '@blueprint/schemas'
 import { parseMarkdown } from '../../src/markdown/parse'
 import { encode } from '../helpers/header'
 

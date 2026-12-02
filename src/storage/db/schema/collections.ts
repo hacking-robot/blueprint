@@ -1,6 +1,6 @@
+import { classifications, collectionKinds } from '@blueprint/schemas'
 import { sql } from 'drizzle-orm'
 import { jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
-import { classifications, collectionKinds } from '../../../markdown/header/schema'
 
 /**
  * A collection: the context a document lives in (prd.md, section 6; architecture.md, section 5.1).

@@ -1,12 +1,12 @@
-import { and, asc, desc, eq, exists, isNotNull, isNull, lt, or } from 'drizzle-orm'
-import type { IndexStatus } from '../../domain/documents'
 import type {
   Classification,
   DocumentType,
   EffectiveHeader,
   Stage,
   Status,
-} from '../../markdown/header/schema'
+} from '@blueprint/schemas'
+import { and, asc, desc, eq, exists, isNotNull, isNull, lt, or } from 'drizzle-orm'
+import type { IndexStatus } from '../../domain/documents'
 import type { Executor } from './index'
 import { documentAliases, documents, documentVersions } from './schema'
 

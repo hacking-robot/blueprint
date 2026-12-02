@@ -1,4 +1,3 @@
-import { z } from 'zod'
 import {
   classifications,
   collectionAddress,
@@ -13,7 +12,8 @@ import {
   stages,
   statuses,
   tag,
-} from '../markdown/header/schema'
+} from '@blueprint/schemas'
+import { z } from 'zod'
 import { cursorOf, valueInCursor } from './cursor'
 import {
   DEFAULT_PAGE_SIZE,

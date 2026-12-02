@@ -1,14 +1,19 @@
-import { isAlias, isMap, isScalar, isSeq, type ParsedNode, stringify } from 'yaml'
 import {
   findHeader,
   type HeaderBlock,
+  type HeaderPair,
+  type HeaderSource,
   headerText,
+  isExtension,
   type LineEnding,
+  MAX_DEPTH,
+  type Position,
+  readHeaderSource,
+  serviceFields,
+  stampedFields,
   withHeaderText,
-} from './frontmatter'
-import type { Position } from './issue'
-import { isExtension, serviceFields, stampedFields } from './schema'
-import { type HeaderPair, type HeaderSource, MAX_DEPTH, readHeaderSource } from './yaml'
+} from '@blueprint/schemas'
+import { isAlias, isMap, isScalar, isSeq, type ParsedNode, stringify } from 'yaml'
 
 /**
  * What a Markdown file says before any rule is applied to it, and how the

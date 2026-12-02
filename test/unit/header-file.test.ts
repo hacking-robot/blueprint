@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { readHeaderSource } from '@blueprint/schemas'
 import {
   type EffectiveHeader,
   processMarkdownHeader,
@@ -9,7 +10,6 @@ import {
   withHeaderFields,
   withoutServiceFields,
 } from '../../src/markdown/header'
-import { readHeaderSource } from '../../src/markdown/header/yaml'
 import {
   decode,
   encode,

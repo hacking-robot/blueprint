@@ -1,3 +1,4 @@
+import { collectionAddressIn, HEADER_PATH, type Status, serviceFields } from '@blueprint/schemas'
 import { fileTypeFromBuffer } from 'file-type'
 import type { Logger } from 'pino'
 import type { AuditAction } from '../../domain/audit'
@@ -64,8 +65,6 @@ import {
   withHeaderFields,
   withoutServiceFields,
 } from '../../markdown/header'
-import { HEADER_PATH } from '../../markdown/header/issue'
-import { collectionAddressIn, type Status, serviceFields } from '../../markdown/header/schema'
 import { rewriteLinks } from '../../markdown/rewrite'
 import { blobKey, sha256Hex } from '../../storage/blob/keys'
 import type { S3BlobStore } from '../../storage/blob/s3'

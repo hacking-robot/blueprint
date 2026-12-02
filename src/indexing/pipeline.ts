@@ -1,6 +1,6 @@
+import { findHeader, textStartOf } from '@blueprint/schemas'
 import { type ChunkRow, type DerivedDocument, headingPath } from '../domain/derived'
 import type { DocumentFile } from '../domain/documents'
-import { findHeader, textStartOf } from '../markdown/header/frontmatter'
 import { type OutlineHeading, outlineIn } from '../markdown/outline'
 import { parseDocument } from '../markdown/parse'
 import { classifyTarget, linksIn } from '../markdown/references'

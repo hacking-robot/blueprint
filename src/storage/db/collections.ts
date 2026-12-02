@@ -1,5 +1,5 @@
+import type { Classification, CollectionKind } from '@blueprint/schemas'
 import { and, asc, eq, isNull, type SQLWrapper, sql } from 'drizzle-orm'
-import type { Classification, CollectionKind } from '../../markdown/header/schema'
 import type { Executor } from './index'
 import { collections } from './schema'
 

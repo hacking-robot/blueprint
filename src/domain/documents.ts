@@ -1,10 +1,10 @@
-import { z } from 'zod'
 import {
   collectionAddressIn,
   type EffectiveHeader,
   effectiveHeaderSchemas,
   KEY_NOT_KEPT,
-} from '../markdown/header/schema'
+} from '@blueprint/schemas'
+import { z } from 'zod'
 import type { ProblemIssue } from './problems'
 import { storable, wholeCharacters } from './text'
 

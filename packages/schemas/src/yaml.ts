@@ -35,6 +35,24 @@ export const MAX_ALIAS_EXPANSIONS = 100
 export type Appending = { readonly indent: number } | { readonly problem: 'flow' | 'keys' }
 
 /**
+ * Whether a top-level field has the one form the service can write into: one
+ * line, `key: value`, with a value that is a single plain or quoted value
+ * (architecture.md, D-05, rule 3). A value over several lines, a list, a block,
+ * an anchor, an alias or a tag cannot be replaced on its line.
+ *
+ * `lineOf` gives the line of an offset in the text of the header.
+ */
+export function isWritableField(pair: HeaderPair, lineOf: (offset: number) => number): boolean {
+  const { key, value } = pair
+  if (!isScalar(key) || !isScalar(value)) return false
+  if (value.tag !== undefined || value.anchor !== undefined) return false
+  const [keyStart] = (key as Scalar.Parsed).range
+  const [valueStart, valueEnd] = (value as Scalar.Parsed).range
+  const line = lineOf(keyStart)
+  return lineOf(valueStart) === line && lineOf(Math.max(valueStart, valueEnd - 1)) === line
+}
+
+/**
  * The text of a header, read as YAML, with the place of every field.
  *
  * The header is read as YAML 1.2 (prd.md, section 7.6): dates and the words

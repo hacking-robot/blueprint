@@ -1,3 +1,4 @@
+import { type CollectionKind, collectionAddressIn } from '@blueprint/schemas'
 import type { Principal } from '../../domain/auth/principal'
 import {
   addressOf,
@@ -8,7 +9,6 @@ import {
 import { newId } from '../../domain/ids'
 import { problems } from '../../domain/problems'
 import type { CollectionState } from '../../markdown/header'
-import { type CollectionKind, collectionAddressIn } from '../../markdown/header/schema'
 import { auditEventFrom, recordAuditEvent } from '../../storage/db/audit'
 import {
   archiveCollection,

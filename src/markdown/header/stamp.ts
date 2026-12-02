@@ -1,29 +1,10 @@
-import { isScalar, type Scalar, stringify } from 'yaml'
-import type { LineEnding } from './frontmatter'
-import type { HeaderPair } from './yaml'
+import type { HeaderPair, LineEnding } from '@blueprint/schemas'
+import { stringify } from 'yaml'
 
 /** A field and the value the service writes for it. */
 export interface FieldValue {
   readonly key: string
   readonly value: string | number
-}
-
-/**
- * Whether a top-level field has the one form the service can write into: one
- * line, `key: value`, with a value that is a single plain or quoted value
- * (architecture.md, D-05, rule 3). A value over several lines, a list, a block,
- * an anchor, an alias or a tag cannot be replaced on its line.
- *
- * `lineOf` gives the line of an offset in the text of the header.
- */
-export function isWritableField(pair: HeaderPair, lineOf: (offset: number) => number): boolean {
-  const { key, value } = pair
-  if (!isScalar(key) || !isScalar(value)) return false
-  if (value.tag !== undefined || value.anchor !== undefined) return false
-  const [keyStart] = (key as Scalar.Parsed).range
-  const [valueStart, valueEnd] = (value as Scalar.Parsed).range
-  const line = lineOf(keyStart)
-  return lineOf(valueStart) === line && lineOf(Math.max(valueStart, valueEnd - 1)) === line
 }
 
 /**
