@@ -165,6 +165,16 @@ async function readMultipartForm(request: Request) {
   }
 }
 
+/**
+ * The filename of a part. Bun gives a part whose filename is empty a `File`
+ * whose `name` is `undefined`, where the DOM says `""`; read as empty, so that
+ * the answer names the fault and not the word `undefined` (the second review
+ * of R1.12).
+ */
+function fileNameOf(file: File): string {
+  return typeof file.name === 'string' ? file.name : ''
+}
+
 async function filesInUpload(c: Context<AppEnv>, assetBytes: number): Promise<AssetUploadFile[]> {
   const form = await readMultipartForm(c.req.raw)
   const files: File[] = []
@@ -205,32 +215,34 @@ async function filesInUpload(c: Context<AppEnv>, assetBytes: number): Promise<As
   const seenNames = new Set<string>()
   for (const [index, file] of files.entries()) {
     const path = files.length === 1 ? 'body.file' : `body.files.${index}`
-    const parsedName = assetName.safeParse(file.name)
+    const name = fileNameOf(file)
+    const parsedName = assetName.safeParse(name)
     if (!parsedName.success) {
       for (const issue of parsedName.error.issues) {
-        issues.push({ path, message: `"${file.name}" ${issue.message}` })
+        issues.push({ path, message: `"${name}" ${issue.message}` })
       }
       continue
     }
-    if (seenNames.has(file.name)) {
+    if (seenNames.has(name)) {
       issues.push({
         path,
-        message: `"${file.name}" was sent more than once in the same upload. Send each asset name once`,
+        message: `"${name}" was sent more than once in the same upload. Send each asset name once`,
       })
       continue
     }
-    seenNames.add(file.name)
+    seenNames.add(name)
   }
   if (issues.length > 0) throw problems.requestValidation(issues)
 
   const out: AssetUploadFile[] = []
   for (const file of files) {
+    const name = fileNameOf(file)
     if (file.size > assetBytes) {
       throw problems.payloadTooLarge(
-        `The asset "${file.name}" is ${file.size} bytes, and an asset may be at most ${assetBytes} bytes`,
+        `The asset "${name}" is ${file.size} bytes, and an asset may be at most ${assetBytes} bytes`,
       )
     }
-    out.push({ name: file.name, content: new Uint8Array(await file.arrayBuffer()) })
+    out.push({ name, content: new Uint8Array(await file.arrayBuffer()) })
   }
   return out
 }
@@ -380,10 +392,12 @@ export function assetRoutes(deps: { assets: AssetService; assetBytes: number }):
         c.get('requestId'),
       )
       const first = result.assets[0]
+      // The document's own id, whatever case the caller wrote it in, as the document routes give it (the second review of R1.12).
+      const owner = first?.document_id ?? documentId
       const location =
         result.assets.length === 1 && first !== undefined
-          ? `/v1/documents/${documentId}/assets/${first.name}`
-          : `/v1/documents/${documentId}/assets`
+          ? `/v1/documents/${owner}/assets/${first.name}`
+          : `/v1/documents/${owner}/assets`
       return c.json(result, 201, {
         Location: location,
         ...(result.assets.length === 1 && first !== undefined
@@ -497,7 +511,7 @@ export function assetRoutes(deps: { assets: AssetService; assetBytes: number }):
         c.req.header('If-Match'),
       )
       return c.json(result, 200, {
-        Location: `/v1/documents/${id}/assets/${result.asset.name}`,
+        Location: `/v1/documents/${result.asset.document_id}/assets/${result.asset.name}`,
         ETag: assetEtagOf({ id: result.asset.id, version: result.asset.current_version }),
         'Cache-Control': CACHE_CONTROL,
       })

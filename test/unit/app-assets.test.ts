@@ -145,6 +145,33 @@ describe('asset routes (unit)', () => {
       ).status,
     ).toBe(400)
 
+    // A part whose filename is empty is refused by name. Bun gives its File no `name`, where the
+    // DOM says `""`; before the second review of R1.12 the answer read `"undefined" Invalid input:
+    // expected string, received undefined`.
+    const nameless = await app.request(`/v1/documents/${DOC_ID}/assets`, {
+      method: 'POST',
+      headers: { ...alice, 'Content-Type': 'multipart/form-data; boundary=nameless-boundary' },
+      body: [
+        '--nameless-boundary',
+        'Content-Disposition: form-data; name="file"; filename=""',
+        'Content-Type: text/plain',
+        '',
+        'hello',
+        '--nameless-boundary--',
+        '',
+      ].join('\r\n'),
+    })
+    expect(nameless.status).toBe(400)
+    // Both rules of a name answer an empty one: its length and its pattern.
+    expect(((await nameless.json()) as { errors: unknown[] }).errors).toEqual([
+      { path: 'body.file', message: '"" is empty' },
+      {
+        path: 'body.file',
+        message:
+          '"" is not a valid asset name. Use a basename of letters, digits, ".", "_" and "-", starting with a letter or a digit (no slashes or spaces)',
+      },
+    ])
+
     // Single file upload returns 201 with item Location and ETag
     const one = new FormData()
     one.append('file', new File([PNG_BYTES], 'flow.png'))

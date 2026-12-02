@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from '@testcontainers/postgresql'
 import { eq } from 'drizzle-orm'
 import type { Hono } from 'hono'
-import { pino } from 'pino'
+import { type Logger, pino } from 'pino'
 import { createApp } from '../../src/app'
 import {
   type AssetList,
@@ -799,6 +799,30 @@ describe('assets (PostgreSQL + RustFS + live worker)', () => {
       await app.request(`/v1/documents/${docId}/content?links=resolved`, { headers: readOnlyAuth })
     ).text()
     expect(afterRename).toContain('![Flow](flow.png)')
+
+    // The Location of an upload and of a rename gives the document's own id too, whatever case the
+    // caller wrote it in, as the document routes do. Before the second review of R1.12 it was the caller's.
+    const notesForm = new FormData()
+    notesForm.append('file', new File(['notes\n'], 'notes.txt'))
+    const notesUploaded = await app.request(`/v1/documents/${docId.toUpperCase()}/assets`, {
+      method: 'POST',
+      headers: alice,
+      body: notesForm,
+    })
+    expect(notesUploaded.status).toBe(201)
+    expect(notesUploaded.headers.get('Location')).toBe(`/v1/documents/${docId}/assets/notes.txt`)
+    const notesRenamed = await app.request(
+      `/v1/documents/${docId.toUpperCase()}/assets/notes.txt`,
+      {
+        method: 'PATCH',
+        headers: { ...alice, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'meeting-notes.txt' }),
+      },
+    )
+    expect(notesRenamed.status).toBe(200)
+    expect(notesRenamed.headers.get('Location')).toBe(
+      `/v1/documents/${docId}/assets/meeting-notes.txt`,
+    )
   })
 
   test('enforces multi-file asset body limits independently of document limits and handles concurrent upload races cleanly', async () => {
@@ -983,4 +1007,198 @@ describe('assets (PostgreSQL + RustFS + live worker)', () => {
       ).status,
     ).toBe(422)
   })
+
+  test('accepts the SVG export of draw.io, whose HTML labels name the XHTML namespace, and still refuses a root that lives in it', async () => {
+    const docId = await createDoc(
+      'applications/checkout/prd/drawio.md',
+      docMarkdown('Draw.io', '![Service](service.svg)'),
+    )
+    const xhtml = 'http://www.w3.org/1999/xhtml'
+    // What draw.io writes for a diagram with an HTML label.
+    const exported = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="181" height="61"><g><foreignObject width="100%" height="100%"><div xmlns="${xhtml}" style="display: flex">Checkout service</div></foreignObject></g><rect width="10" height="10"/></svg>`
+    // Before the second review of R1.12 this was 422, "contains HTML or XHTML content".
+    const form = new FormData()
+    form.append('file', new File([exported], 'service.svg'))
+    const res = await app.request(`/v1/documents/${docId}/assets`, {
+      method: 'POST',
+      headers: alice,
+      body: form,
+    })
+    expect(res.status, await res.clone().text()).toBe(201)
+    expect(((await res.json()) as { assets: AssetView[] }).assets[0]?.content_type).toBe(
+      'image/svg+xml',
+    )
+
+    // It is an SVG like any other: the reference of the document resolves to it, and it
+    // downloads as an attachment under the sandboxing policy.
+    await runJobs()
+    const listed = (await (
+      await app.request(`/v1/documents/${docId}/assets`, { headers: alice })
+    ).json()) as AssetList
+    expect(listed.assets.map((a) => [a.name, a.referenced])).toEqual([['service.svg', true]])
+    const downloaded = await app.request(`/v1/documents/${docId}/assets/service.svg`, {
+      headers: readOnlyAuth,
+    })
+    expect(downloaded.status).toBe(200)
+    expect(downloaded.headers.get('Content-Type')).toBe('image/svg+xml')
+    expect(downloaded.headers.get('Content-Disposition')).toBe('attachment; filename="service.svg"')
+    expect(downloaded.headers.get('X-Content-Type-Options')).toBe('nosniff')
+    expect(downloaded.headers.get('Content-Security-Policy')).toBe("sandbox; default-src 'none'")
+    expect(await downloaded.text()).toBe(exported)
+
+    // An SVG whose root itself lives in the namespace is refused as before.
+    const page = new FormData()
+    page.append(
+      'file',
+      new File([`<svg xmlns="${xhtml}"><script>alert(1)</script></svg>`], 'page.svg'),
+    )
+    const refused = await app.request(`/v1/documents/${docId}/assets`, {
+      method: 'POST',
+      headers: alice,
+      body: page,
+    })
+    expect(refused.status).toBe(422)
+  })
+
+  test('re-resolves the links of a document in one statement for every group of links that resolve alike', async () => {
+    // An application whose every statement is recorded, built as `app` is.
+    const statements: string[] = []
+    const counted = countingDatabase(pgContainer.getConnectionUri(), logger, statements)
+    const countedAssets = createAssetService({
+      database: counted,
+      blobs,
+      assetBytes: ASSET_BYTES,
+      retentionDeletedDays: RETENTION_DELETED_DAYS,
+      logger,
+    })
+    const countedApp = createApp({
+      role: 'all',
+      logger,
+      readiness: { check: async () => READY },
+      auth: createAuthService({ database: counted, logger }),
+      collections: createCollectionService({ database: counted }),
+      documents: createDocumentService({
+        database: counted,
+        blobs,
+        documentBytes: DOCUMENT_BYTES,
+        retentionDeletedDays: RETENTION_DELETED_DAYS,
+        publicBaseUrl: PUBLIC_BASE,
+        logger,
+      }),
+      assets: countedAssets,
+      jobs: createJobService({ database: counted }),
+      search: createSearchService({ database: counted }),
+      verifyPassword: (name, password) => name === 'alice' && password === 'alice-password',
+      documentBytes: DOCUMENT_BYTES,
+      assetBytes: ASSET_BYTES,
+      publicBaseUrl: PUBLIC_BASE,
+    })
+    const countedDoc = async (path: string, body: string[]): Promise<string> => {
+      const res = await countedApp.request('/v1/documents', {
+        method: 'POST',
+        headers: { ...alice, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path, content: docMarkdown(path, body.join('\n')) }),
+      })
+      expect(res.status, await res.clone().text()).toBe(201)
+      return ((await res.json()) as { document: { id: string } }).document.id
+    }
+    const countedJobs = async () => {
+      const worker = createWorker({
+        database: counted,
+        blobs,
+        derive,
+        logger,
+        limits: { timeoutMs: 30_000, memoryLimitBytes: 1024 * 1024 * 1024 },
+      })
+      await worker.run({ untilEmpty: true })
+    }
+    const uploadTo = async (documentId: string, name: string): Promise<void> => {
+      const form = new FormData()
+      form.append('file', new File([PNG_V1], name))
+      const res = await countedApp.request(`/v1/documents/${documentId}/assets`, {
+        method: 'POST',
+        headers: alice,
+        body: form,
+      })
+      expect(res.status, await res.clone().text()).toBe(201)
+    }
+    /** How many statements changed the links of a document since the count was last reset. */
+    const linkUpdates = () =>
+      statements.filter((text) => text.startsWith('update "document_links"')).length
+
+    // Five references to `logo.png` and two to `other.png`, neither resolved until its asset exists.
+    const docId = await countedDoc('applications/checkout/prd/link-sync.md', [
+      '# Links',
+      '',
+      ...Array.from({ length: 5 }, () => '![Logo](logo.png)'),
+      ...Array.from({ length: 2 }, () => '![Other](other.png)'),
+    ])
+    await countedJobs()
+
+    statements.length = 0
+    await uploadTo(docId, 'logo.png')
+    // Before the second review of R1.12 this was five: a statement for each link that changed.
+    expect(linkUpdates()).toBe(1)
+    statements.length = 0
+    await uploadTo(docId, 'other.png')
+    expect(linkUpdates()).toBe(1)
+
+    // A rename changes the five again, in one statement, and every link answers as it should.
+    statements.length = 0
+    const renamed = await countedApp.request(`/v1/documents/${docId}/assets/logo.png`, {
+      method: 'PATCH',
+      headers: { ...alice, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'brand.png' }),
+    })
+    expect(renamed.status).toBe(200)
+    expect(linkUpdates()).toBe(1)
+    const links = (await (
+      await countedApp.request(`/v1/documents/${docId}/links`, { headers: alice })
+    ).json()) as DocumentLinksView
+    expect(links.links.map((link) => [link.raw_target, link.resolved_asset_name])).toEqual([
+      ['logo.png', null],
+      ['logo.png', null],
+      ['logo.png', null],
+      ['logo.png', null],
+      ['logo.png', null],
+      ['other.png', 'other.png'],
+      ['other.png', 'other.png'],
+    ])
+
+    // A group of more than a thousand links is written in batches of a thousand.
+    const manyId = await countedDoc('applications/checkout/prd/link-sync-many.md', [
+      '# Many',
+      '',
+      ...Array.from({ length: 1050 }, () => '![Big](big.png)'),
+    ])
+    await countedJobs()
+    statements.length = 0
+    await uploadTo(manyId, 'big.png')
+    expect(linkUpdates()).toBe(2)
+    await counted.close()
+  }, 60_000)
 })
+
+/**
+ * The same database, with every statement the store receives appended to
+ * `statements`. Every statement, in a transaction or not, is sent through a
+ * client of the pool, so each client's `query` is read as the pool connects
+ * it: once per statement, and whatever its arguments, which are handed on.
+ */
+function countingDatabase(
+  connectionString: string,
+  logger: Logger,
+  statements: string[],
+): Database {
+  const database = createDatabase(connectionString, logger)
+  database.pool.on('connect', (client) => {
+    const query = client.query.bind(client) as (...args: unknown[]) => unknown
+    client.query = ((...args: unknown[]) => {
+      const text =
+        typeof args[0] === 'string' ? args[0] : (args[0] as { text?: string } | null)?.text
+      if (text !== undefined) statements.push(text)
+      return query(...args)
+    }) as typeof client.query
+  })
+  return database
+}

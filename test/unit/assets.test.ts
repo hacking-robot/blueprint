@@ -276,6 +276,77 @@ describe('asset type detection from bytes (FR-A2)', () => {
     }
   })
 
+  test('accepts an SVG whose labels or comments name the XHTML namespace, as the export of draw.io does, and refuses one whose root declares it', async () => {
+    const xhtml = 'http://www.w3.org/1999/xhtml'
+    // Before the second review of R1.12 every one of these was refused as HTML: the namespace was read anywhere in the first 8 KiB.
+    for (const [label, text] of [
+      [
+        'an HTML label in a foreignObject, as draw.io writes each',
+        `<svg xmlns="http://www.w3.org/2000/svg"><g><foreignObject width="10" height="10"><div xmlns="${xhtml}">Checkout</div></foreignObject></g><rect width="4" height="4"/></svg>`,
+      ],
+      [
+        'the namespace in a comment',
+        `<svg xmlns="http://www.w3.org/2000/svg"><!-- from ${xhtml} --><rect/></svg>`,
+      ],
+      [
+        'the namespace in a title',
+        `<svg xmlns="http://www.w3.org/2000/svg"><title>${xhtml}</title><rect/></svg>`,
+      ],
+      [
+        'a prefix for the namespace on the root, which lives in the SVG namespace',
+        `<svg xmlns="http://www.w3.org/2000/svg" xmlns:x="${xhtml}"><rect/></svg>`,
+      ],
+      // draw.io keeps a copy of the diagram in an attribute of the root.
+      [
+        'a copy of such a label in an attribute of the root',
+        `<svg xmlns="http://www.w3.org/2000/svg" content="&lt;div xmlns='${xhtml}'&gt;Label&lt;/div&gt;"><rect/></svg>`,
+      ],
+      // A `>` inside a quoted value does not end the root, so the declaration after it is read.
+      [
+        'the root in the SVG namespace, a > in an attribute before it, and a prefix for the other after it',
+        `<svg xmlns="http://www.w3.org/2000/svg" data-x="a > b" xmlns:y="${xhtml}"><rect/></svg>`,
+      ],
+      // draw.io keeps a copy of the diagram in an attribute of the root, which can run past the
+      // first 8 KiB: the reading ends inside the value, and the root stands as it began.
+      [
+        'the root cut by the end of the first 8 KiB inside an attribute',
+        `<svg xmlns="http://www.w3.org/2000/svg" data-x="${'a'.repeat(9000)}"><rect/></svg>`,
+      ],
+      // An empty diagram: the root closes itself after an attribute.
+      ['a root that closes itself', '<svg xmlns="http://www.w3.org/2000/svg"/>'],
+    ] as const) {
+      expect(await detectAssetType(enc(text), 'diagram.svg'), label).toEqual({
+        ok: true,
+        contentType: 'image/svg+xml',
+      })
+    }
+    // The root itself in the namespace is a page, however its declaration is written.
+    for (const [label, text] of [
+      ['the root in the namespace', `<svg xmlns="${xhtml}"><script/></svg>`],
+      [
+        'the root in the namespace, single quotes and spaces around =',
+        `<svg  xmlns = '${xhtml}'  ><script/></svg>`,
+      ],
+      [
+        'the root in the namespace, in capitals',
+        `<svg xmlns="${xhtml.toUpperCase()}"><script/></svg>`,
+      ],
+      // A `>` inside a quoted value does not end the root: the declaration is read after it.
+      [
+        'the root in the namespace after an attribute holding a >',
+        `<svg data-x="a > b" xmlns="${xhtml}"><script/></svg>`,
+      ],
+      // Not well-formed XML, which asks for quotes, and read as HTML would.
+      [
+        'the root in the namespace, the value without quotes',
+        `<svg xmlns=${xhtml}><script/></svg>`,
+      ],
+    ] as const) {
+      const result = await detectAssetType(enc(text), 'diagram.svg')
+      expect(result.ok, label).toBe(false)
+    }
+  })
+
   test('rejects mismatched binary/svg extensions, NUL/non-UTF-8 blobs and unknown extensions', async () => {
     expect((await detectAssetType(enc('not an svg'), 'fake.svg')).ok).toBe(false)
     expect((await detectAssetType(enc('plain text'), 'fake.png')).ok).toBe(false)

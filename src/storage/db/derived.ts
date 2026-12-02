@@ -262,6 +262,13 @@ export async function syncDocumentAssetLinks(
   if (existing.length === 0) return
 
   const resolved = await resolveLinks(db, document.id, document.path, existing)
+  // One statement for every group of links that resolve alike now, in batches of a thousand: a
+  // document may hold tens of thousands of links to one asset, and one statement per link held
+  // the lock of the document for 1.5 s for ten thousand (the second review of R1.12).
+  const groups = new Map<
+    string,
+    { resolvedAssetId: string | null; resolvedDocumentId: string | null; ords: number[] }
+  >()
   for (let i = 0; i < existing.length; i++) {
     const prev = existing[i]
     const next = resolved[i]
@@ -272,13 +279,24 @@ export async function syncDocumentAssetLinks(
     ) {
       continue
     }
-    await db
-      .update(documentLinks)
-      .set({
-        resolvedAssetId: next.resolvedAssetId,
-        resolvedDocumentId: next.resolvedDocumentId,
-      })
-      .where(and(eq(documentLinks.documentId, document.id), eq(documentLinks.ord, prev.ord)))
+    const key = `${next.resolvedAssetId ?? ''}\u0000${next.resolvedDocumentId ?? ''}`
+    const group = groups.get(key) ?? {
+      resolvedAssetId: next.resolvedAssetId,
+      resolvedDocumentId: next.resolvedDocumentId,
+      ords: [],
+    }
+    group.ords.push(prev.ord)
+    groups.set(key, group)
+  }
+  for (const { resolvedAssetId, resolvedDocumentId, ords } of groups.values()) {
+    for (const batch of batches(ords)) {
+      await db
+        .update(documentLinks)
+        .set({ resolvedAssetId, resolvedDocumentId })
+        .where(
+          and(eq(documentLinks.documentId, document.id), inArray(documentLinks.ord, [...batch])),
+        )
+    }
   }
 }
 

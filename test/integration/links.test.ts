@@ -159,13 +159,16 @@ describe('link rewriting on read and document links against real stores', () => 
       }),
     })
     expect(col.status).toBe(201)
-  })
+    // Like every integration file, the setup has the time two containers take to start: without it
+    // the 5 s of Bun ended the hook on the runner of the CI, and no test of this file ran there
+    // from R1.11 to the review of R1.12 (found in the second review of R1.12).
+  }, 180_000)
 
   afterAll(async () => {
     derive?.end()
     await database?.close()
     await Promise.all([container?.stop(), store?.stop()])
-  })
+  }, 60_000)
 
   test('default read is byte-identical, links=resolved changes only resolved URL ranges, and /links reflects live targets', async () => {
     const target = await createDoc(

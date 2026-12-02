@@ -216,6 +216,9 @@ const HTML_ROOT_TAGS: ReadonlySet<string> = new Set([
   'style',
 ])
 
+/** The namespace of XHTML. A root element that declares it as its own is a page. */
+const XHTML_NAMESPACE = 'http://www.w3.org/1999/xhtml'
+
 const PREFIX_INSPECT_BYTES = 8192
 
 /** Checks raw executable magic numbers directly in addition to `file-type`. */
@@ -305,12 +308,66 @@ function inspectTextMarkup(text: string): 'shebang' | 'html' | 'svg' | 'other' {
   const tag = tagEnd === -1 ? rest : rest.slice(0, tagEnd)
   if (HTML_ROOT_TAGS.has(tag)) return 'html'
   if (tag === 'svg') {
-    // Reject an SVG element pretending to live in the XHTML namespace.
-    if (lower.includes('http://www.w3.org/1999/xhtml')) return 'html'
-    return 'svg'
+    // An SVG element that lives in the XHTML namespace is a page, as `<html>` is. Only its own
+    // declaration says so: the namespace named anywhere else in the file, as in the HTML label of
+    // a `<foreignObject>` that draw.io writes, or in a comment, says nothing about the root, and
+    // reading it there refused every SVG export of draw.io (the second review of R1.12).
+    return declaresDefaultNamespace(lower, at, XHTML_NAMESPACE) ? 'html' : 'svg'
   }
-  if (lower.includes('http://www.w3.org/1999/xhtml')) return 'html'
+  if (lower.includes(XHTML_NAMESPACE)) return 'html'
   return 'other'
+}
+
+/**
+ * Whether the start tag that begins at `at` declares `namespace` as its
+ * default namespace, as `xmlns="http://www.w3.org/1999/xhtml"` on the root
+ * does. `text` is in lower case. Linear in the length of the tag, and a `>`
+ * inside a quoted value does not end it.
+ */
+function declaresDefaultNamespace(text: string, at: number, namespace: string): boolean {
+  const end = text.length
+  let i = at + 1
+  while (i < end && !isAsciiWhitespace(text.charCodeAt(i)) && text[i] !== '>') i += 1
+  while (i < end) {
+    while (i < end && isAsciiWhitespace(text.charCodeAt(i))) i += 1
+    if (i >= end || text[i] === '>') return false
+    if (text[i] === '/') {
+      i += 1
+      continue
+    }
+    // The name of an attribute, up to `=`, a space or the end of the tag.
+    const nameStart = i
+    while (
+      i < end &&
+      text[i] !== '=' &&
+      !isAsciiWhitespace(text.charCodeAt(i)) &&
+      text[i] !== '>'
+    ) {
+      i += 1
+    }
+    const name = text.slice(nameStart, i)
+    while (i < end && isAsciiWhitespace(text.charCodeAt(i))) i += 1
+    if (text[i] !== '=') continue
+    i += 1
+    while (i < end && isAsciiWhitespace(text.charCodeAt(i))) i += 1
+    const quote = text[i]
+    let value: string
+    if (quote === '"' || quote === "'") {
+      const from = i + 1
+      let to = from
+      while (to < end && text[to] !== quote) to += 1
+      value = text.slice(from, to)
+      i = to < end ? to + 1 : to
+    } else {
+      const from = i
+      let to = from
+      while (to < end && text[to] !== '>' && !isAsciiWhitespace(text.charCodeAt(to))) to += 1
+      value = text.slice(from, to)
+      i = to
+    }
+    if (name === 'xmlns' && value === namespace) return true
+  }
+  return false
 }
 
 function isAsciiWhitespace(code: number): boolean {
