@@ -419,7 +419,7 @@ describe('moving, deleting and restoring a document against PostgreSQL and the o
     await database.close()
     await container.stop()
     await store.stop()
-  })
+  }, 60_000)
 
   // ---- Moving and renaming ----
 

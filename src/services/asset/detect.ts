@@ -230,7 +230,10 @@ function rawExecutableKind(bytes: Uint8Array): string | undefined {
   const b3 = bytes[3]
   if (b0 === 0x7f && b1 === 0x45 && b2 === 0x4c && b3 === 0x46) return 'ELF executable'
   if (b0 === 0x00 && b1 === 0x61 && b2 === 0x73 && b3 === 0x6d) return 'WebAssembly binary'
-  const magic = ((b0 ?? 0) << 24) | ((b1 ?? 0) << 16) | ((b2 ?? 0) << 8) | (b3 ?? 0)
+  // Read as the four bytes, without a sign: each of these magics begins with a byte over 0x7f,
+  // and the shift alone made the number negative, so that none of them ever matched (the third
+  // review of R1.12).
+  const magic = (((b0 ?? 0) << 24) | ((b1 ?? 0) << 16) | ((b2 ?? 0) << 8) | (b3 ?? 0)) >>> 0
   if (
     magic === 0xfeedface ||
     magic === 0xcefaedfe ||
@@ -307,30 +310,37 @@ function inspectTextMarkup(text: string): 'shebang' | 'html' | 'svg' | 'other' {
   const tagEnd = rest.search(/[\s/>]/)
   const tag = tagEnd === -1 ? rest : rest.slice(0, tagEnd)
   if (HTML_ROOT_TAGS.has(tag)) return 'html'
-  if (tag === 'svg') {
-    // An SVG element that lives in the XHTML namespace is a page, as `<html>` is. Only its own
-    // declaration says so: the namespace named anywhere else in the file, as in the HTML label of
-    // a `<foreignObject>` that draw.io writes, or in a comment, says nothing about the root, and
-    // reading it there refused every SVG export of draw.io (the second review of R1.12).
-    return declaresDefaultNamespace(lower, at, XHTML_NAMESPACE) ? 'html' : 'svg'
-  }
-  if (lower.includes(XHTML_NAMESPACE)) return 'html'
-  return 'other'
+  // An element that lives in the XHTML namespace is a page, as `<html>` is, an `<svg>` root as any
+  // other. Only its own start tag says which namespace that is. The namespace named anywhere else
+  // says nothing about the root: in the HTML label that draw.io writes inside a `<foreignObject>`
+  // of its SVG export or in the `label` of a table of its file, in a feed beside its root, in a
+  // stylesheet bound to a prefix, or in a comment, a doctype or a processing instruction before it.
+  // Reading it there refused every SVG export of draw.io (the second review of R1.12), and every
+  // XML and every diagram whose first 8 KiB named the namespace (the third review).
+  if (namespaceOfRoot(lower, at) === XHTML_NAMESPACE) return 'html'
+  return tag === 'svg' ? 'svg' : 'other'
 }
 
 /**
- * Whether the start tag that begins at `at` declares `namespace` as its
- * default namespace, as `xmlns="http://www.w3.org/1999/xhtml"` on the root
- * does. `text` is in lower case. Linear in the length of the tag, and a `>`
- * inside a quoted value does not end it.
+ * The namespace of the element whose start tag begins at `at`, as that tag
+ * alone declares it: the default namespace when its name has no prefix, and
+ * the one bound to its prefix when it has one. `undefined` when the tag
+ * declares none for it. `text` is in lower case. Linear in the length of the
+ * tag, and a `>` inside a quoted value does not end it.
  */
-function declaresDefaultNamespace(text: string, at: number, namespace: string): boolean {
+function namespaceOfRoot(text: string, at: number): string | undefined {
   const end = text.length
   let i = at + 1
-  while (i < end && !isAsciiWhitespace(text.charCodeAt(i)) && text[i] !== '>') i += 1
+  while (i < end && !isAsciiWhitespace(text.charCodeAt(i)) && text[i] !== '>' && text[i] !== '/') {
+    i += 1
+  }
+  const colon = text.indexOf(':', at + 1)
+  const prefix = colon !== -1 && colon < i ? text.slice(at + 1, colon) : undefined
+  let defaultNamespace: string | undefined
+  let ofPrefix: string | undefined
   while (i < end) {
     while (i < end && isAsciiWhitespace(text.charCodeAt(i))) i += 1
-    if (i >= end || text[i] === '>') return false
+    if (i >= end || text[i] === '>') break
     if (text[i] === '/') {
       i += 1
       continue
@@ -365,9 +375,10 @@ function declaresDefaultNamespace(text: string, at: number, namespace: string): 
       value = text.slice(from, to)
       i = to
     }
-    if (name === 'xmlns' && value === namespace) return true
+    if (name === 'xmlns') defaultNamespace = value
+    else if (prefix !== undefined && name === `xmlns:${prefix}`) ofPrefix = value
   }
-  return false
+  return prefix === undefined ? defaultNamespace : ofPrefix
 }
 
 function isAsciiWhitespace(code: number): boolean {

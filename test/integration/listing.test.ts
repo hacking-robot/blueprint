@@ -343,7 +343,7 @@ describe('the listing and the folders against PostgreSQL and the object store', 
     await database?.close()
     await container?.stop()
     await store?.stop()
-  })
+  }, 60_000)
 
   /** Creates a document from a seed and sets the times the store keeps for it. */
   const create = async (document: Seed): Promise<Seed> => {

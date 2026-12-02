@@ -606,7 +606,7 @@ describe('keyword search against PostgreSQL, RustFS and the worker (R1.10)', () 
     await database?.close()
     await container?.stop()
     await store?.stop()
-  })
+  }, 60_000)
 
   test('enforces authentication and the search scope over HTTP', async () => {
     const unauth = await app.request('/v1/search?q=reconciliation')

@@ -104,7 +104,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await local?.stop()
-})
+}, 60_000)
 
 describe('bucket', () => {
   // The first request meets a store that has only just started, on a daemon that is starting the databases of the other files at the same time. It took more than the 5 s of a test in one run of four (review of R1.3), so it has the time the others take to start.

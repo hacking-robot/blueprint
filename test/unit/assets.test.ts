@@ -347,6 +347,109 @@ describe('asset type detection from bytes (FR-A2)', () => {
     }
   })
 
+  test('accepts an XML or a diagram whose text names the XHTML namespace away from its root, and refuses a root that lives in it', async () => {
+    const xhtml = 'http://www.w3.org/1999/xhtml'
+    // What draw.io keeps in the file of a diagram that has a table, uncompressed: the label of
+    // the object, written in the namespace, as do the two uncompressed files of public
+    // repositories that were read for this.
+    const drawio = `<?xml version="1.0" encoding="UTF-8"?>
+<mxfile host="app.diagrams.net">
+  <diagram id="d1" name="Page-1">
+    <mxGraphModel pageWidth="850" pageHeight="1100">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <UserObject label="&lt;table xmlns=&quot;${xhtml}&quot; cellspacing=&quot;0&quot; style=&quot;font-size: 11px&quot;&gt;&lt;tr&gt;&lt;td&gt;Checkout flow&lt;/td&gt;&lt;/tr&gt;&lt;/table&gt;" id="2">
+          <mxGeometry x="40" y="40" width="160" height="80" as="geometry" />
+        </UserObject>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>
+`
+    // Before the third review of R1.12 every one of these was refused as HTML: the namespace
+    // was read anywhere in the first 8 KiB of a file whose root is none of a page's.
+    for (const [label, text, name, contentType] of [
+      [
+        'the file of a diagram of draw.io with a table',
+        drawio,
+        'service.drawio',
+        'application/xml',
+      ],
+      [
+        'an Atom feed whose entry holds its content as XHTML (RFC 4287)',
+        `<?xml version="1.0" encoding="utf-8"?>\n<feed xmlns="http://www.w3.org/2005/Atom">\n  <title>Notes</title>\n  <entry>\n    <content type="xhtml">\n      <div xmlns="${xhtml}"><p>Checkout <em>flow</em></p></div>\n    </content>\n  </entry>\n</feed>\n`,
+        'feed.xml',
+        'application/xml',
+      ],
+      [
+        'a stylesheet bound to a prefix of the namespace',
+        `<?xml version="1.0"?>\n<xsl:stylesheet xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:x="${xhtml}" version="1.0">\n  <xsl:template match="/"><x:html><x:body/></x:html></xsl:template>\n</xsl:stylesheet>\n`,
+        'page.xml',
+        'application/xml',
+      ],
+      [
+        'a property list that keeps the address as a value',
+        `<?xml version="1.0"?>\n<plist version="1.0"><dict><key>namespace</key><string>${xhtml}</string></dict></plist>`,
+        'Info.plist',
+        'application/xml',
+      ],
+      ['a comment before the root', `<!-- from ${xhtml} --><data/>`, 'data.xml', 'application/xml'],
+      [
+        'a doctype before the root',
+        `<!DOCTYPE data SYSTEM "${xhtml}"><data/>`,
+        'data.xml',
+        'application/xml',
+      ],
+      [
+        'a processing instruction before the root',
+        `<?xml-stylesheet href="${xhtml}"?><data/>`,
+        'data.xml',
+        'application/xml',
+      ],
+      // A note that begins with a tag and goes on to speak of the namespace is no page either.
+      [
+        'a Markdown note that begins with a tag and names the namespace',
+        `<p align="center">See ${xhtml} for the namespace.</p>\n`,
+        'notes.md',
+        'text/markdown',
+      ],
+    ] as const) {
+      expect(await detectAssetType(enc(text), name), label).toEqual({ ok: true, contentType })
+    }
+    // The root itself in the namespace is a page, under a name of its own or under a prefix.
+    for (const [label, text] of [
+      ['a fragment whose root lives in the namespace', `<div xmlns="${xhtml}"><p>hi</p></div>`],
+      [
+        'a root with a prefix bound to the namespace',
+        `<x:html xmlns:x="${xhtml}"><x:body/></x:html>`,
+      ],
+      [
+        'the same with spaces around the = and capitals',
+        `<X:HTML  xmlns:X = '${xhtml.toUpperCase()}'  ><X:BODY/></X:HTML>`,
+      ],
+    ] as const) {
+      expect((await detectAssetType(enc(text), 'page.xml')).ok, label).toBe(false)
+    }
+  })
+
+  test('reads the magic numbers of Mach-O and of the JVM by itself, where file-type does not', async () => {
+    // The magic, then text. A universal binary read the other way round (`be ba fe ca`) is of no
+    // type file-type knows, so the reading of the service is all that refuses it; before the
+    // third review of R1.12 it compared a signed number with these magics and never matched one.
+    const after = (magic: readonly number[]) =>
+      Uint8Array.from([...magic, ...[...' is not a document'].flatMap((ch) => ch.charCodeAt(0))])
+    const reason = 'contains an executable (Mach-O or JVM binary), which is not allowed'
+    for (const [label, magic] of [
+      ['Mach-O of 32 bits', [0xfe, 0xed, 0xfa, 0xce]],
+      ['Mach-O of 64 bits, read the other way round', [0xcf, 0xfa, 0xed, 0xfe]],
+      ['a universal binary', [0xca, 0xfe, 0xba, 0xbe]],
+      ['a universal binary read the other way round', [0xbe, 0xba, 0xfe, 0xca]],
+    ] as const) {
+      expect(await detectAssetType(after(magic), 'notes.txt'), label).toEqual({ ok: false, reason })
+    }
+  })
+
   test('rejects mismatched binary/svg extensions, NUL/non-UTF-8 blobs and unknown extensions', async () => {
     expect((await detectAssetType(enc('not an svg'), 'fake.svg')).ok).toBe(false)
     expect((await detectAssetType(enc('plain text'), 'fake.png')).ok).toBe(false)
@@ -358,6 +461,23 @@ describe('asset type detection from bytes (FR-A2)', () => {
     )
     expect((await detectAssetType(Uint8Array.from([0xc0, 0xaf]), 'bad-utf8.txt')).ok).toBe(false)
     expect((await detectAssetType(enc('hello'), 'unknown.foobar')).ok).toBe(false)
+    // A binary type that file-type names and the allowlist does not hold, and a text extension
+    // that only `mime` resolves: two ways of the detector that no test had reached (the third
+    // review of R1.12).
+    expect(
+      await detectAssetType(
+        Uint8Array.from([0x38, 0x42, 0x50, 0x53, 0x00, 0x01, 0x00, 0x00]),
+        'layout.psd',
+      ),
+    ).toEqual({
+      ok: false,
+      reason:
+        'has binary type "image/vnd.adobe.photoshop", which is not in the allowed asset types',
+    })
+    expect(await detectAssetType(enc('plain notes\n'), 'notes.text')).toEqual({
+      ok: true,
+      contentType: 'text/plain',
+    })
     // Unclosed comment/PI falls back safely without hanging.
     expect(await detectAssetType(enc('<!-- unclosed'), 'notes.txt')).toEqual({
       ok: true,

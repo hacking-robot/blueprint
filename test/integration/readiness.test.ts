@@ -82,7 +82,7 @@ describe('readiness against real stores', () => {
     await database.close()
     await postgres.stop()
     await s3.stop()
-  })
+  }, 60_000)
 
   function readiness(
     requireVersioning: boolean,

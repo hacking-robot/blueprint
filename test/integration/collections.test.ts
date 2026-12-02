@@ -64,7 +64,7 @@ describe('the service of collections against PostgreSQL', () => {
   afterAll(async () => {
     await database.close()
     await container.stop()
-  })
+  }, 60_000)
 
   /** Where a piece of text stands in a file: its line and its first column, both counted from 1. */
   function place(text: string, needle: string): { line: number; column: number } {

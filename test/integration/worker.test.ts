@@ -363,7 +363,7 @@ afterAll(async () => {
   await database?.close()
   await container?.stop()
   await store?.stop()
-})
+}, 60_000)
 
 describe('the queue', () => {
   test('gives a worker the oldest job that is due, counts its attempt, and shows its document as indexing', async () => {

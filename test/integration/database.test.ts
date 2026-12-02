@@ -41,7 +41,7 @@ describe('the pool against a real PostgreSQL', () => {
 
   afterAll(async () => {
     await container?.stop()
-  })
+  }, 60_000)
 
   test('a connection that dies while its client is checked out does not end the process: the query in flight fails, the error is logged, and the pool goes on', async () => {
     const database = createDatabase(container.getConnectionUri(), logger)

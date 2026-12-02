@@ -313,7 +313,7 @@ describe('documents against PostgreSQL and the object store', () => {
     await database.close()
     await container.stop()
     await store.stop()
-  })
+  }, 60_000)
 
   // ---- The checks that end the slice ----
 

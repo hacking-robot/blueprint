@@ -280,7 +280,7 @@ The referrer reconciles nothing itself.
     await database?.close()
     await container?.stop()
     await store?.stop()
-  })
+  }, 60_000)
 
   test('the seventh migration creates the three tables, with the keys and the index of the outline, the links and the chunks', async () => {
     const tables = await database.pool.query(

@@ -51,7 +51,7 @@ describe('the authentication service against PostgreSQL', () => {
   afterAll(async () => {
     await database.close()
     await container.stop()
-  })
+  }, 60_000)
 
   let token = ''
   let clientId = ''

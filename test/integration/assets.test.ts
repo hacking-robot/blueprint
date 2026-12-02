@@ -1060,6 +1060,75 @@ describe('assets (PostgreSQL + RustFS + live worker)', () => {
     expect(refused.status).toBe(422)
   })
 
+  test('accepts the file of a diagram of draw.io whose table label names the XHTML namespace, and an XML feed that names it beside its root', async () => {
+    const docId = await createDoc(
+      'applications/checkout/prd/diagram.md',
+      docMarkdown('Diagram', '[The table of the service](service.drawio), [the feed](feed.xml)'),
+    )
+    const xhtml = 'http://www.w3.org/1999/xhtml'
+    // What draw.io keeps for a diagram with a table, uncompressed: the label of the object, in the namespace.
+    const native = `<?xml version="1.0" encoding="UTF-8"?>
+<mxfile host="app.diagrams.net">
+  <diagram id="d1" name="Page-1">
+    <mxGraphModel pageWidth="850" pageHeight="1100">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <UserObject label="&lt;table xmlns=&quot;${xhtml}&quot; cellspacing=&quot;0&quot; style=&quot;font-size: 11px&quot;&gt;&lt;tr&gt;&lt;td&gt;Checkout flow&lt;/td&gt;&lt;/tr&gt;&lt;/table&gt;" id="2">
+          <mxGeometry x="40" y="40" width="160" height="80" as="geometry" />
+        </UserObject>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>
+`
+    // Before the third review of R1.12 both were 422, "contains HTML or XHTML content": the
+    // namespace was read anywhere in the first 8 KiB of a file whose root is none of a page's.
+    const form = new FormData()
+    form.append('file', new File([native], 'service.drawio'))
+    form.append(
+      'file',
+      new File(
+        [
+          `<?xml version="1.0" encoding="utf-8"?>\n<feed xmlns="http://www.w3.org/2005/Atom">\n  <entry>\n    <content type="xhtml"><div xmlns="${xhtml}"><p>Checkout</p></div></content>\n  </entry>\n</feed>\n`,
+        ],
+        'feed.xml',
+      ),
+    )
+    const res = await app.request(`/v1/documents/${docId}/assets`, {
+      method: 'POST',
+      headers: alice,
+      body: form,
+    })
+    expect(res.status, await res.clone().text()).toBe(201)
+    const uploaded = (await res.json()) as { assets: AssetView[] }
+    expect(uploaded.assets.map((a) => [a.name, a.content_type])).toEqual([
+      ['service.drawio', 'application/xml'],
+      ['feed.xml', 'application/xml'],
+    ])
+
+    // They are XML like any other: the references of the document resolve to them, and they
+    // download as attachments under the sandboxing policy.
+    await runJobs()
+    const listed = (await (
+      await app.request(`/v1/documents/${docId}/assets`, { headers: alice })
+    ).json()) as AssetList
+    expect(listed.assets.map((a) => [a.name, a.referenced])).toEqual([
+      ['feed.xml', true],
+      ['service.drawio', true],
+    ])
+    const downloaded = await app.request(`/v1/documents/${docId}/assets/service.drawio`, {
+      headers: readOnlyAuth,
+    })
+    expect(downloaded.status).toBe(200)
+    expect(downloaded.headers.get('Content-Type')).toBe('application/xml')
+    expect(downloaded.headers.get('Content-Disposition')).toBe(
+      'attachment; filename="service.drawio"',
+    )
+    expect(downloaded.headers.get('Content-Security-Policy')).toBe("sandbox; default-src 'none'")
+    expect(await downloaded.text()).toBe(native)
+  })
+
   test('re-resolves the links of a document in one statement for every group of links that resolve alike', async () => {
     // An application whose every statement is recorded, built as `app` is.
     const statements: string[] = []
