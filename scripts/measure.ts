@@ -11,8 +11,8 @@ import { loadConfig } from '../src/config'
 import { auditEventSchema } from '../src/domain/audit'
 import { createPasswordVerifier } from '../src/domain/auth/accounts'
 import { parseStoredPassword } from '../src/domain/auth/passwords'
-import { documentSchema } from '../src/domain/documents'
-import { normalizePublicBaseUrl } from '../src/domain/links'
+import { documentSchema, resolvedDocumentSchema } from '../src/domain/documents'
+import { documentLinksSchema, normalizePublicBaseUrl } from '../src/domain/links'
 import { activeStatuses, searchResponseSchema } from '../src/domain/search'
 import { createDeriveThread } from '../src/indexing/derive-thread'
 import { createWorker } from '../src/indexing/worker'
@@ -80,6 +80,38 @@ let createdClientRequestId: string | undefined
 const createdIds: string[] = []
 const createdSha256s: string[] = []
 
+class InterruptedError extends Error {
+  readonly signal: NodeJS.Signals
+  constructor(signal: NodeJS.Signals) {
+    super(`Interrupted by ${signal}`)
+    this.signal = signal
+  }
+}
+
+const abortController = new AbortController()
+let interruptedSignal: NodeJS.Signals | undefined
+const onSignal = (signal: NodeJS.Signals) => {
+  if (interruptedSignal === undefined) {
+    interruptedSignal = signal
+    abortController.abort(new InterruptedError(signal))
+  }
+}
+const onSigint = () => onSignal('SIGINT')
+const onSigterm = () => onSignal('SIGTERM')
+process.on('SIGINT', onSigint)
+process.on('SIGTERM', onSigterm)
+
+function throwIfInterrupted(): void {
+  if (interruptedSignal !== undefined) {
+    throw new InterruptedError(interruptedSignal)
+  }
+}
+
+function formatShare(count: number, total: number): string {
+  const pct = (count / total) * 100
+  return `${pct >= 10 ? pct.toFixed(0) : pct.toFixed(1)}% of table`
+}
+
 function build50KbDocument(index: number, uniqueToken: string, collectionAddress: string): string {
   const header = [
     '---',
@@ -146,15 +178,16 @@ try {
     `Corpus: ${totalDocs.toLocaleString()} documents, ${Number(c?.chunks).toLocaleString()} chunks, ${Number(c?.audits).toLocaleString()} audit_events, ${Number(c?.collections).toLocaleString()} collections, ${totalLinks.toLocaleString()} links\n`,
   )
 
-  const blobDocRows = await database.pool.query<{ id: string }>(`
-    SELECT id
+  const blobDocRows = await database.pool.query<{ id: string; path: string }>(`
+    SELECT id, path
     FROM documents
     WHERE deleted_at IS NULL
       AND labels @> '{"bench-blob":"true"}'::jsonb
     ORDER BY id ASC
     LIMIT 100
   `)
-  const blobDocIds = blobDocRows.rows.map((r) => r.id)
+  const blobDocs = blobDocRows.rows
+  const blobDocIds = blobDocs.map((r) => r.id)
   if (blobDocIds.length === 0) {
     throw new Error(
       'No seeded documents with S3 blobs found (expected label bench-blob=true); re-run `bun run seed`.',
@@ -170,15 +203,19 @@ try {
       END AS address,
       count(d.id)::text AS doc_count
     FROM collections c
-    LEFT JOIN documents d ON d.collection_id = c.id AND d.deleted_at IS NULL
+    INNER JOIN documents d ON d.collection_id = c.id AND d.deleted_at IS NULL
     GROUP BY c.id, c.kind, c.slug
     ORDER BY count(d.id) DESC, c.slug ASC
     LIMIT 2
   `)
-  const primaryCollection = colRows.rows[0]?.address
-  const secondaryCollection = colRows.rows[1]?.address
+  const primaryColRow = colRows.rows[0]
+  const secondaryColRow = colRows.rows[1]
+  const primaryCollection = primaryColRow?.address
+  const primaryCollectionCount = Number(primaryColRow?.doc_count ?? 0)
+  const secondaryCollection = secondaryColRow?.address
+  const secondaryCollectionCount = Number(secondaryColRow?.doc_count ?? 0)
   if (primaryCollection === undefined) {
-    throw new Error('No collections found in corpus; run `bun run seed` first.')
+    throw new Error('No collections with live documents found in corpus; run `bun run seed` first.')
   }
 
   const seededClientRow = await database.pool.query<{ id: string }>(`
@@ -276,8 +313,12 @@ try {
   async function getJson<T = unknown>(
     path: string,
   ): Promise<{ status: number; ms: number; body: T }> {
+    throwIfInterrupted()
     const t0 = performance.now()
-    const res = await fetch(`${baseUrl}${path}`, { headers: authHeaders })
+    const res = await fetch(`${baseUrl}${path}`, {
+      headers: authHeaders,
+      signal: abortController.signal,
+    })
     const body = (await res.json()) as T
     const ms = performance.now() - t0
     if (res.status !== 200) {
@@ -287,8 +328,12 @@ try {
   }
 
   async function getText(path: string): Promise<{ status: number; ms: number; text: string }> {
+    throwIfInterrupted()
     const t0 = performance.now()
-    const res = await fetch(`${baseUrl}${path}`, { headers: authHeaders })
+    const res = await fetch(`${baseUrl}${path}`, {
+      headers: authHeaders,
+      signal: abortController.signal,
+    })
     const text = await res.text()
     const ms = performance.now() - t0
     if (res.status !== 200) {
@@ -377,10 +422,11 @@ try {
   })
 
   const docId = (i: number) => blobDocIds[i % blobDocIds.length] as string
+  const docPath = (i: number) => blobDocs[i % blobDocs.length]?.path as string
   const resolvedUrlPrefix = `${normalizePublicBaseUrl(config.publicBaseUrl)}/v1/documents/`
   const rows: BenchmarkRow[] = []
 
-  // 1. Metadata & content reads (NFR-2)
+  // 1. Metadata, resolve, links & content reads (NFR-2)
   rows.push(
     await measureGet<{ document: unknown }>(
       'Metadata read (GET /v1/documents/{id})',
@@ -389,6 +435,33 @@ try {
         targetMs: 100,
         assertFirst: (body) => {
           documentSchema.parse(body.document)
+        },
+      },
+    ),
+  )
+  rows.push(
+    await measureGet(
+      'Resolve by path (GET /v1/resolve)',
+      (i) => `/v1/resolve?reference=${encodeURIComponent(docPath(i))}`,
+      {
+        targetMs: 100,
+        assertFirst: (body) => {
+          resolvedDocumentSchema.parse(body)
+        },
+      },
+    ),
+  )
+  rows.push(
+    await measureGet<{ links: unknown[] }>(
+      'Document links (GET /v1/documents/{id}/links)',
+      (i) => `/v1/documents/${docId(i)}/links`,
+      {
+        targetMs: 100,
+        assertFirst: (body) => {
+          const parsed = documentLinksSchema.parse(body)
+          if (totalDocs >= 2 && totalLinks > 0 && parsed.links.length === 0) {
+            throw new Error('Document links returned 0 links for blob-backed document')
+          }
         },
       },
     ),
@@ -469,6 +542,13 @@ try {
       { targetMs: 200, ...assertNonEmptyList('List path prefix') },
     ),
   )
+  rows.push(
+    await measureGet(
+      'List documents (sort=path, indexed)',
+      () => '/v1/documents?sort=path&limit=25',
+      { targetMs: 200, ...assertNonEmptyList('List sort=path') },
+    ),
+  )
   for (const sort of ['title', 'created', 'milestone', 'type', 'status', 'stage'] as const) {
     rows.push(
       await measureGet(
@@ -486,6 +566,13 @@ try {
     ),
   )
   rows.push(
+    await measureGet(
+      'List documents (text match selective: q=#1)',
+      () => '/v1/documents?q=%231&limit=25',
+      { targetMs: 200, ...assertNonEmptyList('List selective text match') },
+    ),
+  )
+  rows.push(
     await measureGet<{ documents: unknown[]; count: number | null }>(
       'List documents (count=true)',
       () => `/v1/documents?collection=${encodeURIComponent(primaryCollection)}&count=true&limit=25`,
@@ -500,9 +587,10 @@ try {
       },
     ),
   )
+  const primaryShare = formatShare(primaryCollectionCount, totalDocs)
   rows.push(
     await measureGet<{ folders: unknown[] }>(
-      `Folders (collection=${primaryCollection}, 50% of table)`,
+      `Folders (collection=${primaryCollection}, ${primaryShare})`,
       () => `/v1/documents/folders?collection=${encodeURIComponent(primaryCollection)}`,
       {
         targetMs: 200,
@@ -525,9 +613,10 @@ try {
     ),
   )
   if (secondaryCollection !== undefined) {
+    const secondaryShare = formatShare(secondaryCollectionCount, totalDocs)
     rows.push(
       await measureGet<{ folders: unknown[] }>(
-        `Folders (collection=${secondaryCollection}, ~2.6% of table)`,
+        `Folders (collection=${secondaryCollection}, ${secondaryShare})`,
         () => `/v1/documents/folders?collection=${encodeURIComponent(secondaryCollection)}`,
         {
           targetMs: 200,
@@ -576,6 +665,35 @@ try {
       { targetMs: 300, ...assertNonEmptySearch('Search filtered') },
     ),
   )
+  rows.push(
+    await measureGet<{ results: unknown[]; count: number | null }>(
+      'Search english (count=true: quorum_election_v2)',
+      () => '/v1/search?q=quorum_election_v2&count=true&limit=20',
+      {
+        targetMs: 300,
+        ...assertNonEmptySearch('Search count=true'),
+        assertEach: (body) => {
+          if (body.results.length === 0 || body.count === null || body.count <= 0) {
+            throw new Error(`Search count=true returned invalid count=${body.count}`)
+          }
+        },
+      },
+    ),
+  )
+  const phrasePage1 = await getJson<{ results: unknown[]; next_cursor: string | null }>(
+    '/v1/search?q=%22streaming+replication%22&limit=20',
+  )
+  if (phrasePage1.body.next_cursor !== null) {
+    const phraseCursor = phrasePage1.body.next_cursor
+    rows.push(
+      await measureGet(
+        'Search english (page 2 cursor: "streaming replication")',
+        () =>
+          `/v1/search?q=%22streaming+replication%22&limit=20&cursor=${encodeURIComponent(phraseCursor)}`,
+        { targetMs: 300, ...assertNonEmptySearch('Search cursor page 2') },
+      ),
+    )
+  }
   rows.push(
     await measureGet(
       'Search simple/identifier (pg_stat_statements)',
@@ -673,7 +791,7 @@ try {
   )
   explainSections.push(
     [
-      `### EXPLAIN: foldersStatement (collection=${primaryCollection}, 50% of table)`,
+      `### EXPLAIN: foldersStatement (collection=${primaryCollection}, ${primaryShare})`,
       ...explainFolders.rows.map((r) => r['QUERY PLAN']),
     ].join('\n'),
   )
@@ -698,6 +816,7 @@ try {
     const lagTimes: number[] = []
     const runTag = Date.now().toString(36)
     for (let i = 0; i < lagSamples; i++) {
+      throwIfInterrupted()
       const token = `lagprobe_${runTag}_${i}`
       const md = build50KbDocument(i, token, primaryCollection)
       const path = `${primaryCollection}/lag-probe/doc-${runTag}-${i}.md`
@@ -709,6 +828,7 @@ try {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({ path, content: md }),
+        signal: abortController.signal,
       })
       if (createRes.status !== 201) {
         throw new Error(
@@ -725,6 +845,7 @@ try {
       // Poll until indexed and searchable.
       let indexed = false
       while (performance.now() - t0 < 30_000) {
+        throwIfInterrupted()
         const docRes = await getJson<{ document: { index_status: string } }>(
           `/v1/documents/${createdId}`,
         )
@@ -767,7 +888,17 @@ try {
     )
     process.exitCode = 1
   }
+} catch (error) {
+  if (error instanceof InterruptedError || interruptedSignal !== undefined) {
+    const signal = error instanceof InterruptedError ? error.signal : interruptedSignal
+    console.error(`\nInterrupted by ${signal}; cleaning up benchmark probe rows...`)
+    process.exitCode = signal === 'SIGINT' ? 130 : 143
+  } else {
+    throw error
+  }
 } finally {
+  process.off('SIGINT', onSigint)
+  process.off('SIGTERM', onSigterm)
   worker?.stop()
   if (workerLoop !== undefined) {
     await workerLoop.catch(() => {})
@@ -776,26 +907,46 @@ try {
   server?.stop(true)
 
   // Clean up lag-probe documents, blobs, and the ephemeral benchmark client so the
-  // seeded corpus keeps its exact counts across repeated runs.
+  // seeded corpus keeps its exact counts across repeated runs, even if interrupted
+  // while a POST /v1/documents response is still in flight.
   if (createdIds.length > 0 || createdClientId !== undefined) {
+    const idsToDelete = new Set(createdIds)
+    const shasToDelete = new Set(createdSha256s)
     try {
-      if (createdIds.length > 0) {
+      if (createdClientId !== undefined) {
+        const committedByClient = await database.pool.query<{
+          id: string
+          current_sha256: string
+        }>(
+          `SELECT DISTINCT d.id, d.current_sha256
+           FROM documents d
+           INNER JOIN document_versions v ON v.document_id = d.id
+           WHERE v.author_client_id = $1::uuid`,
+          [createdClientId],
+        )
+        for (const row of committedByClient.rows) {
+          idsToDelete.add(row.id)
+          shasToDelete.add(row.current_sha256)
+        }
+      }
+      const deleteIds = [...idsToDelete]
+      if (deleteIds.length > 0) {
         await database.pool.query(
           `DELETE FROM jobs WHERE (payload->>'document_id') = ANY($1::text[])`,
-          [createdIds],
+          [deleteIds],
         )
         await database.pool.query('DELETE FROM audit_events WHERE document_id = ANY($1::uuid[])', [
-          createdIds,
+          deleteIds,
         ])
         await database.pool.query(
           'DELETE FROM document_versions WHERE document_id = ANY($1::uuid[])',
-          [createdIds],
+          [deleteIds],
         )
         await database.pool.query(
           'DELETE FROM document_aliases WHERE document_id = ANY($1::uuid[])',
-          [createdIds],
+          [deleteIds],
         )
-        await database.pool.query('DELETE FROM documents WHERE id = ANY($1::uuid[])', [createdIds])
+        await database.pool.query('DELETE FROM documents WHERE id = ANY($1::uuid[])', [deleteIds])
       }
       if (createdClientId !== undefined) {
         await database.pool.query(
@@ -807,7 +958,7 @@ try {
     } catch (cleanupError) {
       console.error('Warning: failed to clean up benchmark probe rows:', cleanupError)
     }
-    for (const sha of createdSha256s) {
+    for (const sha of shasToDelete) {
       await blobs.delete(blobKey(sha)).catch((cleanupError) => {
         console.error(`Warning: failed to delete probe blob ${sha}:`, cleanupError)
       })
