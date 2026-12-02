@@ -18,6 +18,8 @@
     "hash-password": "bun scripts/hash-password.ts",
     "create-client": "bun scripts/create-client.ts",
     "worker": "bun scripts/worker.ts",
+    "seed": "bun scripts/seed.ts",
+    "measure": "bun scripts/measure.ts",
     "compose:infra": "docker compose up -d --wait postgres s3 && docker compose run --rm s3-init",
     "compose:down": "docker compose --profile app down"
   },
