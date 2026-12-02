@@ -9,6 +9,7 @@ import {
   highlightTermGuards,
   type Lexeme,
   parseWebsearchTsquery,
+  sameParsedTerms,
   scoredClauseGroups,
   uniqueClauses,
 } from '../../src/storage/db/tsquery'
@@ -360,5 +361,25 @@ describe('the reader of a tsquery', () => {
       { text: "('a')", forbidden: undefined },
       { text: "('b')", forbidden: ["('y')"] },
     ])
+  })
+
+  test('sameParsedTerms recognizes canonically identical queries regardless of clause or term order', () => {
+    const parsed = (text: string) => {
+      const result = parseWebsearchTsquery(text)
+      expect(result).toBeDefined()
+      return result as NonNullable<typeof result>
+    }
+    expect(
+      sameParsedTerms(parsed("'postgresql' & !'rollback'"), parsed("'postgresql' & !'rollback'")),
+    ).toBe(true)
+    expect(sameParsedTerms(parsed("'a' & 'b' | 'c'"), parsed("'c' | 'b' & 'a'"))).toBe(true)
+    expect(sameParsedTerms(parsed("'a' & !'x' | 'a'"), parsed("'a'"))).toBe(true)
+    expect(
+      sameParsedTerms(parsed("'reconcili' & !'fraud'"), parsed("'reconciliation' & !'fraud'")),
+    ).toBe(false)
+    expect(sameParsedTerms(parsed("'postgresql' & !'rollback'"), parsed("'postgresql'"))).toBe(
+      false,
+    )
+    expect(sameParsedTerms(parsed(''), parsed(''))).toBe(true)
   })
 })

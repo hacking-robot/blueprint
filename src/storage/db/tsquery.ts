@@ -359,6 +359,25 @@ export function clauseTexts(parsed: ParsedTerms): string[] {
 }
 
 /**
+ * Whether two parsed queries produce the exact same match and scoring predicates
+ * (for example `'postgresql' & !'rollback'` under both `english` and `simple`).
+ * When `english` and `simple` agree, `matchedChunksCte` runs one branch without
+ * partitioning on `language` instead of scanning `documents` and `document_chunks`
+ * twice (R1.14 fourth review).
+ */
+export function sameParsedTerms(a: ParsedTerms, b: ParsedTerms): boolean {
+  const keys = (parsed: ParsedTerms) =>
+    uniqueClauses(parsed)
+      .map(
+        (clause) => `${canonicalKey(positiveOf(clause))}\u0001${canonicalKey(forbiddenOf(clause))}`,
+      )
+      .sort()
+  const left = keys(a)
+  const right = keys(b)
+  return left.length === right.length && left.every((value, index) => value === right[index])
+}
+
+/**
  * How many terms the store is asked to rank: the positive terms of each
  * clause it is scored by, a phrase counted by its words. `ts_rank_cd` runs
  * once per clause, and its time grows with the square of the width of its

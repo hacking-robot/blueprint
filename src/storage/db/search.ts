@@ -17,6 +17,7 @@ import {
   highlightTermGuards,
   type ParsedTerms,
   parseWebsearchTsquery,
+  sameParsedTerms,
   scoredClauseGroups,
   uniqueClauses,
 } from './tsquery'
@@ -142,12 +143,13 @@ function matchesOf(terms: ParsedTerms): SQL {
  */
 function matchedChunksCte(terms: QueryTerms, where: ListingWhere, includeScore: boolean): SQL {
   const conditions = listingConditions(where)
-  const branch = (parsed: ParsedTerms, test: SQL) => {
+  const branch = (parsed: ParsedTerms, test?: SQL) => {
     const projection = includeScore
       ? sql`${documentChunks.documentId} as document_id,
       ${documents.updatedAt} as updated_at,
       ${chunkScoreOf(parsed)}::double precision AS chunk_score`
       : sql`${documentChunks.documentId} as document_id`
+    const configCheck = test === undefined ? sql`` : sql`AND ${test}`
     return sql`
     SELECT
       ${projection}
@@ -156,9 +158,21 @@ function matchedChunksCte(terms: QueryTerms, where: ListingWhere, includeScore: 
     WHERE ${documents.deletedAt} IS NULL
       AND ${documentChunks.revision} = ${documents.currentRevision}
       AND ${documents.indexedRevision} = ${documents.currentRevision}
-      AND ${test}
+      ${configCheck}
       AND (${conditions})
       AND ${matchesOf(parsed)}`
+  }
+  // When `english` and `simple` parse to identical predicates (for example `postgresql -rollback`),
+  // both language partitions run the exact same match and score expressions. Collapsing to one
+  // branch avoids scanning twice and drops `lower(split_part(language, '-', 1))`, which PostgreSQL
+  // otherwise underestimates at ~0.5% selectivity. `OFFSET 0` on scored queries preserves the
+  // projection barrier that `UNION ALL` gave so `ts_rank_cd` is evaluated before `Sort` (sorting
+  // 32-byte rows in memory instead of 400-byte tsvectors on disk).
+  if (sameParsedTerms(terms.english, terms.simple)) {
+    return sql`matched_chunks AS (
+      ${branch(terms.english)}
+      ${includeScore ? sql`OFFSET 0` : sql``}
+    )`
   }
   return sql`matched_chunks AS (
     ${branch(terms.english, sql`${CONFIG} = 'en'`)}
@@ -304,7 +318,7 @@ function chunkScoreOf(parsed: ParsedTerms): SQL {
   const scored = scoredClauseGroups(parsed).map((group) =>
     group.forbidden === undefined
       ? sql`ts_rank_cd(${documentChunks.searchVector}, ${group.text}::tsquery)`
-      : sql`case when ${anyNotExcluded(group.forbidden, docId, revision)} then ts_rank_cd(${documentChunks.searchVector}, ${group.text}::tsquery) else 0::double precision end`,
+      : sql`case when (${documentChunks.searchVector} @@ ${group.text}::tsquery) and ${anyNotExcluded(group.forbidden, docId, revision)} then ts_rank_cd(${documentChunks.searchVector}, ${group.text}::tsquery) else 0::double precision end`,
   )
   return scored.length === 0
     ? sql`0::double precision`

@@ -1621,7 +1621,7 @@ describe('keyword search against PostgreSQL, RustFS and the worker (R1.10)', () 
     expect(countRankedLexemes(terms.simple)).toBe(4)
     expect((await getSearch(`q=${encodeURIComponent(permuted)}`)).status).toBe(200)
 
-    // Repeated pure exclusions collapse to one anti-join scan per branch (2 total, not 80), and countSearchStatement computes no ts_rank_cd or score-guard subplans.
+    // Repeated pure exclusions collapse to one anti-join scan when english and simple agree (1 total, not 80), and one per branch when stemming differs (2 total, not 80); countSearchStatement computes no ts_rank_cd or score-guard subplans.
     const repeatedNeg = Array.from({ length: 40 }, () => '-narwhalxeno').join(' OR ')
     const negPlan = await database.db.transaction(async (tx) => {
       const negTerms = await readQueryTerms(tx, repeatedNeg)
@@ -1636,7 +1636,45 @@ describe('keyword search against PostgreSQL, RustFS and the worker (R1.10)', () 
     const excludedScans = planNodes(negPlan).filter(
       (node) => typeof node.Alias === 'string' && node.Alias.startsWith('excluded'),
     )
-    expect(excludedScans).toHaveLength(2)
+    expect(excludedScans).toHaveLength(1)
+
+    const stemmedRepeatedNeg = Array.from({ length: 40 }, () => '-reconciliation').join(' OR ')
+    const stemmedNegPlan = await database.db.transaction(async (tx) => {
+      const negTerms = await readQueryTerms(tx, stemmedRepeatedNeg)
+      const explained = await tx.execute(
+        sql`explain (format json) ${countSearchStatement(negTerms, {
+          filter: { deleted: 'exclude' },
+          collectionIds: undefined,
+        })}`,
+      )
+      return (explained.rows[0] as { 'QUERY PLAN': { Plan: unknown }[] })['QUERY PLAN']?.[0]?.Plan
+    })
+    const stemmedExcludedScans = planNodes(stemmedNegPlan).filter(
+      (node) => typeof node.Alias === 'string' && node.Alias.startsWith('excluded'),
+    )
+    expect(stemmedExcludedScans).toHaveLength(2)
+
+    // When english and simple parse identically (e.g. `postgresql -rollback`), searchDocumentsStatement emits a single GIN-indexable branch instead of scanning twice, and still matches both English and non-English documents.
+    const singleBranchPlan = await database.db.transaction(async (tx) => {
+      await tx.execute(sql`set local enable_seqscan = off`)
+      await tx.execute(sql`set local enable_nestloop = off`)
+      const sameTerms = await readQueryTerms(tx, 'postgresql -rollback')
+      const explained = await tx.execute(
+        sql`explain (format json) ${searchDocumentsStatement({
+          terms: sameTerms,
+          where: { filter: { deleted: 'exclude' }, collectionIds: undefined },
+          position: undefined,
+          limit: 21,
+        })}`,
+      )
+      return (explained.rows[0] as { 'QUERY PLAN': { Plan: unknown }[] })['QUERY PLAN']?.[0]?.Plan
+    })
+    const singleBranchGinScans = planNodes(singleBranchPlan).filter(
+      (node) =>
+        node['Node Type'] === 'Bitmap Index Scan' &&
+        node['Index Name'] === 'document_chunks_search_idx',
+    )
+    expect(singleBranchGinScans).toHaveLength(2)
 
     const countPlan = await database.db.transaction(async (tx) => {
       const mixedTerms = await readQueryTerms(tx, 'narwhalalpha -narwhalxeno OR narwhalbeta')

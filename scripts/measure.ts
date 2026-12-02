@@ -75,6 +75,7 @@ let derive: ReturnType<typeof createDeriveThread> | undefined
 let worker: ReturnType<typeof createWorker> | undefined
 let workerLoop: ReturnType<ReturnType<typeof createWorker>['run']> | undefined
 let server: ReturnType<typeof Bun.serve> | undefined
+const inFlightRequests = new Set<Promise<Response>>()
 let createdClientId: string | undefined
 let createdClientRequestId: string | undefined
 const createdIds: string[] = []
@@ -153,6 +154,7 @@ function build50KbDocument(index: number, uniqueToken: string, collectionAddress
 }
 
 try {
+  throwIfInterrupted()
   // Check corpus counts before starting the server/worker.
   const counts = await database.pool.query<{
     docs: string
@@ -168,6 +170,7 @@ try {
       (SELECT count(*) FROM collections)::text AS collections,
       (SELECT count(*) FROM document_links)::text AS links
   `)
+  throwIfInterrupted()
   const c = counts.rows[0]
   const totalDocs = Number(c?.docs ?? 0)
   const totalLinks = Number(c?.links ?? 0)
@@ -186,6 +189,7 @@ try {
     ORDER BY id ASC
     LIMIT 100
   `)
+  throwIfInterrupted()
   const blobDocs = blobDocRows.rows
   const blobDocIds = blobDocs.map((r) => r.id)
   if (blobDocIds.length === 0) {
@@ -208,6 +212,7 @@ try {
     ORDER BY count(d.id) DESC, c.slug ASC
     LIMIT 2
   `)
+  throwIfInterrupted()
   const primaryColRow = colRows.rows[0]
   const secondaryColRow = colRows.rows[1]
   const primaryCollection = primaryColRow?.address
@@ -226,6 +231,7 @@ try {
       AND EXISTS (SELECT 1 FROM audit_events a WHERE a.client_id = c.id)
     LIMIT 1
   `)
+  throwIfInterrupted()
   const seededClientId = seededClientRow.rows[0]?.id
 
   const verifyPassword = createPasswordVerifier(
@@ -292,12 +298,18 @@ try {
   server = Bun.serve({
     port: 0,
     hostname: '127.0.0.1',
-    fetch: app.fetch,
+    fetch(req, srv) {
+      const pending = Promise.resolve(app.fetch(req, srv))
+      inFlightRequests.add(pending)
+      void pending.finally(() => inFlightRequests.delete(pending))
+      return pending
+    },
   })
   const baseUrl = `http://127.0.0.1:${server.port}`
   workerLoop = worker.run()
 
   // Create an ephemeral admin client for authenticated benchmark requests.
+  throwIfInterrupted()
   const runClientKey = `bench-measure-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`
   createdClientRequestId = runClientKey
   const createdClient = await auth.createClient(
@@ -306,6 +318,7 @@ try {
     runClientKey,
   )
   createdClientId = createdClient.client.id
+  throwIfInterrupted()
   const authHeaders = {
     Authorization: `Bearer ${createdClient.token}`,
   }
@@ -766,6 +779,7 @@ try {
       q: 'postgresql -rollback',
     },
   ]) {
+    throwIfInterrupted()
     const terms = await readQueryTerms(database.db, label.q)
     const stmt = searchDocumentsStatement({
       terms,
@@ -774,12 +788,14 @@ try {
       limit: 21,
     })
     const explained = await database.db.execute(sql`EXPLAIN (ANALYZE, BUFFERS) ${stmt}`)
+    throwIfInterrupted()
     const planLines = (explained.rows as Array<{ 'QUERY PLAN': string }>).map(
       (r) => r['QUERY PLAN'],
     )
     explainSections.push([`### EXPLAIN: ${label.title}`, ...planLines].join('\n'))
   }
 
+  throwIfInterrupted()
   const primaryColIds = await collectionIdsIn(database.db, [primaryCollection])
   const foldersSql = foldersStatement(database.db, primaryCollection, {
     filter: { deleted: 'exclude', collections: [primaryCollection] },
@@ -789,6 +805,7 @@ try {
     `EXPLAIN (ANALYZE, BUFFERS) ${foldersSql.sql}`,
     foldersSql.params,
   )
+  throwIfInterrupted()
   explainSections.push(
     [
       `### EXPLAIN: foldersStatement (collection=${primaryCollection}, ${primaryShare})`,
@@ -804,6 +821,7 @@ try {
     `EXPLAIN (ANALYZE, BUFFERS) ${foldersPathSql.sql}`,
     foldersPathSql.params,
   )
+  throwIfInterrupted()
   explainSections.push(
     [
       `### EXPLAIN: foldersStatement (path=${primaryCollection}, no collection filter)`,
@@ -876,6 +894,7 @@ try {
     })
   }
 
+  throwIfInterrupted()
   console.log(formatMarkdownTable(rows))
   console.log('')
   console.log(explainSections.join('\n\n'))
@@ -899,12 +918,20 @@ try {
 } finally {
   process.off('SIGINT', onSigint)
   process.off('SIGTERM', onSigterm)
-  worker?.stop()
+  // Stop accepting new HTTP requests first, then wait for any already-dispatched
+  // handler (such as an in-flight POST /v1/documents) to finish its S3 upload and
+  // DB commit before stopping the worker and deleting probe rows/blobs.
+  server?.stop(true)
+  if (inFlightRequests.size > 0) {
+    await Promise.allSettled([...inFlightRequests])
+  }
+  if (worker !== undefined) {
+    await worker.stop().catch(() => {})
+  }
   if (workerLoop !== undefined) {
     await workerLoop.catch(() => {})
   }
   derive?.end()
-  server?.stop(true)
 
   // Clean up lag-probe documents, blobs, and the ephemeral benchmark client so the
   // seeded corpus keeps its exact counts across repeated runs, even if interrupted
