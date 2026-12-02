@@ -1,5 +1,5 @@
 /**
- * Pure statistics helpers for R1.14 latency and lag measurements.
+ * Pure statistics and CLI-parsing helpers for R1.14 latency and lag measurements.
  */
 
 export interface LatencySummary {
@@ -12,28 +12,63 @@ export interface LatencySummary {
   readonly meanMs: number
 }
 
+const DIGITS = /^\d+$/
+
 /**
- * Nearest-rank percentile on a non-empty array of finite numbers.
- * `p` is in `(0, 100]`, e.g. `50`, `95`, `99`.
+ * Parses a decimal non-negative integer CLI flag value, rejecting trailing
+ * garbage (such as `"10abc"` or `"1.5"`), signs, and values outside `[min, max]`.
  */
-export function percentile(values: readonly number[], p: number): number {
-  if (values.length === 0) {
-    throw new RangeError('percentile requires at least one value')
+export function parseIntFlag(
+  name: string,
+  raw: string,
+  bounds: { readonly min: number; readonly max?: number },
+): number {
+  if (!DIGITS.test(raw)) {
+    throw new RangeError(`--${name} must be an integer, got ${JSON.stringify(raw)}`)
   }
+  const value = Number(raw)
+  const upper = bounds.max ?? Number.MAX_SAFE_INTEGER
+  if (!Number.isSafeInteger(value) || value < bounds.min || value > upper) {
+    throw new RangeError(`--${name} must be between ${bounds.min} and ${upper}, got ${raw}`)
+  }
+  return value
+}
+
+function sortedFinite(values: readonly number[], caller: string): number[] {
+  if (values.length === 0) {
+    throw new RangeError(`${caller} requires at least one value`)
+  }
+  const sorted = new Array<number>(values.length)
+  for (let i = 0; i < values.length; i++) {
+    const v = values[i] as number
+    if (!Number.isFinite(v)) {
+      throw new RangeError(`${caller} requires finite numbers, got ${v}`)
+    }
+    sorted[i] = v
+  }
+  sorted.sort((a, b) => a - b)
+  return sorted
+}
+
+function nearestRankSorted(sorted: readonly number[], p: number): number {
   if (!Number.isFinite(p) || p <= 0 || p > 100) {
     throw new RangeError(`percentile p must be in (0, 100], got ${p}`)
   }
-  const sorted = [...values].sort((a, b) => a - b)
   const rank = Math.ceil((p / 100) * sorted.length)
   const index = Math.min(sorted.length - 1, Math.max(0, rank - 1))
   return sorted[index] as number
 }
 
+/**
+ * Nearest-rank percentile on a non-empty array of finite numbers.
+ * `p` is in `(0, 100]`, e.g. `50`, `95`, `99`.
+ */
+export function percentile(values: readonly number[], p: number): number {
+  return nearestRankSorted(sortedFinite(values, 'percentile'), p)
+}
+
 export function summarizeLatencies(samplesMs: readonly number[]): LatencySummary {
-  if (samplesMs.length === 0) {
-    throw new RangeError('summarizeLatencies requires at least one sample')
-  }
-  const sorted = [...samplesMs].sort((a, b) => a - b)
+  const sorted = sortedFinite(samplesMs, 'summarizeLatencies')
   let sum = 0
   for (const v of sorted) {
     sum += v
@@ -41,15 +76,18 @@ export function summarizeLatencies(samplesMs: readonly number[]): LatencySummary
   return {
     count: sorted.length,
     minMs: sorted[0] as number,
-    p50Ms: percentile(sorted, 50),
-    p95Ms: percentile(sorted, 95),
-    p99Ms: percentile(sorted, 99),
+    p50Ms: nearestRankSorted(sorted, 50),
+    p95Ms: nearestRankSorted(sorted, 95),
+    p99Ms: nearestRankSorted(sorted, 99),
     maxMs: sorted[sorted.length - 1] as number,
     meanMs: sum / sorted.length,
   }
 }
 
 export function formatMs(ms: number): string {
+  if (!Number.isFinite(ms)) {
+    throw new RangeError(`formatMs requires a finite number, got ${ms}`)
+  }
   if (ms >= 1000) {
     return `${(ms / 1000).toFixed(2)} s`
   }
