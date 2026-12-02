@@ -12,6 +12,7 @@ import { auditEventSchema } from '../src/domain/audit'
 import { createPasswordVerifier } from '../src/domain/auth/accounts'
 import { parseStoredPassword } from '../src/domain/auth/passwords'
 import { documentSchema } from '../src/domain/documents'
+import { normalizePublicBaseUrl } from '../src/domain/links'
 import { activeStatuses, searchResponseSchema } from '../src/domain/search'
 import { createDeriveThread } from '../src/indexing/derive-thread'
 import { createWorker } from '../src/indexing/worker'
@@ -39,19 +40,18 @@ import { createReadiness } from '../src/storage/readiness'
 // prints EXPLAIN (ANALYZE, BUFFERS) plans of the real service statements, and cleans
 // up its own ephemeral client and lag-probe documents on exit.
 
-const { values } = parseArgs({
-  args: Bun.argv.slice(2),
-  options: {
-    samples: { type: 'string', default: '30' },
-    warmup: { type: 'string', default: '3' },
-    'lag-samples': { type: 'string', default: '10' },
-  },
-})
-
 let samples: number
 let warmup: number
 let lagSamples: number
 try {
+  const { values } = parseArgs({
+    args: Bun.argv.slice(2),
+    options: {
+      samples: { type: 'string', default: '30' },
+      warmup: { type: 'string', default: '3' },
+      'lag-samples': { type: 'string', default: '10' },
+    },
+  })
   samples = parseIntFlag('samples', values.samples, { min: 1 })
   warmup = parseIntFlag('warmup', values.warmup, { min: 0 })
   lagSamples = parseIntFlag('lag-samples', values['lag-samples'], { min: 0 })
@@ -76,6 +76,7 @@ let worker: ReturnType<typeof createWorker> | undefined
 let workerLoop: ReturnType<ReturnType<typeof createWorker>['run']> | undefined
 let server: ReturnType<typeof Bun.serve> | undefined
 let createdClientId: string | undefined
+let createdClientRequestId: string | undefined
 const createdIds: string[] = []
 const createdSha256s: string[] = []
 
@@ -181,7 +182,12 @@ try {
   }
 
   const seededClientRow = await database.pool.query<{ id: string }>(`
-    SELECT id FROM clients WHERE name = 'bench-seeder-client' AND revoked_at IS NULL LIMIT 1
+    SELECT c.id
+    FROM clients c
+    WHERE c.name = 'bench-seeder-client'
+      AND c.revoked_at IS NULL
+      AND EXISTS (SELECT 1 FROM audit_events a WHERE a.client_id = c.id)
+    LIMIT 1
   `)
   const seededClientId = seededClientRow.rows[0]?.id
 
@@ -255,11 +261,12 @@ try {
   workerLoop = worker.run()
 
   // Create an ephemeral admin client for authenticated benchmark requests.
-  const clientName = `bench-measure-${Date.now()}`
+  const runClientKey = `bench-measure-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`
+  createdClientRequestId = runClientKey
   const createdClient = await auth.createClient(
-    { name: clientName, scopes: ['docs:read', 'docs:write', 'search', 'admin'] },
+    { name: runClientKey, scopes: ['docs:read', 'docs:write', 'search', 'admin'] },
     { kind: 'human', name: 'bench-measure' },
-    'bench-measure',
+    runClientKey,
   )
   createdClientId = createdClient.client.id
   const authHeaders = {
@@ -370,7 +377,7 @@ try {
   })
 
   const docId = (i: number) => blobDocIds[i % blobDocIds.length] as string
-  const resolvedUrlPrefix = `${config.publicBaseUrl.replace(/\/$/, '')}/v1/documents/`
+  const resolvedUrlPrefix = `${normalizePublicBaseUrl(config.publicBaseUrl)}/v1/documents/`
   const rows: BenchmarkRow[] = []
 
   // 1. Metadata & content reads (NFR-2)
@@ -448,6 +455,20 @@ try {
       { targetMs: 200, ...assertNonEmptyList('List owner') },
     ),
   )
+  rows.push(
+    await measureGet(
+      'List documents (label=env=prod)',
+      () => '/v1/documents?label=env%3Dprod&limit=25',
+      { targetMs: 200, ...assertNonEmptyList('List label') },
+    ),
+  )
+  rows.push(
+    await measureGet(
+      `List documents (path=${primaryCollection}/guides)`,
+      () => `/v1/documents?path=${encodeURIComponent(`${primaryCollection}/guides`)}&limit=25`,
+      { targetMs: 200, ...assertNonEmptyList('List path prefix') },
+    ),
+  )
   for (const sort of ['title', 'created', 'milestone', 'type', 'status', 'stage'] as const) {
     rows.push(
       await measureGet(
@@ -481,7 +502,7 @@ try {
   )
   rows.push(
     await measureGet<{ folders: unknown[] }>(
-      `Folders (${primaryCollection}, 50% of table)`,
+      `Folders (collection=${primaryCollection}, 50% of table)`,
       () => `/v1/documents/folders?collection=${encodeURIComponent(primaryCollection)}`,
       {
         targetMs: 200,
@@ -491,10 +512,22 @@ try {
       },
     ),
   )
+  rows.push(
+    await measureGet<{ folders: unknown[] }>(
+      `Folders (path=${primaryCollection}, no collection filter)`,
+      () => `/v1/documents/folders?path=${encodeURIComponent(primaryCollection)}`,
+      {
+        targetMs: 200,
+        assertEach: (body) => {
+          if (body.folders.length === 0) throw new Error('Folders by path returned 0 folders')
+        },
+      },
+    ),
+  )
   if (secondaryCollection !== undefined) {
     rows.push(
       await measureGet<{ folders: unknown[] }>(
-        `Folders (${secondaryCollection}, ~2.6% of table)`,
+        `Folders (collection=${secondaryCollection}, ~2.6% of table)`,
         () => `/v1/documents/folders?collection=${encodeURIComponent(secondaryCollection)}`,
         {
           targetMs: 200,
@@ -610,6 +643,10 @@ try {
       title: 'searchDocumentsStatement (english phrase: "streaming replication")',
       q: '"streaming replication"',
     },
+    {
+      title: 'searchDocumentsStatement (english exclusion: postgresql -rollback)',
+      q: 'postgresql -rollback',
+    },
   ]) {
     const terms = await readQueryTerms(database.db, label.q)
     const stmt = searchDocumentsStatement({
@@ -636,8 +673,23 @@ try {
   )
   explainSections.push(
     [
-      `### EXPLAIN: foldersStatement (${primaryCollection}, 50% of table)`,
+      `### EXPLAIN: foldersStatement (collection=${primaryCollection}, 50% of table)`,
       ...explainFolders.rows.map((r) => r['QUERY PLAN']),
+    ].join('\n'),
+  )
+
+  const foldersPathSql = foldersStatement(database.db, primaryCollection, {
+    filter: { deleted: 'exclude' },
+    collectionIds: undefined,
+  }).toSQL()
+  const explainFoldersPath = await database.pool.query<{ 'QUERY PLAN': string }>(
+    `EXPLAIN (ANALYZE, BUFFERS) ${foldersPathSql.sql}`,
+    foldersPathSql.params,
+  )
+  explainSections.push(
+    [
+      `### EXPLAIN: foldersStatement (path=${primaryCollection}, no collection filter)`,
+      ...explainFoldersPath.rows.map((r) => r['QUERY PLAN']),
     ].join('\n'),
   )
 
@@ -679,6 +731,9 @@ try {
         if (docRes.body.document.index_status === 'indexed') {
           indexed = true
           break
+        }
+        if (docRes.body.document.index_status === 'failed') {
+          throw new Error(`Document ${createdId} failed indexing`)
         }
         await Bun.sleep(50)
       }
@@ -745,7 +800,7 @@ try {
       if (createdClientId !== undefined) {
         await database.pool.query(
           'DELETE FROM audit_events WHERE client_id = $1::uuid OR request_id = $2',
-          [createdClientId, 'bench-measure'],
+          [createdClientId, createdClientRequestId ?? ''],
         )
         await database.pool.query('DELETE FROM clients WHERE id = $1::uuid', [createdClientId])
       }
@@ -753,7 +808,9 @@ try {
       console.error('Warning: failed to clean up benchmark probe rows:', cleanupError)
     }
     for (const sha of createdSha256s) {
-      await blobs.delete(blobKey(sha)).catch(() => {})
+      await blobs.delete(blobKey(sha)).catch((cleanupError) => {
+        console.error(`Warning: failed to delete probe blob ${sha}:`, cleanupError)
+      })
     }
   }
   await database.pool.end()

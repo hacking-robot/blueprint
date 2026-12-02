@@ -21,33 +21,38 @@ import { runMigrations } from '../src/storage/db/migrate'
 
 const BENCH_CLIENT_ID = '00000000-0000-7000-8000-00000000c001'
 const BENCH_CLIENT_NAME = 'bench-seeder-client'
-
-const { values } = parseArgs({
-  args: Bun.argv.slice(2),
-  options: {
-    documents: { type: 'string', default: '100000' },
-    'chunks-per-doc': { type: 'string', default: '10' },
-    collections: { type: 'string', default: '20' },
-    blobs: { type: 'string', default: '100' },
-    'batch-size': { type: 'string', default: '5000' },
-    reset: { type: 'boolean', default: false },
-  },
-})
+const PG_INT_MAX = 2_147_483_647
 
 let totalDocs: number
 let chunksPerDoc: number
 let totalCollections: number
 let requestedBlobs: number
 let batchSize: number
+let reset: boolean
 try {
-  totalDocs = parseIntFlag('documents', values.documents, { min: 1, max: 999_999_999_999 })
-  chunksPerDoc = parseIntFlag('chunks-per-doc', values['chunks-per-doc'], { min: 1 })
+  const { values } = parseArgs({
+    args: Bun.argv.slice(2),
+    options: {
+      documents: { type: 'string', default: '100000' },
+      'chunks-per-doc': { type: 'string', default: '10' },
+      collections: { type: 'string', default: '20' },
+      blobs: { type: 'string', default: '100' },
+      'batch-size': { type: 'string', default: '5000' },
+      reset: { type: 'boolean', default: false },
+    },
+  })
+  totalDocs = parseIntFlag('documents', values.documents, { min: 1, max: PG_INT_MAX })
+  chunksPerDoc = parseIntFlag('chunks-per-doc', values['chunks-per-doc'], {
+    min: 1,
+    max: PG_INT_MAX,
+  })
   totalCollections = parseIntFlag('collections', values.collections, {
     min: 1,
-    max: 999_999_999_999,
+    max: PG_INT_MAX,
   })
-  requestedBlobs = parseIntFlag('blobs', values.blobs, { min: 0 })
-  batchSize = parseIntFlag('batch-size', values['batch-size'], { min: 1 })
+  requestedBlobs = parseIntFlag('blobs', values.blobs, { min: 0, max: PG_INT_MAX })
+  batchSize = parseIntFlag('batch-size', values['batch-size'], { min: 1, max: PG_INT_MAX })
+  reset = values.reset
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error))
   process.exit(1)
@@ -119,7 +124,7 @@ try {
 
   await runMigrations(pool)
 
-  if (values.reset) {
+  if (reset) {
     const tReset = performance.now()
     await pool.query(`
       TRUNCATE TABLE
@@ -202,17 +207,17 @@ try {
             WHEN i % 2 = 0 THEN 1
             ELSE 2 + ((i / 2) % ($3::int - 1))
           END AS col_idx,
-          (ARRAY['guide','runbook','prd','architecture','adr','rfc'])[1 + (i % 6)] AS doc_type,
-          (ARRAY['approved','approved','approved','in-review','draft','deprecated'])[1 + (i % 6)] AS doc_status,
-          (ARRAY['implemented','in-progress','not-started','deferred',NULL])[1 + (i % 5)] AS doc_stage,
-          (ARRAY['2026-Q1','2026-Q2','2026-Q3','2026-Q4',NULL])[1 + (i % 5)] AS doc_milestone,
-          (ARRAY['internal','internal','public','confidential'])[1 + (i % 4)] AS doc_class,
+          (ARRAY['guide','runbook','prd','architecture','adr','rfc'])[1 + ((i / 2) % 6)] AS doc_type,
+          (ARRAY['approved','approved','approved','in-review','draft','deprecated'])[1 + ((i / 12) % 6)] AS doc_status,
+          (ARRAY['implemented','in-progress','not-started','deferred',NULL])[1 + ((i / 7) % 5)] AS doc_stage,
+          (ARRAY['2026-Q1','2026-Q2','2026-Q3','2026-Q4',NULL])[1 + ((i / 11) % 5)] AS doc_milestone,
+          (ARRAY['internal','internal','public','confidential'])[1 + ((i / 3) % 4)] AS doc_class,
           CASE WHEN i % 20 < 17 THEN 'en' ELSE (ARRAY['fr','de','es'])[1 + (i % 3)] END AS doc_lang,
-          (ARRAY['guides/auth','guides/storage','runbooks/db','runbooks/k8s','specs/api/v1','specs/api/v2','adr/2026','postmortems/2026','reference/cli','reference/sdk'])[1 + (i % 10)] AS folder,
+          (ARRAY['guides/auth','guides/storage','runbooks/db','runbooks/k8s','specs/api/v1','specs/api/v2','adr/2026','postmortems/2026','reference/cli','reference/sdk'])[1 + ((i / 3) % 10)] AS folder,
           (ARRAY['platform-eng','data-eng','security','sre','core-api'])[1 + (i % 5)] AS owner_slug,
-          (ARRAY['kubernetes','postgresql','oauth','failover','replication','latency','migration','backpressure','caching','observability'])[1 + (i % 10)] AS primary_tag,
-          (ARRAY['storage','networking','identity','indexing','search'])[1 + ((i / 3) % 5)] AS secondary_tag,
-          timestamptz '2025-01-01T00:00:00Z' + ((i::bigint * 540) * interval '1 second') AS created_ts,
+          (ARRAY['kubernetes','postgresql','oauth','failover','replication','latency','migration','backpressure','caching','observability'])[1 + ((i / 3) % 10)] AS primary_tag,
+          (ARRAY['storage','networking','identity','indexing','search'])[1 + ((i / 7) % 5)] AS secondary_tag,
+          timestamptz '2025-01-01T00:00:00Z' + ((i::bigint * 420) * interval '1 second') AS created_ts,
           timestamptz '2025-06-01T00:00:00Z' + ((i::bigint * 420) * interval '1 second') AS updated_ts,
           md5('bench-doc-' || i::text) || md5('bench-doc-ext-' || i::text) AS doc_sha
         FROM generate_series($1::int, $2::int) AS g(i)
@@ -228,7 +233,7 @@ try {
           END AS col_path,
           'Benchmark ' || s.primary_tag || ' ' || s.doc_type || ' #' || s.i AS doc_title,
           'Operational ' || s.doc_type || ' covering ' || s.primary_tag || ' and ' || s.secondary_tag || ' for document ' || s.i AS doc_summary,
-          jsonb_build_object('env', CASE WHEN s.i % 2 = 0 THEN 'prod' ELSE 'staging' END) AS doc_labels,
+          jsonb_build_object('env', CASE WHEN (s.i / 3) % 2 = 0 THEN 'prod' ELSE 'staging' END) AS doc_labels,
           to_char(s.created_ts AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS created_iso,
           to_char(s.updated_ts AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS updated_iso
         FROM seq s
@@ -525,7 +530,8 @@ try {
           summary,
           language,
           tags,
-          abs(hashtext(id::text)) AS doc_hash
+          right(id::text, 12)::bigint AS doc_num,
+          abs(hashtext(id::text)::bigint) AS doc_hash
         FROM documents
         WHERE id >= ('10000000-0000-7000-8000-' || lpad($1::text, 12, '0'))::uuid
           AND id <= ('10000000-0000-7000-8000-' || lpad($2::text, 12, '0'))::uuid
@@ -552,7 +558,7 @@ try {
                    'Walks through schema migrations, lock timeouts, and zero-downtime rollouts.',
                    'Analyzes p95 latency budgets, connection pool sizing, and slow-query plans.',
                    'Specifies incident response, alert routing, and postmortem action tracking.'
-                 ])[1 + (d.doc_hash % 10)]
+                 ])[1 + ((d.doc_num / 30) % 10)]
                  ELSE (ARRAY[
                    'Verifies health checks, readiness probes, and graceful shutdown budgets.',
                    'Captures structured logs, trace spans, and per-route latency histograms.',
@@ -566,7 +572,7 @@ try {
                END
             || ' '
             || CASE
-                 WHEN c.ord = 1 AND right(d.id::text, 3) = '042' THEN 'Includes quorum_election_v2 and hyperloglog_sketch diagnostics.'
+                 WHEN c.ord = 1 AND right(d.id::text, 3) IN ('042', '043') THEN 'Includes quorum_election_v2 and hyperloglog_sketch diagnostics.'
                  WHEN c.ord = LEAST(2, $3::int) AND right(d.id::text, 2) = '17' THEN 'Uses pg_stat_statements and x_request_id tracing.'
                  WHEN c.ord = 1 AND d.doc_hash % 2 = 0 THEN 'Standard operational procedure and rollback checklist.'
                  ELSE 'Standard operational procedure and verification checklist.'
