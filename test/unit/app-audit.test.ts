@@ -285,6 +285,18 @@ describe('listing audit events', () => {
     expect(audit.calls[0]?.filter.actions).toEqual(['document.created', 'document.deleted'])
   })
 
+  test('keeps year-10000 sub-microsecond bounds accurate in the stand-in service', async () => {
+    const { app } = seeded()
+    const afterAll = await pageOf(
+      await app.request('/v1/audit?from=9999-12-31T23:59:59.9999999Z', { headers: asAlice() }),
+    )
+    expect(afterAll.events).toEqual([])
+    const beforeAll = await pageOf(
+      await app.request('/v1/audit?to=9999-12-31T23:59:59.9999999Z', { headers: asAlice() }),
+    )
+    expect(beforeAll.events).toHaveLength(IDS.length)
+  })
+
   test('answers the example of the reference, as the reference sends it', async () => {
     const { app } = createTestApp()
     const query = new URLSearchParams()

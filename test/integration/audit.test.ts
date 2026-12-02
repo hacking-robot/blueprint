@@ -272,6 +272,8 @@ describe('the story the audit log tells', () => {
       }),
     )
     expect(replaced.status).toBe(200)
+    // Separate submitted from replaced across a millisecond boundary so millisecond-granular `from` assertions stay deterministic.
+    await Bun.sleep(2)
     // A person submits it for review.
     const submitted = await app.request(
       `/v1/documents/${story.id}`,
@@ -287,6 +289,8 @@ describe('the story the audit log tells', () => {
       json('PATCH', asPipeline(), { header: { status: 'approved' } }),
     )
     expect(refused.status).toBe(403)
+    // `refused` writes no blob, so without a pause `approved` can begin in the same UTC millisecond and make `to=${approvedAt}` drop `refused`.
+    await Bun.sleep(2)
     // Another person approves it.
     const approved = await app.request(
       `/v1/documents/${story.id}`,
@@ -632,6 +636,23 @@ describe('the story the audit log tells', () => {
         )
       ).events.map((event) => event.id),
     ).toEqual([third, second])
+    // A sub-microsecond bound at the end of year 9999 ceils to 10000-01-01T00:00:00.000000Z in PostgreSQL.
+    const [endOfTime = ''] = await writeEvents([
+      {
+        ts: '9999-12-31T23:59:59.999999Z',
+        actor: 'max-year',
+        action: 'job.retried',
+        document_id: other.id,
+      },
+    ])
+    expect(
+      (await list('?actor=max-year&to=9999-12-31T23:59:59.9999999Z', asAlice())).events.map(
+        (event) => event.id,
+      ),
+    ).toEqual([endOfTime])
+    expect(
+      (await list('?actor=max-year&from=9999-12-31T23:59:59.9999999Z', asAlice())).events,
+    ).toEqual([])
   })
 })
 

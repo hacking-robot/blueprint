@@ -5,6 +5,7 @@ import {
   auditCursorAfter,
   auditFilterIn,
   auditMayRepeat,
+  auditMicrosIn,
   auditPositionIn,
   auditTimeIn,
   listAuditQuery,
@@ -96,6 +97,24 @@ describe('the query of the audit log', () => {
     expect(auditTimeIn('0001-01-01T00:00:00.000001Z')).toBe('0001-01-01T00:00:00.000001Z')
     expect(auditTimeIn('2026-11-29T23:59:59.9999991Z')).toBe('2026-11-30T00:00:00.000000Z')
     expect(auditTimeIn('9999-12-31T23:59:59.9999991Z')).toBe('10000-01-01T00:00:00.000000Z')
+    // Normalising a year-10000 ceiling stays idempotent and round-trips through auditMicrosIn.
+    const ceiled = auditTimeIn('9999-12-31T23:59:59.9999999Z')
+    expect(ceiled).toBe('10000-01-01T00:00:00.000000Z')
+    expect(auditMicrosIn(ceiled)).toBe(auditMicrosIn('9999-12-31T23:59:59.9999999Z'))
+    expect(auditTimeIn(ceiled)).toBe(ceiled)
+    // Malformed strings fail loudly rather than silently clamping to year 0001.
+    expect(() => auditTimeIn('not-a-time')).toThrow()
+    expect(() => auditMicrosIn('2026-99-99')).toThrow()
+  })
+
+  test('normalises long zero-prefixed fractional seconds in linear time', () => {
+    const longZeroFraction = `2026-11-29T10:00:00.${'0'.repeat(100_000)}1Z`
+    const started = performance.now()
+    const parsed = listAuditQuery.parse({ from: longZeroFraction, to: '2026-11-30' })
+    const filter = auditFilterIn(parsed)
+    const elapsedMs = performance.now() - started
+    expect(filter.from).toBe('2026-11-29T10:00:00.000001Z')
+    expect(elapsedMs).toBeLessThan(250)
   })
 
   test('may send actor and action more than once, and nothing else twice', () => {

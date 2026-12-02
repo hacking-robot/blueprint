@@ -186,7 +186,7 @@ export interface AuditFilter {
 }
 
 const DAY_OR_TIME_PARTS =
-  /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|([+-])(\d{2}):(\d{2})))?$/
+  /^(\d{4,6})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|([+-])(\d{2}):(\d{2})))?$/
 
 interface ExactInstant {
   /** Whole UTC seconds since the Unix epoch. */
@@ -195,16 +195,29 @@ interface ExactInstant {
   readonly fraction: string
 }
 
+/** Drops trailing zero digits in linear time (a `/0+$/` regex backtracks quadratically on long runs of zeros ending in a non-zero digit). */
+function trimTrailingZeros(digits: string): string {
+  let end = digits.length
+  while (end > 0 && digits.charCodeAt(end - 1) === 48) end -= 1
+  return end === digits.length ? digits : digits.slice(0, end)
+}
+
 /**
- * Parses a valid `dayOrTime` string into its exact UTC instant without passing
- * through JavaScript `Date`'s millisecond truncation.
+ * Parses a valid `dayOrTime` string (or a normalised `auditTimeIn` string,
+ * including year `10000` when `9999-12-31T23:59:59.999999…Z` ceils upward)
+ * into its exact UTC instant without passing through JavaScript `Date`'s
+ * millisecond truncation.
  */
 function exactInstantIn(text: string): ExactInstant {
+  const match = DAY_OR_TIME_PARTS.exec(text)
+  if (match === null) {
+    throw new Error(`Not a day or an ISO-8601 timestamp with offset: ${JSON.stringify(text)}`)
+  }
   const [
     ,
-    year = '0001',
-    month = '01',
-    day = '01',
+    year = '',
+    month = '',
+    day = '',
     hour = '00',
     minute = '00',
     second = '00',
@@ -213,9 +226,13 @@ function exactInstantIn(text: string): ExactInstant {
     sign,
     offHour,
     offMinute,
-  ] = DAY_OR_TIME_PARTS.exec(text) ?? []
-  // Parse the calendar date/time as UTC (four-digit year; Date.UTC maps 0001 to 1901).
-  const baseMs = Date.parse(`${year}-${month}-${day}T${hour}:${minute}:${second}Z`)
+  ] = match
+  // Parse the calendar date/time as UTC (Date.UTC maps 0001 to 1901; ES expanded years > 4 digits take a leading `+` and 6 digits).
+  const isoYear = year.length === 4 ? year : `+${year.padStart(6, '0')}`
+  const baseMs = Date.parse(`${isoYear}-${month}-${day}T${hour}:${minute}:${second}Z`)
+  if (Number.isNaN(baseMs)) {
+    throw new Error(`Not a valid calendar instant: ${JSON.stringify(text)}`)
+  }
   let offsetSeconds = 0n
   if (zone !== undefined && zone !== 'Z') {
     const minutes = BigInt(Number(offHour) * 60 + Number(offMinute))
@@ -223,7 +240,7 @@ function exactInstantIn(text: string): ExactInstant {
   }
   return {
     seconds: BigInt(baseMs / 1000) - offsetSeconds,
-    fraction: rawFraction.replace(/0+$/, ''),
+    fraction: trimTrailingZeros(rawFraction),
   }
 }
 
@@ -241,8 +258,8 @@ function compareInstants(left: ExactInstant, right: ExactInstant): number {
 export function auditMicrosIn(text: string): bigint {
   const { seconds, fraction } = exactInstantIn(text)
   const micros = BigInt(fraction.slice(0, 6).padEnd(6, '0'))
-  const hasSubMicro = /[1-9]/.test(fraction.slice(6))
-  return seconds * 1_000_000n + micros + (hasSubMicro ? 1n : 0n)
+  // Trailing zeros are already dropped, so any digit past position 6 is non-zero.
+  return seconds * 1_000_000n + micros + (fraction.length > 6 ? 1n : 0n)
 }
 
 const pad = (value: number, width: number): string => String(value).padStart(width, '0')
