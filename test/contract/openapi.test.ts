@@ -1,8 +1,15 @@
 import { describe, expect, test } from 'bun:test'
 import { z } from 'zod'
+import { ASSET_BODY_TIMEOUT_MS, REQUEST_TIMEOUT_MS } from '../../src/app'
 import { scopes } from '../../src/domain/auth/scopes'
-import type { DocumentView } from '../../src/domain/documents'
+import {
+  DEFAULT_PAGE_SIZE,
+  type DocumentView,
+  ifMatchSatisfied,
+  MAX_PAGE_SIZE,
+} from '../../src/domain/documents'
 import { problemTypes, problemTypeUri } from '../../src/domain/problems'
+import { DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT } from '../../src/domain/search'
 import { EXAMPLES, jsonContent, requestExample } from '../../src/routes/openapi'
 import { createTestApp, HUMANS } from '../helpers/app'
 import { anAsset } from '../helpers/asset'
@@ -96,16 +103,29 @@ describe('the reference', () => {
     ])
   })
 
+  const problemExample = (status: number, type: string): Json => ({
+    type: `https://blueprint.example/problems/${type}`,
+    title: `Error ${status}`,
+    status,
+    request_id: 'req-1',
+  })
+
   const problem = (status: number, type: string): Json => ({
     description: `Error ${status}.`,
+    content: { 'application/problem+json': { example: problemExample(status, type) } },
+  })
+
+  /** A status with one example per reason, named as OpenAPI names them. */
+  const namedProblems = (...examples: Json[]): Json => ({
+    description: 'More than one reason.',
     content: {
       'application/problem+json': {
-        example: {
-          type: `https://blueprint.example/problems/${type}`,
-          title: `Error ${status}`,
-          status,
-          request_id: 'req-1',
-        },
+        examples: Object.fromEntries(
+          examples.map((value, index) => [
+            `example${index + 1}`,
+            { summary: `Example ${index + 1}`, value },
+          ]),
+        ),
       },
     },
   })
@@ -264,6 +284,43 @@ describe('the reference', () => {
               },
             },
           },
+          '/named-errors': {
+            get: {
+              summary: 'Named errors',
+              description: 'The second of its named examples has another status.',
+              tags: ['Meta'],
+              responses: {
+                '204': ok204,
+                '403': namedProblems(
+                  problemExample(403, 'forbidden'),
+                  problemExample(404, 'not-found'),
+                ),
+                ...baseErrors,
+              },
+            },
+          },
+          '/listed-errors': {
+            get: {
+              summary: 'Listed errors',
+              description: 'The second of a plain list of examples has another status.',
+              tags: ['Meta'],
+              responses: {
+                '204': ok204,
+                '403': {
+                  description: 'Two reasons.',
+                  content: {
+                    'application/problem+json': {
+                      examples: [
+                        problemExample(403, 'forbidden'),
+                        problemExample(404, 'not-found'),
+                      ],
+                    },
+                  },
+                },
+                ...baseErrors,
+              },
+            },
+          },
         },
       }),
     ).toEqual([
@@ -280,7 +337,34 @@ describe('the reference', () => {
       'GET /bad-error-shape: no example of its 400 error',
       'GET /bad-error-shape: no content for its 404 error',
       'GET /bad-error-shape: 500 problem example has status 404',
+      'GET /named-errors: 403 problem example has status 404',
+      'GET /listed-errors: 403 problem example has status 404',
     ])
+  })
+
+  test('describes every route the service registers, the page of the reference included', async () => {
+    const { app } = createTestApp()
+    // A route is registered once per handler of its chain; middleware is left out.
+    const registered = [
+      ...new Set(
+        app.routes
+          .filter((route) => route.method !== 'ALL')
+          .map((route) => `${route.method} ${route.path.replace(/:([A-Za-z]+)/g, '{$1}')}`),
+      ),
+    ].sort()
+    const whole = (await document()) as unknown as {
+      paths: Record<string, Record<string, unknown>>
+    }
+    const described = [
+      ...new Set(
+        Object.entries(whole.paths).flatMap(([path, methods]) =>
+          Object.keys(methods).map((method) => `${method.toUpperCase()} ${path}`),
+        ),
+      ),
+    ].sort()
+    expect(described).toEqual(registered)
+    // prd.md, section 9: the page of the reference is an operation of the Meta area.
+    expect(whole.paths['/docs']?.get).toBeDefined()
   })
 
   test('groups every R1 operation under the areas of prd.md section 9 in order', async () => {
@@ -348,6 +432,21 @@ describe('the reference', () => {
     expect(intro).toContain('If-Match')
     expect(intro).toContain('ETag')
     expect(intro).toContain('next_cursor')
+    // The numbers are those of the code they describe.
+    expect(intro).toContain(`${DEFAULT_PAGE_SIZE}\` / \`${MAX_PAGE_SIZE}\``)
+    expect(intro).toContain(`${DEFAULT_SEARCH_LIMIT}\` / \`${MAX_SEARCH_LIMIT}\``)
+    expect(intro).toContain(`${REQUEST_TIMEOUT_MS / 1000} seconds`)
+    expect(intro).toContain(`${ASSET_BODY_TIMEOUT_MS / 60_000} minutes`)
+    // A weak validator never satisfies `If-Match` (RFC 9110, section 13.1.1), whatever a revision is.
+    const etag = `"${EXAMPLES.document.id}-r1"`
+    expect(ifMatchSatisfied(`W/${etag}`, etag)).toBe(false)
+    expect(intro).toContain('A weak validator (`W/"…"`) never matches')
+    expect(intro).not.toContain('weak `ETag`')
+    // A body that stops arriving is closed out without an answer: it is no 503 (measured on Bun.serve in the review of R1.D2).
+    expect(intro).toContain('close the connection with no answer')
+    expect(intro).not.toContain('idle silence')
+    // A body over the server's own limit is no problem document.
+    expect(intro).toContain('empty `413`')
   })
 
   test('live error responses match the problem examples documented in the reference', async () => {
@@ -358,9 +457,16 @@ describe('the reference', () => {
       method: string,
       status: string,
       mediaType = 'application/problem+json',
+      // A status with one example per reason: the name of the one asked for; otherwise the first.
+      named?: string,
     ): Json => {
       const media = paths[path]?.[method]?.responses?.[status]?.content?.[mediaType]
-      const found = media === undefined ? undefined : exampleOf(media, whole)
+      const namedExample = (
+        named === undefined
+          ? undefined
+          : (media?.examples as Record<string, { value: Json }> | undefined)?.[named]
+      )?.value
+      const found = namedExample ?? (media === undefined ? undefined : exampleOf(media, whole))
       if (found === undefined) {
         throw new Error(`No ${status} ${mediaType} example for ${method.toUpperCase()} ${path}`)
       }
@@ -384,6 +490,7 @@ describe('the reference', () => {
       status: number
       request: () => Response | Promise<Response>
       mediaType?: string
+      named?: string
     }[] = [
       {
         name: '401 missing credentials',
@@ -405,6 +512,8 @@ describe('the reference', () => {
         path: '/v1/documents/{id}',
         method: 'patch',
         status: 403,
+        // The second reason of the 403 of a write on a document, which has its own example.
+        named: 'approvalByAServiceClient',
         request: () =>
           app.request(`/v1/documents/${held.view.id}`, {
             method: 'PATCH',
@@ -498,9 +607,24 @@ describe('the reference', () => {
           app.request('/v1/documents', {
             method: 'POST',
             headers: { Authorization: human, 'Content-Type': 'application/json' },
+            // The file of the documented example: its status is not one of the document statuses.
             body: JSON.stringify({
               path: 'applications/checkout/prd/bad-header.md',
-              content: '---\ntitle: Bad\n---\n\nBody.\n',
+              content: [
+                '---',
+                'schema_version: 1',
+                'title: Checkout',
+                'type: prd',
+                'collection: applications/checkout',
+                'owners: [payments-platform]',
+                'status: blessed',
+                'prd:',
+                '  priority: P1',
+                '---',
+                '',
+                '# Checkout',
+                '',
+              ].join('\n'),
             }),
           }),
       },
@@ -572,10 +696,25 @@ describe('the reference', () => {
       expect(res.status, item.name).toBe(item.status)
       expect(res.headers.get('content-type') ?? '', item.name).toContain(mediaType)
       const body = (await res.json()) as Json
-      const example = documentedExample(item.path, item.method, String(item.status), mediaType)
+      const example = documentedExample(
+        item.path,
+        item.method,
+        String(item.status),
+        mediaType,
+        item.named,
+      )
       expect(fits(example, body), item.name).toEqual([])
       if (mediaType === 'application/problem+json') {
         expect((body as { type: string }).type, item.name).toBe((example as { type: string }).type)
+        expect((body as { title: string }).title, item.name).toBe(
+          (example as { title: string }).title,
+        )
+        // The issues of a refused header are the service's own words: the header module runs under the stand-ins too.
+        if (item.status === 422) {
+          expect((body as { errors: unknown }).errors, item.name).toEqual(
+            (example as { errors: unknown }).errors,
+          )
+        }
         expect((body as { status: number }).status, item.name).toBe(item.status)
         expect(res.headers.get('x-request-id'), item.name).toBe(
           (body as { request_id: string }).request_id,
@@ -710,7 +849,12 @@ describe('the reference', () => {
         expect(text, name).not.toBe('')
         // An answer that is text, such as the content of a document or an SVG asset, must be its example exactly: the stored bytes come back unchanged.
         if (typeof example === 'string') {
-          expect(text, name).toBe(example)
+          if ((answer.headers.get('content-type') ?? '').startsWith('text/html')) {
+            // The page of the reference is drawn by Scalar: the example is how the page starts.
+            expect(text.startsWith(example), name).toBe(true)
+          } else {
+            expect(text, name).toBe(example)
+          }
           checked += 1
           continue
         }
@@ -719,7 +863,7 @@ describe('the reference', () => {
       }
     }
     // Every operation with an example of its answer: a 204 is its own example and adds none.
-    expect(checked).toBe(37)
+    expect(checked).toBe(38)
   })
 
   test('answers the multipart example of replacing an asset with the shape of the answer', async () => {

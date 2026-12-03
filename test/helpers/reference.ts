@@ -105,17 +105,17 @@ export function faultsOfReference(document: Json): string[] {
           continue
         }
         for (const [mediaType, media] of mediaEntries) {
-          const example = exampleOf(media, document)
-          if (example === undefined) {
+          // A status with more than one reason has an example per reason: each is read.
+          const examples = allExamplesOf(media, document)
+          if (examples.length === 0) {
             faults.push(`${name}: no example of its ${status} error`)
             continue
           }
-          if (
-            mediaType === 'application/problem+json' &&
-            isRecord(example) &&
-            example.status !== Number(status)
-          ) {
-            faults.push(`${name}: ${status} problem example has status ${String(example.status)}`)
+          if (mediaType !== 'application/problem+json') continue
+          for (const example of examples) {
+            if (isRecord(example) && example.status !== Number(status)) {
+              faults.push(`${name}: ${status} problem example has status ${String(example.status)}`)
+            }
           }
         }
       }
@@ -166,6 +166,31 @@ export function exampleOf(holder: WithExample, document: Json): Json | undefined
     firstOf(holder.example, holder.examples) ??
     (isRecord(schema) ? firstOf(schema.example, schema.examples) : undefined)
   )
+}
+
+/**
+ * Every example of a media type or of a parameter: the one example, each of a
+ * list (JSON Schema) and each of a named set (OpenAPI), from itself and from
+ * its schema. A null is none.
+ */
+export function allExamplesOf(holder: WithExample, document: Json): Json[] {
+  const schema = schemaOf(holder, document)
+  const found: Json[] = []
+  for (const one of [holder, ...(isRecord(schema) ? [schema as unknown as WithExample] : [])]) {
+    if (one.example !== undefined && one.example !== null) found.push(one.example)
+    if (Array.isArray(one.examples)) {
+      for (const example of one.examples) {
+        if (example !== null && example !== undefined) found.push(example as Json)
+      }
+    } else if (isRecord(one.examples)) {
+      for (const named of Object.values(one.examples)) {
+        // A named example of OpenAPI is `{ summary, value }`.
+        const value = isRecord(named) && 'value' in named ? named.value : named
+        if (value !== null && value !== undefined) found.push(value)
+      }
+    }
+  }
+  return found
 }
 
 /**

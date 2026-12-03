@@ -45,6 +45,7 @@ import {
   forbiddenForScope,
   jsonContent,
   notFoundProblem,
+  problemExamples,
   problemResponseDocument,
   requestExample,
   serverProblems,
@@ -146,6 +147,7 @@ const SANDBOX = "sandbox; default-src 'none'"
 const forbiddenWrite = forbiddenForScope(
   'docs:write',
   'The caller is a service client without the `docs:write` scope, or tried to set the status to `approved`, which only a person can do.',
+  true,
 )
 const forbiddenList = forbiddenForScope(
   'docs:read',
@@ -166,6 +168,7 @@ const refusedHeader = problemResponseDocument(
 const refusedChange = problemResponseDocument(
   422,
   'The header is refused, with one issue per field and no position, since the header came as JSON; the change sets the collection of the header to one the path does not name, which cannot be done without a path; or the path places the document in a collection that does not exist or is archived, as a creation there is refused.',
+  { example: { ...problemExamples.refusedHeaderChange } },
 )
 const documentTooLarge = problemResponseDocument(
   413,

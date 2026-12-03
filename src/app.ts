@@ -73,6 +73,9 @@ function readsAnAssetBody(c: Context<AppEnv>): boolean {
  */
 const DOCS_CDN = 'https://cdn.jsdelivr.net/npm/@scalar/api-reference@1.85.0'
 
+/** How the page of the reference begins. A test holds the page to start with it. */
+const DOCS_PAGE_START = '<!doctype html>\n<html>\n  <head>\n    <title>Blueprint API</title>'
+
 export interface AppDeps {
   role: Config['role']
   logger: Logger
@@ -112,6 +115,19 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
   // of its hosting, in front of the reference.
   app.get(
     '/docs',
+    describeRoute({
+      summary: 'The reference of the API',
+      description:
+        'This page: every operation of the API with its errors and its examples, grouped by area, read from `GET /v1/openapi.json` and drawn in the browser by Scalar. It needs no credentials. The page loads its script from a CDN, so it needs a network; the document itself does not.',
+      tags: ['Meta'],
+      responses: {
+        200: {
+          description: 'The page, as HTML. The example shows how it starts, not all of it.',
+          content: { 'text/html': { schema: { type: 'string' }, example: DOCS_PAGE_START } },
+        },
+        ...serverProblems,
+      },
+    }),
     secureHeaders({
       contentSecurityPolicy: {
         scriptSrc: ["'self'", "'unsafe-inline'", DOCS_CDN],

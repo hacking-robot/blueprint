@@ -214,6 +214,8 @@ describe('the documentation routes', () => {
     expect(document.info.title).toBe('Blueprint API')
     expect(Object.keys(document.paths).sort()).toEqual(
       [
+        // The page of the reference is a route of the API too (prd.md, section 9, Meta).
+        '/docs',
         '/healthz',
         '/readyz',
         '/v1/assets/{id}/restore',

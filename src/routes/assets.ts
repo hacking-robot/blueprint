@@ -32,7 +32,9 @@ import {
   bodyProblems,
   EXAMPLES,
   jsonContent,
+  namedExample,
   notFoundProblem,
+  problemExamples,
   problemResponseDocument,
   requestExample,
   serverProblems,
@@ -132,6 +134,7 @@ function ifMatchAsset(example: string) {
 const staleAssetVersion = problemResponseDocument(
   412,
   'If-Match does not hold the ETag of the current asset version. Read the asset again and send its current ETag.',
+  { example: { ...problemExamples.staleAsset } },
 )
 const noDocument = notFoundProblem(
   'document',
@@ -144,6 +147,34 @@ const noAsset = notFoundProblem(
 const noAssetVersion = notFoundProblem(
   'version',
   'No document that is not deleted has this identifier, it has no live asset with this name, or the asset has no version with this number.',
+)
+
+/** The 422 of an upload: a file the service refuses. */
+const refusedUpload = problemResponseDocument(
+  422,
+  'One or more files have a disallowed type (executable, script, HTML) or unrecognised bytes.',
+  { example: { ...problemExamples.refusedAssetFile } },
+)
+/** The 422 of a change of an asset: its bytes, or its new name. An example per reason. */
+const refusedAssetChange = problemResponseDocument(
+  422,
+  'The replacement bytes have a disallowed or unrecognised type, or the new name is incompatible with the asset type.',
+  {
+    examples: {
+      refusedBytes: namedExample('The replacement bytes are refused.', {
+        ...problemExamples.refusedAssetFile,
+      }),
+      refusedName: namedExample('The new name is refused.', {
+        ...problemExamples.refusedAssetName,
+      }),
+    },
+  },
+)
+/** The 422 of a restoring: the name it names is refused. */
+const refusedRestoredName = problemResponseDocument(
+  422,
+  'The replacement name is incompatible with the asset type.',
+  { example: { ...problemExamples.refusedAssetName } },
 )
 
 const maySeeDeletedAssets: MiddlewareHandler<AppEnv> = async (c, next) => {
@@ -385,10 +416,7 @@ export function assetRoutes(deps: { assets: AssetService; assetBytes: number }):
           'An uploaded file exceeds MAX_ASSET_BYTES, or the multipart request body exceeds the upload body limit.',
         ),
         415: problemResponseDocument(415, ASSET_UPLOAD_MEDIA_TYPE),
-        422: problemResponseDocument(
-          422,
-          'One or more files have a disallowed type (executable, script, HTML) or unrecognised bytes.',
-        ),
+        422: refusedUpload,
         ...authenticationProblemsFor('assets:write'),
         ...assetServerProblems,
       },
@@ -490,10 +518,7 @@ export function assetRoutes(deps: { assets: AssetService; assetBytes: number }):
           'The replacement file or request body exceeds its limit.',
         ),
         415: problemResponseDocument(415, ASSET_PATCH_MEDIA_TYPES),
-        422: problemResponseDocument(
-          422,
-          'The replacement bytes have a disallowed or unrecognised type, or the new name is incompatible with the asset type.',
-        ),
+        422: refusedAssetChange,
         ...authenticationProblemsFor('assets:write'),
         ...assetServerProblems,
       },
@@ -673,10 +698,7 @@ export function assetRoutes(deps: { assets: AssetService; assetBytes: number }):
           'Retention has passed, the owning document is deleted, or a live asset already has this name.',
         ),
         412: staleAssetVersion,
-        422: problemResponseDocument(
-          422,
-          'The replacement name is incompatible with the asset type.',
-        ),
+        422: refusedRestoredName,
         ...authenticationProblemsFor('docs:delete'),
         ...serverProblems,
       },

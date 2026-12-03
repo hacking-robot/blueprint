@@ -3,9 +3,11 @@ import { z } from 'zod'
 import { auditCursorAfter } from '../domain/audit'
 import type { Scope } from '../domain/auth/scopes'
 import { cursorOf } from '../domain/cursor'
+import { DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE } from '../domain/documents'
 import { MAX_JOB_ATTEMPTS } from '../domain/jobs'
-import { problemBody, problems } from '../domain/problems'
+import { type Problem, problemBody, problems } from '../domain/problems'
 import { checkedAgainst, requestExample } from '../domain/reference'
+import { DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT } from '../domain/search'
 import { PROBLEM_TYPE_BASE, SERVICE_NAME } from '../domain/service'
 import { templateOf } from '../domain/templates'
 import { withHeaderFields } from '../markdown/header'
@@ -969,13 +971,13 @@ export const API_INTRODUCTION = [
   '| `assets:write` | Upload, replace and rename document assets |',
   '| `search` | Query `GET /v1/search` |',
   '| `collections:admin` | Create, update and archive collections |',
-  '| `admin` | List, create and revoke service clients; list and retry jobs; query the audit log |',
+  '| `admin` | List, create and revoke service clients; list, read and retry jobs; query the audit log |',
   '',
   'Calling a route without its required scope returns `403` naming the required scope and the scopes held by the caller. **Approvals:** only a human account can set `status: approved` on a document; a service client is always refused with `403` regardless of its scopes, and the attempt is recorded in the audit log as `document.approval_refused`.',
   '',
   '## Errors',
   '',
-  'Every error response — except `GET /readyz` reporting an unavailable dependency as `503 application/json` — is an **RFC 9457** problem details document with `Content-Type: application/problem+json` and an `X-Request-Id` header matching `request_id` in the body. Validation errors include an `errors` array (`path`, `message`, and 1-based `line` / `column` in UTF-16 code units for Markdown headers). Request-schema paths are prefixed with `body.`, `query.` or `param.`.',
+  "Every error the API answers — except `GET /readyz` reporting an unavailable dependency as `503 application/json` — is an **RFC 9457** problem details document with `Content-Type: application/problem+json` and an `X-Request-Id` header matching `request_id` in the body. Two faults of a request body never reach the API, and get no document: a body over the server's own limit, which stands above every limit the API applies (64 MiB at the least), is refused with an empty `413`; and on the two routes that read an asset, a body that stops arriving for 30 seconds makes the server close the connection with no answer, since their 5 minutes are longer than the server waits for the next bytes. On every other route a request that is not complete in 30 seconds is answered `503`. Validation errors include an `errors` array (`path`, `message`, and 1-based `line` / `column` in UTF-16 code units for Markdown headers). Request-schema paths are prefixed with `body.`, `query.` or `param.`.",
   '',
   '| Status | `type` URI | Meaning |',
   '|---|---|---|',
@@ -989,19 +991,19 @@ export const API_INTRODUCTION = [
   `| \`415\` | \`${PROBLEM_TYPE_BASE}unsupported-media-type\` | \`Content-Type\` is not one the route accepts (case-insensitive) |`,
   `| \`422\` | \`${PROBLEM_TYPE_BASE}validation\` | Well-formed request breaks a domain rule: invalid header, disallowed asset bytes, or incompatible name |`,
   `| \`500\` | \`${PROBLEM_TYPE_BASE}internal\` | Unexpected server or storage error (details stay in the server log) |`,
-  `| \`503\` | \`${PROBLEM_TYPE_BASE}request-timeout\` | Request exceeded the timeout (30 s on ordinary routes; 5 min on asset upload and replace, with 30 s idle silence) |`,
+  `| \`503\` | \`${PROBLEM_TYPE_BASE}request-timeout\` | The request was not answered within its time limit: 30 seconds on every route but the two that read an asset, the upload and the replacement, which have 5 minutes since their time is mostly the arrival of the body |`,
   '',
   '## Concurrency',
   '',
   'Optimistic concurrency control uses `ETag` and `If-Match`. Document reads and writes return `ETag: "<document_id>-r<revision>"` and `Cache-Control: private, no-cache`; asset downloads, version lists and writes return `ETag: "<asset_id>-v<version>"` and `Cache-Control: private, no-cache`.',
   '',
-  'Document writes (`PUT /v1/documents/{id}/content`, `PATCH /v1/documents/{id}`, `POST /v1/documents/{id}/revert`, `DELETE /v1/documents/{id}`, `POST /v1/documents/{id}/restore`) and asset writes (`PATCH /v1/documents/{id}/assets/{name}`, `DELETE /v1/documents/{id}/assets/{name}`, `POST /v1/assets/{id}/restore`) honour `If-Match` (a matching strong or weak `ETag`, or `*`). Omitting `If-Match` makes the write unconditional; a mismatch returns `412` naming the current revision or version. Replacing a document or asset with identical content, or patching without effective changes, creates no new version. `If-None-Match` (`304`) is not supported in this version.',
+  'Document writes (`PUT /v1/documents/{id}/content`, `PATCH /v1/documents/{id}`, `POST /v1/documents/{id}/revert`, `DELETE /v1/documents/{id}`, `POST /v1/documents/{id}/restore`) and asset writes (`PATCH /v1/documents/{id}/assets/{name}`, `DELETE /v1/documents/{id}/assets/{name}`, `POST /v1/assets/{id}/restore`) honour `If-Match`. Its value is the `ETag` of the current revision or version, in quotes or without, a comma-separated list of them, or `*` for any: a client that read a document sends back what it read, and a write that landed in between makes the next one a `412` that names the current revision or version. A weak validator (`W/"…"`) never matches, whatever the revision. Omitting `If-Match` makes the write unconditional. Replacing a document or asset with identical content, or patching without effective changes, creates no new version. `If-None-Match` (`304`) is not supported in this version.',
   '',
   '## Pagination',
   '',
   'Paginated routes use **opaque keyset cursors** (`limit` and `cursor`), never offset pagination:',
   '',
-  '- **Default / max `limit`:** `50` / `200` on `GET /v1/documents`, `GET /v1/documents/{id}/versions`, `GET /v1/documents/{id}/assets/{name}/versions`, `GET /v1/jobs` and `GET /v1/audit`; `20` / `100` on `GET /v1/search`.',
+  `- **Default / max \`limit\`:** \`${DEFAULT_PAGE_SIZE}\` / \`${MAX_PAGE_SIZE}\` on \`GET /v1/documents\`, \`GET /v1/documents/{id}/versions\`, \`GET /v1/documents/{id}/assets/{name}/versions\`, \`GET /v1/jobs\` and \`GET /v1/audit\`; \`${DEFAULT_SEARCH_LIMIT}\` / \`${MAX_SEARCH_LIMIT}\` on \`GET /v1/search\`.`,
   '- **Walking pages:** When more items follow, the response carries a non-null `next_cursor`. Pass it verbatim as `cursor` on the next request together with the same filters and `sort` (or `q` and `mode` for search). When no more items follow, `next_cursor` is `null`. A malformed cursor, or one whose order or query binding disagrees with the request, returns `400`.',
   '- **Counts:** `GET /v1/documents` and `GET /v1/search` accept `count=true` to include the total matching count. Other paginated routes omit total counts.',
   '- **Unpaginated lists:** `GET /v1/collections`, `GET /v1/clients`, `GET /v1/documents/folders`, `GET /v1/documents/{id}/links` and `GET /v1/documents/{id}/assets` return all matching items in one response.',
@@ -1009,55 +1011,155 @@ export const API_INTRODUCTION = [
 
 const PROBLEM_REQUEST_ID = '01a228d5-4c00-7e41-9a6b-112233445566'
 
+/** A problem as the reference shows it: its body, under the identifier of the request of the examples. */
+const shown = (problem: Problem) => problemBody(problem, { requestId: PROBLEM_REQUEST_ID })
+
 export type ProblemStatus = 400 | 401 | 403 | 404 | 409 | 412 | 413 | 415 | 422 | 500 | 503
 
+/**
+ * An example of each kind of problem, for a route that gives it for one
+ * reason. The words are the service's and not the reference's own: a test
+ * sends the request each one answers, and holds the answer equal to the
+ * example on every field but the identifier of the request
+ * (`test/integration/reference.test.ts`). The 413 alone names no limit,
+ * since the limit is a setting of the service.
+ */
 const DEFAULT_PROBLEM_EXAMPLES: Record<ProblemStatus, Record<string, unknown>> = {
-  400: problemBody(
+  // `GET /v1/documents?limit=notanumber`.
+  400: shown(
     problems.requestValidation([
       { path: 'query.limit', message: 'Invalid input: expected number, received NaN' },
     ]),
-    { requestId: PROBLEM_REQUEST_ID },
   ),
-  401: problemBody(
+  // A request without an Authorization header.
+  401: shown(
     problems.unauthorized('This route needs the credentials of an account, or a service token.'),
-    { requestId: PROBLEM_REQUEST_ID },
   ),
-  403: problemBody(problems.forbidden('docs:write', ['docs:read']), {
-    requestId: PROBLEM_REQUEST_ID,
-  }),
-  404: problemBody(problems.notFound('document'), { requestId: PROBLEM_REQUEST_ID }),
-  409: problemBody(
-    problems.conflict('A live record already exists with this identifier or path.'),
-    { requestId: PROBLEM_REQUEST_ID },
+  // A service client that holds docs:read alone, on a route that needs docs:write.
+  403: shown(problems.forbidden('docs:write', ['docs:read'])),
+  404: shown(problems.notFound('document')),
+  // A client created a second time under its name.
+  409: shown(
+    problems.conflict(
+      'A client named "my-pipeline" already exists. Revoke it first, or choose another name.',
+    ),
   ),
-  412: problemBody(
-    problems.preconditionFailed('If-Match does not hold the ETag of the current revision.'),
-    { requestId: PROBLEM_REQUEST_ID },
+  // An If-Match that names another revision than the first of the document of the examples.
+  412: shown(
+    problems.preconditionFailed(
+      `If-Match does not hold the ETag of the current revision. The document is at revision 1, whose ETag is "${DOCUMENT_ID}-r1". Read it again, and send that ETag`,
+    ),
   ),
-  413: problemBody(
+  413: shown(
     problems.payloadTooLarge('The request body is larger than the limit the service reads.'),
-    { requestId: PROBLEM_REQUEST_ID },
   ),
-  415: problemBody(problems.unsupportedMediaType(), { requestId: PROBLEM_REQUEST_ID }),
-  422: problemBody(
+  // A body sent as text/plain where the route reads JSON.
+  415: shown(problems.unsupportedMediaType()),
+  // The header of a file whose status is written as blessed, on the seventh line of the file.
+  422: shown(
     problems.headerValidation([
       {
         path: 'status',
         message:
-          'Invalid option: expected one of "draft"|"in-review"|"approved"|"rejected"|"withdrawn"|"superseded"|"deprecated"',
-        line: 5,
-        column: 9,
+          'must be one of: draft, in-review, approved, rejected, withdrawn, superseded, deprecated',
+        line: 7,
+        column: 1,
       },
     ]),
-    { requestId: PROBLEM_REQUEST_ID },
   ),
-  500: problemBody(problems.internal(), { requestId: PROBLEM_REQUEST_ID }),
-  503: problemBody(problems.timeout(), { requestId: PROBLEM_REQUEST_ID }),
+  500: shown(problems.internal()),
+  503: shown(problems.timeout()),
 }
 
-export function problemContent(example: Record<string, unknown>) {
-  checkedAgainst(problemSchema, example)
-  return { 'application/problem+json': { schema: problemDocument, example } }
+/**
+ * The examples of the routes whose error says other words than the common
+ * example of its status: an asset where the common one speaks of a document,
+ * a header that came as JSON where the common one gives a place in a file,
+ * or a refusal that has the status of a missing scope and is not one.
+ * Each is held to the answer of the service as the common examples are.
+ */
+export const problemExamples = {
+  /** An If-Match that names another version than the first of the asset of the examples. */
+  staleAsset: shown(
+    problems.preconditionFailed(
+      `If-Match does not hold the ETag of the current asset version. The asset is at version 1, whose ETag is "${ASSET_ID}-v1". Read it again, and send that ETag`,
+    ),
+  ),
+  /** An upload of a shell script: refused by its extension, whatever its bytes. */
+  refusedAssetFile: shown(
+    problems.validation([
+      {
+        path: 'body.file',
+        message:
+          '"deploy.sh" has a disallowed file extension ".sh". Executables, scripts and HTML files are not allowed',
+      },
+    ]),
+  ),
+  /** The name notes.html for a live asset: refused as an upload of that name is. */
+  refusedAssetName: shown(
+    problems.validation([
+      {
+        path: 'body.name',
+        message:
+          '"notes.html" has a disallowed file extension ".html". Executables, scripts and HTML files are not allowed',
+      },
+    ]),
+  ),
+  /** A change of the header that names a collection the path of the document does not place it in. The header came as JSON, so the issue has no place in a file. */
+  refusedHeaderChange: shown(
+    problems.headerValidation([
+      {
+        path: 'collection',
+        message:
+          'names applications/ledger, but the path of the document places it in applications/checkout. To move the document to another collection, send path instead',
+      },
+    ]),
+  ),
+  /** A service client that sets the status of a document to approved, which only a person may do (FR-U7). */
+  approvalRefused: shown(
+    problems.approvalRefused({
+      path: 'status',
+      message:
+        'is set to approved, which only a person can do. A service client cannot approve a document',
+    }),
+  ),
+} as const
+
+/** An example with its name, as OpenAPI writes one of a set. */
+export interface NamedExample {
+  summary: string
+  value: Record<string, unknown>
+}
+
+/** One of a set of named examples of a status. */
+export const namedExample = (summary: string, value: Record<string, unknown>): NamedExample => ({
+  summary,
+  value,
+})
+
+/**
+ * The body of an error response in the reference: the schema of every
+ * problem and its example, which is checked against the schema when the
+ * service loads. A status with more than one reason, such as the 403 of a
+ * write on a document, has an example per reason, named; the reference page
+ * shows them one beside the other (FR-G3). OpenAPI lets a media type carry
+ * either the one or the set, never both.
+ */
+export function problemContent(examples: {
+  example?: Record<string, unknown>
+  examples?: Record<string, NamedExample>
+}) {
+  for (const example of examples.example === undefined ? [] : [examples.example])
+    checkedAgainst(problemSchema, example)
+  for (const example of Object.values(examples.examples ?? {}))
+    checkedAgainst(problemSchema, example.value)
+  return {
+    'application/problem+json': {
+      schema: problemDocument,
+      ...(examples.example === undefined ? {} : { example: examples.example }),
+      ...(examples.examples === undefined ? {} : { examples: examples.examples }),
+    },
+  }
 }
 
 /** An error response with RFC 9457 problem details and a schema-checked example. */
@@ -1066,13 +1168,18 @@ export function problemResponseDocument(
   description: string,
   options: {
     example?: Record<string, unknown>
+    examples?: Record<string, NamedExample>
     headers?: Record<string, { description: string; schema: { type: 'string' } }>
   } = {},
 ) {
   return {
     description,
     ...(options.headers === undefined ? {} : { headers: options.headers }),
-    content: problemContent(options.example ?? DEFAULT_PROBLEM_EXAMPLES[status]),
+    content: problemContent(
+      options.example === undefined && options.examples === undefined
+        ? { example: DEFAULT_PROBLEM_EXAMPLES[status] }
+        : { example: options.example, examples: options.examples },
+    ),
   }
 }
 
@@ -1085,17 +1192,24 @@ export const serverProblems = {
   ),
 }
 
-/** The 500 and 503 responses for asset upload and replacement, which allow up to 5 minutes. */
+/**
+ * The 500 and 503 responses for asset upload and replacement, which have five
+ * minutes. A body that stops arriving is not one of them: the server waits
+ * 30 seconds for the next bytes and then closes the connection, with no
+ * answer (measured in the review of R1.D2).
+ */
 export const assetServerProblems = {
   500: serverProblems[500],
   503: problemResponseDocument(
     503,
-    'The upload or replacement took longer than the 5 minutes allowed (`ASSET_BODY_TIMEOUT_MS`), or the request body stopped arriving for 30 seconds.',
+    'The upload or replacement took longer than the 5 minutes allowed (`ASSET_BODY_TIMEOUT_MS`). A body that stops arriving gets no answer at all: after 30 seconds without its next bytes, the server closes the connection.',
   ),
 }
 
 /** The `application/problem+json` timeout media type, shared by `/readyz`'s dual 503 response. */
-export const timeoutProblemContent = problemContent(DEFAULT_PROBLEM_EXAMPLES[503])
+export const timeoutProblemContent = problemContent({
+  example: DEFAULT_PROBLEM_EXAMPLES[503],
+})
 
 /** How a caller authenticates: a service token, or an account of the configured list. */
 export const securitySchemes = {
@@ -1128,14 +1242,38 @@ export const unauthenticatedProblem = problemResponseDocument(
   },
 )
 
-/** A 403 response naming the scope a service client must hold. */
-export function forbiddenForScope(scope: Scope, description?: string) {
+/**
+ * The scopes the service client of an example holds: one scope that is not
+ * the one the route needs. A client is created with at least one scope, so
+ * a client refused for a scope always holds some other.
+ */
+const HELD_BESIDE = (scope: Scope): [Scope] =>
+  scope === 'docs:read' ? ['docs:write'] : ['docs:read']
+
+/**
+ * A 403 response naming the scope a service client must hold. On a write
+ * that may approve a document, a second example shows the refusal of a
+ * service client that tried: the same status, and other words (FR-U7).
+ */
+export function forbiddenForScope(scope: Scope, description?: string, mayApprove = false) {
+  const withoutTheScope = namedExample(
+    'A service client without the scope.',
+    shown(problems.forbidden(scope, HELD_BESIDE(scope))),
+  )
   return problemResponseDocument(
     403,
     description ?? `The caller is a service client without the \`${scope}\` scope.`,
-    {
-      example: problemBody(problems.forbidden(scope, []), { requestId: PROBLEM_REQUEST_ID }),
-    },
+    mayApprove
+      ? {
+          examples: {
+            withoutTheScope,
+            approvalByAServiceClient: namedExample(
+              'A service client that sets the status to approved, which only a person may do.',
+              { ...problemExamples.approvalRefused },
+            ),
+          },
+        }
+      : { example: withoutTheScope.value },
   )
 }
 
@@ -1150,7 +1288,7 @@ export function authenticationProblemsFor(scope: Scope, forbiddenDescription?: s
 /** A 404 response naming the missing resource kind in its example. */
 export function notFoundProblem(what: string, description: string) {
   return problemResponseDocument(404, description, {
-    example: problemBody(problems.notFound(what), { requestId: PROBLEM_REQUEST_ID }),
+    example: shown(problems.notFound(what)),
   })
 }
 

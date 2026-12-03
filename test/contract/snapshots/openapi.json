@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Blueprint API",
-    "description": "Stores, versions, indexes and searches R&D documents and their files for applications, agents and people.\n\n## Credentials\n\n`GET /healthz`, `GET /readyz`, `GET /v1/openapi.json` and `GET /docs` require no credentials. Every other route under `/v1/` requires an `Authorization` header (unknown paths under `/v1/` also answer `401` before `404` so routes are not enumerated):\n\n- **Service clients:** `Authorization: Bearer <token>`. Tokens start with `bp_` and are shown once when the client is created; the service stores only a hash and records `last_used_at`.\n- **Human accounts:** `Authorization: Basic <base64(name:password)>` against the configured account list, as the portal sends it.\n\nMissing or unrecognised credentials return `401` (`application/problem+json`) with `WWW-Authenticate: Bearer realm=\"blueprint\"` — never a `Basic` challenge, so browsers do not open a native sign-in prompt. Call `GET /v1/whoami` to inspect the authenticated principal (`kind`, `name`, `scopes`).\n\n## Scopes\n\nHuman accounts hold every scope. A service token holds only the scopes granted when its client was created. Scopes are **literal** — no scope implies another (for example, `admin` does not include `docs:read` or `collections:admin`):\n\n| Scope | Allows |\n|---|---|\n| `docs:read` | Read documents, versions, outgoing links, assets, collections and templates; resolve references |\n| `docs:write` | Create documents, replace content, patch headers, move or rename documents, and revert versions |\n| `docs:delete` | Soft-delete and restore documents and assets; list deleted records (`include_deleted=true`, `only_deleted=true`) |\n| `assets:write` | Upload, replace and rename document assets |\n| `search` | Query `GET /v1/search` |\n| `collections:admin` | Create, update and archive collections |\n| `admin` | List, create and revoke service clients; list and retry jobs; query the audit log |\n\nCalling a route without its required scope returns `403` naming the required scope and the scopes held by the caller. **Approvals:** only a human account can set `status: approved` on a document; a service client is always refused with `403` regardless of its scopes, and the attempt is recorded in the audit log as `document.approval_refused`.\n\n## Errors\n\nEvery error response — except `GET /readyz` reporting an unavailable dependency as `503 application/json` — is an **RFC 9457** problem details document with `Content-Type: application/problem+json` and an `X-Request-Id` header matching `request_id` in the body. Validation errors include an `errors` array (`path`, `message`, and 1-based `line` / `column` in UTF-16 code units for Markdown headers). Request-schema paths are prefixed with `body.`, `query.` or `param.`.\n\n| Status | `type` URI | Meaning |\n|---|---|---|\n| `400` | `https://blueprint.example/problems/request-validation` | Malformed JSON/multipart, invalid path/query/body field, repeated single-valued parameter, or invalid cursor |\n| `401` | `https://blueprint.example/problems/unauthorized` | Missing, malformed or unrecognised credentials |\n| `403` | `https://blueprint.example/problems/forbidden` | Missing required scope, or a service client tried to set `status: approved` |\n| `404` | `https://blueprint.example/problems/not-found` | Unknown route, or no live record exists at this identifier, path or name |\n| `409` | `https://blueprint.example/problems/conflict` | Unique name/path/id already taken, past deletion retention, or job not in `dead` state |\n| `412` | `https://blueprint.example/problems/precondition-failed` | `If-Match` does not match the current `ETag` |\n| `413` | `https://blueprint.example/problems/payload-too-large` | Document, asset or request body exceeds the service limit |\n| `415` | `https://blueprint.example/problems/unsupported-media-type` | `Content-Type` is not one the route accepts (case-insensitive) |\n| `422` | `https://blueprint.example/problems/validation` | Well-formed request breaks a domain rule: invalid header, disallowed asset bytes, or incompatible name |\n| `500` | `https://blueprint.example/problems/internal` | Unexpected server or storage error (details stay in the server log) |\n| `503` | `https://blueprint.example/problems/request-timeout` | Request exceeded the timeout (30 s on ordinary routes; 5 min on asset upload and replace, with 30 s idle silence) |\n\n## Concurrency\n\nOptimistic concurrency control uses `ETag` and `If-Match`. Document reads and writes return `ETag: \"<document_id>-r<revision>\"` and `Cache-Control: private, no-cache`; asset downloads, version lists and writes return `ETag: \"<asset_id>-v<version>\"` and `Cache-Control: private, no-cache`.\n\nDocument writes (`PUT /v1/documents/{id}/content`, `PATCH /v1/documents/{id}`, `POST /v1/documents/{id}/revert`, `DELETE /v1/documents/{id}`, `POST /v1/documents/{id}/restore`) and asset writes (`PATCH /v1/documents/{id}/assets/{name}`, `DELETE /v1/documents/{id}/assets/{name}`, `POST /v1/assets/{id}/restore`) honour `If-Match` (a matching strong or weak `ETag`, or `*`). Omitting `If-Match` makes the write unconditional; a mismatch returns `412` naming the current revision or version. Replacing a document or asset with identical content, or patching without effective changes, creates no new version. `If-None-Match` (`304`) is not supported in this version.\n\n## Pagination\n\nPaginated routes use **opaque keyset cursors** (`limit` and `cursor`), never offset pagination:\n\n- **Default / max `limit`:** `50` / `200` on `GET /v1/documents`, `GET /v1/documents/{id}/versions`, `GET /v1/documents/{id}/assets/{name}/versions`, `GET /v1/jobs` and `GET /v1/audit`; `20` / `100` on `GET /v1/search`.\n- **Walking pages:** When more items follow, the response carries a non-null `next_cursor`. Pass it verbatim as `cursor` on the next request together with the same filters and `sort` (or `q` and `mode` for search). When no more items follow, `next_cursor` is `null`. A malformed cursor, or one whose order or query binding disagrees with the request, returns `400`.\n- **Counts:** `GET /v1/documents` and `GET /v1/search` accept `count=true` to include the total matching count. Other paginated routes omit total counts.\n- **Unpaginated lists:** `GET /v1/collections`, `GET /v1/clients`, `GET /v1/documents/folders`, `GET /v1/documents/{id}/links` and `GET /v1/documents/{id}/assets` return all matching items in one response.",
+    "description": "Stores, versions, indexes and searches R&D documents and their files for applications, agents and people.\n\n## Credentials\n\n`GET /healthz`, `GET /readyz`, `GET /v1/openapi.json` and `GET /docs` require no credentials. Every other route under `/v1/` requires an `Authorization` header (unknown paths under `/v1/` also answer `401` before `404` so routes are not enumerated):\n\n- **Service clients:** `Authorization: Bearer <token>`. Tokens start with `bp_` and are shown once when the client is created; the service stores only a hash and records `last_used_at`.\n- **Human accounts:** `Authorization: Basic <base64(name:password)>` against the configured account list, as the portal sends it.\n\nMissing or unrecognised credentials return `401` (`application/problem+json`) with `WWW-Authenticate: Bearer realm=\"blueprint\"` — never a `Basic` challenge, so browsers do not open a native sign-in prompt. Call `GET /v1/whoami` to inspect the authenticated principal (`kind`, `name`, `scopes`).\n\n## Scopes\n\nHuman accounts hold every scope. A service token holds only the scopes granted when its client was created. Scopes are **literal** — no scope implies another (for example, `admin` does not include `docs:read` or `collections:admin`):\n\n| Scope | Allows |\n|---|---|\n| `docs:read` | Read documents, versions, outgoing links, assets, collections and templates; resolve references |\n| `docs:write` | Create documents, replace content, patch headers, move or rename documents, and revert versions |\n| `docs:delete` | Soft-delete and restore documents and assets; list deleted records (`include_deleted=true`, `only_deleted=true`) |\n| `assets:write` | Upload, replace and rename document assets |\n| `search` | Query `GET /v1/search` |\n| `collections:admin` | Create, update and archive collections |\n| `admin` | List, create and revoke service clients; list, read and retry jobs; query the audit log |\n\nCalling a route without its required scope returns `403` naming the required scope and the scopes held by the caller. **Approvals:** only a human account can set `status: approved` on a document; a service client is always refused with `403` regardless of its scopes, and the attempt is recorded in the audit log as `document.approval_refused`.\n\n## Errors\n\nEvery error the API answers — except `GET /readyz` reporting an unavailable dependency as `503 application/json` — is an **RFC 9457** problem details document with `Content-Type: application/problem+json` and an `X-Request-Id` header matching `request_id` in the body. Two faults of a request body never reach the API, and get no document: a body over the server's own limit, which stands above every limit the API applies (64 MiB at the least), is refused with an empty `413`; and on the two routes that read an asset, a body that stops arriving for 30 seconds makes the server close the connection with no answer, since their 5 minutes are longer than the server waits for the next bytes. On every other route a request that is not complete in 30 seconds is answered `503`. Validation errors include an `errors` array (`path`, `message`, and 1-based `line` / `column` in UTF-16 code units for Markdown headers). Request-schema paths are prefixed with `body.`, `query.` or `param.`.\n\n| Status | `type` URI | Meaning |\n|---|---|---|\n| `400` | `https://blueprint.example/problems/request-validation` | Malformed JSON/multipart, invalid path/query/body field, repeated single-valued parameter, or invalid cursor |\n| `401` | `https://blueprint.example/problems/unauthorized` | Missing, malformed or unrecognised credentials |\n| `403` | `https://blueprint.example/problems/forbidden` | Missing required scope, or a service client tried to set `status: approved` |\n| `404` | `https://blueprint.example/problems/not-found` | Unknown route, or no live record exists at this identifier, path or name |\n| `409` | `https://blueprint.example/problems/conflict` | Unique name/path/id already taken, past deletion retention, or job not in `dead` state |\n| `412` | `https://blueprint.example/problems/precondition-failed` | `If-Match` does not match the current `ETag` |\n| `413` | `https://blueprint.example/problems/payload-too-large` | Document, asset or request body exceeds the service limit |\n| `415` | `https://blueprint.example/problems/unsupported-media-type` | `Content-Type` is not one the route accepts (case-insensitive) |\n| `422` | `https://blueprint.example/problems/validation` | Well-formed request breaks a domain rule: invalid header, disallowed asset bytes, or incompatible name |\n| `500` | `https://blueprint.example/problems/internal` | Unexpected server or storage error (details stay in the server log) |\n| `503` | `https://blueprint.example/problems/request-timeout` | The request was not answered within its time limit: 30 seconds on every route but the two that read an asset, the upload and the replacement, which have 5 minutes since their time is mostly the arrival of the body |\n\n## Concurrency\n\nOptimistic concurrency control uses `ETag` and `If-Match`. Document reads and writes return `ETag: \"<document_id>-r<revision>\"` and `Cache-Control: private, no-cache`; asset downloads, version lists and writes return `ETag: \"<asset_id>-v<version>\"` and `Cache-Control: private, no-cache`.\n\nDocument writes (`PUT /v1/documents/{id}/content`, `PATCH /v1/documents/{id}`, `POST /v1/documents/{id}/revert`, `DELETE /v1/documents/{id}`, `POST /v1/documents/{id}/restore`) and asset writes (`PATCH /v1/documents/{id}/assets/{name}`, `DELETE /v1/documents/{id}/assets/{name}`, `POST /v1/assets/{id}/restore`) honour `If-Match`. Its value is the `ETag` of the current revision or version, in quotes or without, a comma-separated list of them, or `*` for any: a client that read a document sends back what it read, and a write that landed in between makes the next one a `412` that names the current revision or version. A weak validator (`W/\"…\"`) never matches, whatever the revision. Omitting `If-Match` makes the write unconditional. Replacing a document or asset with identical content, or patching without effective changes, creates no new version. `If-None-Match` (`304`) is not supported in this version.\n\n## Pagination\n\nPaginated routes use **opaque keyset cursors** (`limit` and `cursor`), never offset pagination:\n\n- **Default / max `limit`:** `50` / `200` on `GET /v1/documents`, `GET /v1/documents/{id}/versions`, `GET /v1/documents/{id}/assets/{name}/versions`, `GET /v1/jobs` and `GET /v1/audit`; `20` / `100` on `GET /v1/search`.\n- **Walking pages:** When more items follow, the response carries a non-null `next_cursor`. Pass it verbatim as `cursor` on the next request together with the same filters and `sort` (or `q` and `mode` for search). When no more items follow, `next_cursor` is `null`. A malformed cursor, or one whose order or query binding disagrees with the request, returns `400`.\n- **Counts:** `GET /v1/documents` and `GET /v1/search` accept `count=true` to include the total matching count. Other paginated routes omit total counts.\n- **Unpaginated lists:** `GET /v1/collections`, `GET /v1/clients`, `GET /v1/documents/folders`, `GET /v1/documents/{id}/links` and `GET /v1/documents/{id}/assets` return all matching items in one response.",
     "version": "0.0.0"
   },
   "servers": [
@@ -66,39 +66,6 @@
       }
     },
     "schemas": {
-      "Health": {
-        "type": "object",
-        "properties": {
-          "status": {
-            "type": "string",
-            "const": "ok"
-          },
-          "service": {
-            "type": "string"
-          },
-          "version": {
-            "type": "string"
-          },
-          "role": {
-            "type": "string",
-            "enum": [
-              "api",
-              "all"
-            ]
-          },
-          "uptime_seconds": {
-            "type": "number"
-          }
-        },
-        "required": [
-          "status",
-          "service",
-          "version",
-          "role",
-          "uptime_seconds"
-        ],
-        "additionalProperties": false
-      },
       "Problem": {
         "type": "object",
         "properties": {
@@ -160,6 +127,39 @@
           "title",
           "status",
           "request_id"
+        ],
+        "additionalProperties": false
+      },
+      "Health": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "ok"
+          },
+          "service": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "api",
+              "all"
+            ]
+          },
+          "uptime_seconds": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "status",
+          "service",
+          "version",
+          "role",
+          "uptime_seconds"
         ],
         "additionalProperties": false
       },
@@ -5412,6 +5412,62 @@
     }
   },
   "paths": {
+    "/docs": {
+      "get": {
+        "operationId": "getDocs",
+        "summary": "The reference of the API",
+        "description": "This page: every operation of the API with its errors and its examples, grouped by area, read from `GET /v1/openapi.json` and drawn in the browser by Scalar. It needs no credentials. The page loads its script from a CDN, so it needs a network; the document itself does not.",
+        "tags": [
+          "Meta"
+        ],
+        "responses": {
+          "200": {
+            "description": "The page, as HTML. The example shows how it starts, not all of it.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "<!doctype html>\n<html>\n  <head>\n    <title>Blueprint API</title>"
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                },
+                "example": {
+                  "type": "https://blueprint.example/problems/internal",
+                  "title": "Internal server error",
+                  "status": 500,
+                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The request took longer than the 30 seconds the service allows.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                },
+                "example": {
+                  "type": "https://blueprint.example/problems/request-timeout",
+                  "title": "Request timeout",
+                  "status": 503,
+                  "detail": "The request took longer than the service allows.",
+                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/healthz": {
       "get": {
         "operationId": "getHealthz",
@@ -5825,7 +5881,7 @@
                   "type": "https://blueprint.example/problems/forbidden",
                   "title": "Forbidden",
                   "status": 403,
-                  "detail": "This route needs the scope \"admin\", which the caller does not have.",
+                  "detail": "This route needs the scope \"admin\". The caller has: docs:read.",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -5976,7 +6032,7 @@
                   "type": "https://blueprint.example/problems/forbidden",
                   "title": "Forbidden",
                   "status": 403,
-                  "detail": "This route needs the scope \"admin\", which the caller does not have.",
+                  "detail": "This route needs the scope \"admin\". The caller has: docs:read.",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -5993,7 +6049,7 @@
                   "type": "https://blueprint.example/problems/conflict",
                   "title": "Conflict",
                   "status": 409,
-                  "detail": "A live record already exists with this identifier or path.",
+                  "detail": "A client named \"my-pipeline\" already exists. Revoke it first, or choose another name.",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -6148,7 +6204,7 @@
                   "type": "https://blueprint.example/problems/forbidden",
                   "title": "Forbidden",
                   "status": 403,
-                  "detail": "This route needs the scope \"admin\", which the caller does not have.",
+                  "detail": "This route needs the scope \"admin\". The caller has: docs:read.",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -6331,7 +6387,7 @@
                   "type": "https://blueprint.example/problems/forbidden",
                   "title": "Forbidden",
                   "status": 403,
-                  "detail": "This route needs the scope \"docs:read\", which the caller does not have.",
+                  "detail": "This route needs the scope \"docs:read\". The caller has: docs:write.",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -6507,7 +6563,7 @@
                   "type": "https://blueprint.example/problems/forbidden",
                   "title": "Forbidden",
                   "status": 403,
-                  "detail": "This route needs the scope \"collections:admin\", which the caller does not have.",
+                  "detail": "This route needs the scope \"collections:admin\". The caller has: docs:read.",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -6524,7 +6580,7 @@
                   "type": "https://blueprint.example/problems/conflict",
                   "title": "Conflict",
                   "status": 409,
-                  "detail": "A live record already exists with this identifier or path.",
+                  "detail": "A client named \"my-pipeline\" already exists. Revoke it first, or choose another name.",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -6707,7 +6763,7 @@
                   "type": "https://blueprint.example/problems/forbidden",
                   "title": "Forbidden",
                   "status": 403,
-                  "detail": "This route needs the scope \"docs:read\", which the caller does not have.",
+                  "detail": "This route needs the scope \"docs:read\". The caller has: docs:write.",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -6914,7 +6970,7 @@
                   "type": "https://blueprint.example/problems/forbidden",
                   "title": "Forbidden",
                   "status": 403,
-                  "detail": "This route needs the scope \"collections:admin\", which the caller does not have.",
+                  "detail": "This route needs the scope \"collections:admin\". The caller has: docs:read.",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -7115,7 +7171,7 @@
                   "type": "https://blueprint.example/problems/forbidden",
                   "title": "Forbidden",
                   "status": 403,
-                  "detail": "This route needs the scope \"collections:admin\", which the caller does not have.",
+                  "detail": "This route needs the scope \"collections:admin\". The caller has: docs:read.",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -7292,7 +7348,7 @@
                   "type": "https://blueprint.example/problems/forbidden",
                   "title": "Forbidden",
                   "status": 403,
-                  "detail": "This route needs the scope \"docs:read\", which the caller does not have.",
+                  "detail": "This route needs the scope \"docs:read\". The caller has: docs:write.",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -7550,12 +7606,33 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/forbidden",
-                  "title": "Forbidden",
-                  "status": 403,
-                  "detail": "This route needs the scope \"docs:write\", which the caller does not have.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "withoutTheScope": {
+                    "summary": "A service client without the scope.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/forbidden",
+                      "title": "Forbidden",
+                      "status": 403,
+                      "detail": "This route needs the scope \"docs:write\". The caller has: docs:read.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "approvalByAServiceClient": {
+                    "summary": "A service client that sets the status to approved, which only a person may do.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/forbidden",
+                      "title": "Forbidden",
+                      "status": 403,
+                      "detail": "Only a person can set the status of a document to approved. A service client cannot approve a document, whatever its scopes. Leave the status as it is, and ask a person to approve in the portal",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
+                      "errors": [
+                        {
+                          "path": "status",
+                          "message": "is set to approved, which only a person can do. A service client cannot approve a document"
+                        }
+                      ]
+                    }
+                  }
                 }
               }
             }
@@ -7571,7 +7648,7 @@
                   "type": "https://blueprint.example/problems/conflict",
                   "title": "Conflict",
                   "status": 409,
-                  "detail": "A live record already exists with this identifier or path.",
+                  "detail": "A client named \"my-pipeline\" already exists. Revoke it first, or choose another name.",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -7626,9 +7703,9 @@
                   "errors": [
                     {
                       "path": "status",
-                      "message": "Invalid option: expected one of \"draft\"|\"in-review\"|\"approved\"|\"rejected\"|\"withdrawn\"|\"superseded\"|\"deprecated\"",
-                      "line": 5,
-                      "column": 9
+                      "message": "must be one of: draft, in-review, approved, rejected, withdrawn, superseded, deprecated",
+                      "line": 7,
+                      "column": 1
                     }
                   ]
                 }
@@ -7825,7 +7902,7 @@
                   "type": "https://blueprint.example/problems/forbidden",
                   "title": "Forbidden",
                   "status": 403,
-                  "detail": "This route needs the scope \"docs:read\", which the caller does not have.",
+                  "detail": "This route needs the scope \"docs:read\". The caller has: docs:write.",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -8402,7 +8479,7 @@
                   "type": "https://blueprint.example/problems/forbidden",
                   "title": "Forbidden",
                   "status": 403,
-                  "detail": "This route needs the scope \"docs:read\", which the caller does not have.",
+                  "detail": "This route needs the scope \"docs:read\". The caller has: docs:write.",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -8970,7 +9047,7 @@
                   "type": "https://blueprint.example/problems/forbidden",
                   "title": "Forbidden",
                   "status": 403,
-                  "detail": "This route needs the scope \"docs:read\", which the caller does not have.",
+                  "detail": "This route needs the scope \"docs:read\". The caller has: docs:write.",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -9229,12 +9306,33 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/forbidden",
-                  "title": "Forbidden",
-                  "status": 403,
-                  "detail": "This route needs the scope \"docs:write\", which the caller does not have.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "withoutTheScope": {
+                    "summary": "A service client without the scope.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/forbidden",
+                      "title": "Forbidden",
+                      "status": 403,
+                      "detail": "This route needs the scope \"docs:write\". The caller has: docs:read.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "approvalByAServiceClient": {
+                    "summary": "A service client that sets the status to approved, which only a person may do.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/forbidden",
+                      "title": "Forbidden",
+                      "status": 403,
+                      "detail": "Only a person can set the status of a document to approved. A service client cannot approve a document, whatever its scopes. Leave the status as it is, and ask a person to approve in the portal",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
+                      "errors": [
+                        {
+                          "path": "status",
+                          "message": "is set to approved, which only a person can do. A service client cannot approve a document"
+                        }
+                      ]
+                    }
+                  }
                 }
               }
             }
@@ -9267,7 +9365,7 @@
                   "type": "https://blueprint.example/problems/conflict",
                   "title": "Conflict",
                   "status": 409,
-                  "detail": "A live record already exists with this identifier or path.",
+                  "detail": "A client named \"my-pipeline\" already exists. Revoke it first, or choose another name.",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -9284,7 +9382,7 @@
                   "type": "https://blueprint.example/problems/precondition-failed",
                   "title": "Precondition failed",
                   "status": 412,
-                  "detail": "If-Match does not hold the ETag of the current revision.",
+                  "detail": "If-Match does not hold the ETag of the current revision. The document is at revision 1, whose ETag is \"01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a-r1\". Read it again, and send that ETag",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -9338,10 +9436,8 @@
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
                   "errors": [
                     {
-                      "path": "status",
-                      "message": "Invalid option: expected one of \"draft\"|\"in-review\"|\"approved\"|\"rejected\"|\"withdrawn\"|\"superseded\"|\"deprecated\"",
-                      "line": 5,
-                      "column": 9
+                      "path": "collection",
+                      "message": "names applications/ledger, but the path of the document places it in applications/checkout. To move the document to another collection, send path instead"
                     }
                   ]
                 }
@@ -9488,7 +9584,7 @@
                   "type": "https://blueprint.example/problems/forbidden",
                   "title": "Forbidden",
                   "status": 403,
-                  "detail": "This route needs the scope \"docs:delete\", which the caller does not have.",
+                  "detail": "This route needs the scope \"docs:delete\". The caller has: docs:read.",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -9522,7 +9618,7 @@
                   "type": "https://blueprint.example/problems/precondition-failed",
                   "title": "Precondition failed",
                   "status": 412,
-                  "detail": "If-Match does not hold the ETag of the current revision.",
+                  "detail": "If-Match does not hold the ETag of the current revision. The document is at revision 1, whose ETag is \"01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a-r1\". Read it again, and send that ETag",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -9753,7 +9849,7 @@
                   "type": "https://blueprint.example/problems/forbidden",
                   "title": "Forbidden",
                   "status": 403,
-                  "detail": "This route needs the scope \"docs:delete\", which the caller does not have.",
+                  "detail": "This route needs the scope \"docs:delete\". The caller has: docs:read.",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -9787,7 +9883,7 @@
                   "type": "https://blueprint.example/problems/conflict",
                   "title": "Conflict",
                   "status": 409,
-                  "detail": "A live record already exists with this identifier or path.",
+                  "detail": "A client named \"my-pipeline\" already exists. Revoke it first, or choose another name.",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -9804,7 +9900,7 @@
                   "type": "https://blueprint.example/problems/precondition-failed",
                   "title": "Precondition failed",
                   "status": 412,
-                  "detail": "If-Match does not hold the ETag of the current revision.",
+                  "detail": "If-Match does not hold the ETag of the current revision. The document is at revision 1, whose ETag is \"01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a-r1\". Read it again, and send that ETag",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -9967,7 +10063,7 @@
                   "type": "https://blueprint.example/problems/forbidden",
                   "title": "Forbidden",
                   "status": 403,
-                  "detail": "This route needs the scope \"docs:read\", which the caller does not have.",
+                  "detail": "This route needs the scope \"docs:read\". The caller has: docs:write.",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -10275,12 +10371,33 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/forbidden",
-                  "title": "Forbidden",
-                  "status": 403,
-                  "detail": "This route needs the scope \"docs:write\", which the caller does not have.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "withoutTheScope": {
+                    "summary": "A service client without the scope.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/forbidden",
+                      "title": "Forbidden",
+                      "status": 403,
+                      "detail": "This route needs the scope \"docs:write\". The caller has: docs:read.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "approvalByAServiceClient": {
+                    "summary": "A service client that sets the status to approved, which only a person may do.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/forbidden",
+                      "title": "Forbidden",
+                      "status": 403,
+                      "detail": "Only a person can set the status of a document to approved. A service client cannot approve a document, whatever its scopes. Leave the status as it is, and ask a person to approve in the portal",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
+                      "errors": [
+                        {
+                          "path": "status",
+                          "message": "is set to approved, which only a person can do. A service client cannot approve a document"
+                        }
+                      ]
+                    }
+                  }
                 }
               }
             }
@@ -10313,7 +10430,7 @@
                   "type": "https://blueprint.example/problems/precondition-failed",
                   "title": "Precondition failed",
                   "status": 412,
-                  "detail": "If-Match does not hold the ETag of the current revision.",
+                  "detail": "If-Match does not hold the ETag of the current revision. The document is at revision 1, whose ETag is \"01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a-r1\". Read it again, and send that ETag",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -10368,9 +10485,9 @@
                   "errors": [
                     {
                       "path": "status",
-                      "message": "Invalid option: expected one of \"draft\"|\"in-review\"|\"approved\"|\"rejected\"|\"withdrawn\"|\"superseded\"|\"deprecated\"",
-                      "line": 5,
-                      "column": 9
+                      "message": "must be one of: draft, in-review, approved, rejected, withdrawn, superseded, deprecated",
+                      "line": 7,
+                      "column": 1
                     }
                   ]
                 }
@@ -10525,7 +10642,7 @@
                   "type": "https://blueprint.example/problems/forbidden",
                   "title": "Forbidden",
                   "status": 403,
-                  "detail": "This route needs the scope \"docs:read\", which the caller does not have.",
+                  "detail": "This route needs the scope \"docs:read\". The caller has: docs:write.",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -10709,7 +10826,7 @@
                   "type": "https://blueprint.example/problems/forbidden",
                   "title": "Forbidden",
                   "status": 403,
-                  "detail": "This route needs the scope \"docs:read\", which the caller does not have.",
+                  "detail": "This route needs the scope \"docs:read\". The caller has: docs:write.",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -10954,7 +11071,7 @@
                   "type": "https://blueprint.example/problems/forbidden",
                   "title": "Forbidden",
                   "status": 403,
-                  "detail": "This route needs the scope \"docs:read\", which the caller does not have.",
+                  "detail": "This route needs the scope \"docs:read\". The caller has: docs:write.",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -11128,7 +11245,7 @@
                   "type": "https://blueprint.example/problems/forbidden",
                   "title": "Forbidden",
                   "status": 403,
-                  "detail": "This route needs the scope \"docs:read\", which the caller does not have.",
+                  "detail": "This route needs the scope \"docs:read\". The caller has: docs:write.",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -11408,12 +11525,33 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/forbidden",
-                  "title": "Forbidden",
-                  "status": 403,
-                  "detail": "This route needs the scope \"docs:write\", which the caller does not have.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "withoutTheScope": {
+                    "summary": "A service client without the scope.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/forbidden",
+                      "title": "Forbidden",
+                      "status": 403,
+                      "detail": "This route needs the scope \"docs:write\". The caller has: docs:read.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "approvalByAServiceClient": {
+                    "summary": "A service client that sets the status to approved, which only a person may do.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/forbidden",
+                      "title": "Forbidden",
+                      "status": 403,
+                      "detail": "Only a person can set the status of a document to approved. A service client cannot approve a document, whatever its scopes. Leave the status as it is, and ask a person to approve in the portal",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
+                      "errors": [
+                        {
+                          "path": "status",
+                          "message": "is set to approved, which only a person can do. A service client cannot approve a document"
+                        }
+                      ]
+                    }
+                  }
                 }
               }
             }
@@ -11446,7 +11584,7 @@
                   "type": "https://blueprint.example/problems/precondition-failed",
                   "title": "Precondition failed",
                   "status": 412,
-                  "detail": "If-Match does not hold the ETag of the current revision.",
+                  "detail": "If-Match does not hold the ETag of the current revision. The document is at revision 1, whose ETag is \"01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a-r1\". Read it again, and send that ETag",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -11501,9 +11639,9 @@
                   "errors": [
                     {
                       "path": "status",
-                      "message": "Invalid option: expected one of \"draft\"|\"in-review\"|\"approved\"|\"rejected\"|\"withdrawn\"|\"superseded\"|\"deprecated\"",
-                      "line": 5,
-                      "column": 9
+                      "message": "must be one of: draft, in-review, approved, rejected, withdrawn, superseded, deprecated",
+                      "line": 7,
+                      "column": 1
                     }
                   ]
                 }
@@ -11698,7 +11836,7 @@
                   "type": "https://blueprint.example/problems/forbidden",
                   "title": "Forbidden",
                   "status": 403,
-                  "detail": "This route needs the scope \"docs:read\", which the caller does not have.",
+                  "detail": "This route needs the scope \"docs:read\". The caller has: docs:write.",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -11877,7 +12015,7 @@
                   "type": "https://blueprint.example/problems/forbidden",
                   "title": "Forbidden",
                   "status": 403,
-                  "detail": "This route needs the scope \"docs:read\", which the caller does not have.",
+                  "detail": "This route needs the scope \"docs:read\". The caller has: docs:write.",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -12114,7 +12252,7 @@
                   "type": "https://blueprint.example/problems/forbidden",
                   "title": "Forbidden",
                   "status": 403,
-                  "detail": "This route needs the scope \"assets:write\", which the caller does not have.",
+                  "detail": "This route needs the scope \"assets:write\". The caller has: docs:read.",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -12148,7 +12286,7 @@
                   "type": "https://blueprint.example/problems/conflict",
                   "title": "Conflict",
                   "status": 409,
-                  "detail": "A live record already exists with this identifier or path.",
+                  "detail": "A client named \"my-pipeline\" already exists. Revoke it first, or choose another name.",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -12197,15 +12335,13 @@
                 },
                 "example": {
                   "type": "https://blueprint.example/problems/validation",
-                  "title": "Header validation failed",
+                  "title": "Validation failed",
                   "status": 422,
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
                   "errors": [
                     {
-                      "path": "status",
-                      "message": "Invalid option: expected one of \"draft\"|\"in-review\"|\"approved\"|\"rejected\"|\"withdrawn\"|\"superseded\"|\"deprecated\"",
-                      "line": 5,
-                      "column": 9
+                      "path": "body.file",
+                      "message": "\"deploy.sh\" has a disallowed file extension \".sh\". Executables, scripts and HTML files are not allowed"
                     }
                   ]
                 }
@@ -12229,7 +12365,7 @@
             }
           },
           "503": {
-            "description": "The upload or replacement took longer than the 5 minutes allowed (`ASSET_BODY_TIMEOUT_MS`), or the request body stopped arriving for 30 seconds.",
+            "description": "The upload or replacement took longer than the 5 minutes allowed (`ASSET_BODY_TIMEOUT_MS`). A body that stops arriving gets no answer at all: after 30 seconds without its next bytes, the server closes the connection.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12350,7 +12486,7 @@
                   "type": "https://blueprint.example/problems/forbidden",
                   "title": "Forbidden",
                   "status": 403,
-                  "detail": "This route needs the scope \"docs:read\", which the caller does not have.",
+                  "detail": "This route needs the scope \"docs:read\". The caller has: docs:write.",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -12610,7 +12746,7 @@
                   "type": "https://blueprint.example/problems/forbidden",
                   "title": "Forbidden",
                   "status": 403,
-                  "detail": "This route needs the scope \"assets:write\", which the caller does not have.",
+                  "detail": "This route needs the scope \"assets:write\". The caller has: docs:read.",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -12644,7 +12780,7 @@
                   "type": "https://blueprint.example/problems/conflict",
                   "title": "Conflict",
                   "status": 409,
-                  "detail": "A live record already exists with this identifier or path.",
+                  "detail": "A client named \"my-pipeline\" already exists. Revoke it first, or choose another name.",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -12661,7 +12797,7 @@
                   "type": "https://blueprint.example/problems/precondition-failed",
                   "title": "Precondition failed",
                   "status": 412,
-                  "detail": "If-Match does not hold the ETag of the current revision.",
+                  "detail": "If-Match does not hold the ETag of the current asset version. The asset is at version 1, whose ETag is \"01a228c5-7100-7e41-9a6b-3c4d5e6f7a8b-v1\". Read it again, and send that ETag",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -12708,19 +12844,37 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/validation",
-                  "title": "Header validation failed",
-                  "status": 422,
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
-                  "errors": [
-                    {
-                      "path": "status",
-                      "message": "Invalid option: expected one of \"draft\"|\"in-review\"|\"approved\"|\"rejected\"|\"withdrawn\"|\"superseded\"|\"deprecated\"",
-                      "line": 5,
-                      "column": 9
+                "examples": {
+                  "refusedBytes": {
+                    "summary": "The replacement bytes are refused.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/validation",
+                      "title": "Validation failed",
+                      "status": 422,
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
+                      "errors": [
+                        {
+                          "path": "body.file",
+                          "message": "\"deploy.sh\" has a disallowed file extension \".sh\". Executables, scripts and HTML files are not allowed"
+                        }
+                      ]
                     }
-                  ]
+                  },
+                  "refusedName": {
+                    "summary": "The new name is refused.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/validation",
+                      "title": "Validation failed",
+                      "status": 422,
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
+                      "errors": [
+                        {
+                          "path": "body.name",
+                          "message": "\"notes.html\" has a disallowed file extension \".html\". Executables, scripts and HTML files are not allowed"
+                        }
+                      ]
+                    }
+                  }
                 }
               }
             }
@@ -12742,7 +12896,7 @@
             }
           },
           "503": {
-            "description": "The upload or replacement took longer than the 5 minutes allowed (`ASSET_BODY_TIMEOUT_MS`), or the request body stopped arriving for 30 seconds.",
+            "description": "The upload or replacement took longer than the 5 minutes allowed (`ASSET_BODY_TIMEOUT_MS`). A body that stops arriving gets no answer at all: after 30 seconds without its next bytes, the server closes the connection.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12879,7 +13033,7 @@
                   "type": "https://blueprint.example/problems/forbidden",
                   "title": "Forbidden",
                   "status": 403,
-                  "detail": "This route needs the scope \"docs:delete\", which the caller does not have.",
+                  "detail": "This route needs the scope \"docs:delete\". The caller has: docs:read.",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -12913,7 +13067,7 @@
                   "type": "https://blueprint.example/problems/precondition-failed",
                   "title": "Precondition failed",
                   "status": 412,
-                  "detail": "If-Match does not hold the ETag of the current revision.",
+                  "detail": "If-Match does not hold the ETag of the current asset version. The asset is at version 1, whose ETag is \"01a228c5-7100-7e41-9a6b-3c4d5e6f7a8b-v1\". Read it again, and send that ETag",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -13067,7 +13221,7 @@
                   "type": "https://blueprint.example/problems/forbidden",
                   "title": "Forbidden",
                   "status": 403,
-                  "detail": "This route needs the scope \"docs:read\", which the caller does not have.",
+                  "detail": "This route needs the scope \"docs:read\". The caller has: docs:write.",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -13267,7 +13421,7 @@
                   "type": "https://blueprint.example/problems/forbidden",
                   "title": "Forbidden",
                   "status": 403,
-                  "detail": "This route needs the scope \"docs:read\", which the caller does not have.",
+                  "detail": "This route needs the scope \"docs:read\". The caller has: docs:write.",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -13507,7 +13661,7 @@
                   "type": "https://blueprint.example/problems/forbidden",
                   "title": "Forbidden",
                   "status": 403,
-                  "detail": "This route needs the scope \"docs:delete\", which the caller does not have.",
+                  "detail": "This route needs the scope \"docs:delete\". The caller has: docs:read.",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -13541,7 +13695,7 @@
                   "type": "https://blueprint.example/problems/conflict",
                   "title": "Conflict",
                   "status": 409,
-                  "detail": "A live record already exists with this identifier or path.",
+                  "detail": "A client named \"my-pipeline\" already exists. Revoke it first, or choose another name.",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -13558,7 +13712,7 @@
                   "type": "https://blueprint.example/problems/precondition-failed",
                   "title": "Precondition failed",
                   "status": 412,
-                  "detail": "If-Match does not hold the ETag of the current revision.",
+                  "detail": "If-Match does not hold the ETag of the current asset version. The asset is at version 1, whose ETag is \"01a228c5-7100-7e41-9a6b-3c4d5e6f7a8b-v1\". Read it again, and send that ETag",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -13607,15 +13761,13 @@
                 },
                 "example": {
                   "type": "https://blueprint.example/problems/validation",
-                  "title": "Header validation failed",
+                  "title": "Validation failed",
                   "status": 422,
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
                   "errors": [
                     {
-                      "path": "status",
-                      "message": "Invalid option: expected one of \"draft\"|\"in-review\"|\"approved\"|\"rejected\"|\"withdrawn\"|\"superseded\"|\"deprecated\"",
-                      "line": 5,
-                      "column": 9
+                      "path": "body.name",
+                      "message": "\"notes.html\" has a disallowed file extension \".html\". Executables, scripts and HTML files are not allowed"
                     }
                   ]
                 }
@@ -13764,7 +13916,7 @@
                   "type": "https://blueprint.example/problems/forbidden",
                   "title": "Forbidden",
                   "status": 403,
-                  "detail": "This route needs the scope \"admin\", which the caller does not have.",
+                  "detail": "This route needs the scope \"admin\". The caller has: docs:read.",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -13965,7 +14117,7 @@
                   "type": "https://blueprint.example/problems/forbidden",
                   "title": "Forbidden",
                   "status": 403,
-                  "detail": "This route needs the scope \"admin\", which the caller does not have.",
+                  "detail": "This route needs the scope \"admin\". The caller has: docs:read.",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -14140,7 +14292,7 @@
                   "type": "https://blueprint.example/problems/forbidden",
                   "title": "Forbidden",
                   "status": 403,
-                  "detail": "This route needs the scope \"admin\", which the caller does not have.",
+                  "detail": "This route needs the scope \"admin\". The caller has: docs:read.",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -14174,7 +14326,7 @@
                   "type": "https://blueprint.example/problems/conflict",
                   "title": "Conflict",
                   "status": 409,
-                  "detail": "A live record already exists with this identifier or path.",
+                  "detail": "A client named \"my-pipeline\" already exists. Revoke it first, or choose another name.",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -14400,7 +14552,7 @@
                   "type": "https://blueprint.example/problems/forbidden",
                   "title": "Forbidden",
                   "status": 403,
-                  "detail": "This route needs the scope \"search\", which the caller does not have.",
+                  "detail": "This route needs the scope \"search\". The caller has: docs:read.",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -15008,7 +15160,7 @@
                   "type": "https://blueprint.example/problems/forbidden",
                   "title": "Forbidden",
                   "status": 403,
-                  "detail": "This route needs the scope \"admin\", which the caller does not have.",
+                  "detail": "This route needs the scope \"admin\". The caller has: docs:read.",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
