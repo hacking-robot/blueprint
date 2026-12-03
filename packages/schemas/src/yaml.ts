@@ -14,7 +14,7 @@ import {
   type YAMLSeq,
 } from 'yaml'
 import { HEADER_PATH, type HeaderIssue, type Position } from './issue'
-import { isExtension } from './schema'
+import { isDocumentType, isExtension } from './schema'
 
 /** A key and a value as the reader saw them in the text of a header. */
 export type HeaderPair = Pair<ParsedNode, ParsedNode | null>
@@ -158,7 +158,7 @@ export function readHeaderSource(text: string, firstLine: number): HeaderSource 
               ...position(key.range[0]),
             })
           }
-          if (typeof key.value !== 'string' && path[0] !== undefined && isExtension(path[0])) {
+          if (typeof key.value !== 'string' && isUnderExtension(path)) {
             // Turned into plain data, such a key becomes text of the reader's choosing: `~` becomes an empty key, and `1.0` becomes `1`.
             issues.push({
               path: path.length === 0 ? HEADER_PATH : path.join('.'),
@@ -312,6 +312,17 @@ function shownTag(tag: string): string {
 /** A key that is not text, as a message names it. */
 function shownKey(key: Scalar.Parsed): string {
   return key.value === null ? 'an empty key' : `the key "${String(key.value)}"`
+}
+
+/** Whether a path lies under an `x_` extension key, at the top of the header or inside a type block. */
+function isUnderExtension(path: readonly string[]): boolean {
+  return (
+    (path[0] !== undefined && isExtension(path[0])) ||
+    (path[0] !== undefined &&
+      isDocumentType(path[0]) &&
+      path[1] !== undefined &&
+      isExtension(path[1]))
+  )
 }
 
 /**

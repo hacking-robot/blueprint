@@ -28,6 +28,7 @@ WORKDIR /app
 ENV NODE_ENV=production
 COPY --from=deps --chown=bun:bun /app/node_modules ./node_modules
 COPY --chown=bun:bun . .
+COPY --from=deps --chown=bun:bun /app/packages/schemas/node_modules ./packages/schemas/node_modules
 # The local embedding model is baked into the image, and its cache must be writable by the service user.
 RUN mkdir -p /home/bun/.cache/blueprint/fastembed && chown -R bun:bun /home/bun/.cache/blueprint
 ENV EMBEDDING_CACHE_DIR=/home/bun/.cache/blueprint/fastembed
@@ -48,6 +49,7 @@ ENV NODE_ENV=production \
 COPY --from=oven/bun:1.4.5-slim /usr/local/bin/bun /usr/local/bin/bun
 COPY --from=deps --chown=65532:65532 /app/node_modules ./node_modules
 COPY --chown=65532:65532 . .
+COPY --from=deps --chown=65532:65532 /app/packages/schemas/node_modules ./packages/schemas/node_modules
 COPY --from=runtime --chown=65532:65532 /home/bun/.cache/blueprint /home/nonroot/.cache/blueprint
 USER nonroot
 EXPOSE 3000

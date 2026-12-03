@@ -6,6 +6,7 @@ import {
   type HeaderValidationContext,
   MAX_HEADER_BYTES,
   type StoredHeader,
+  sameJson,
   validateHeaderObject,
   validateMarkdownHeader,
 } from '@blueprint/schemas'
@@ -273,6 +274,31 @@ describe('packages/schemas: object header parity between portal and API', () => 
         '__proto__ inside an x_ extension',
         { ...VALID_HEADERS.prd, x_extra: withProto({ ok: true }) },
       ],
+      [
+        '__proto__ inside a type-block x_ extension',
+        { ...VALID_HEADERS.prd, prd: { priority: 'P1', x_extra: withProto({ ok: true }) } },
+      ],
+      [
+        'Infinity inside a type-block x_ extension',
+        { ...VALID_HEADERS.prd, prd: { priority: 'P1', x_num: Number.POSITIVE_INFINITY } },
+      ],
+      [
+        'NaN inside a type-block x_ extension',
+        { ...VALID_HEADERS.prd, prd: { priority: 'P1', x_num: Number.NaN } },
+      ],
+      [
+        'unsafe integer inside a type-block x_ extension',
+        { ...VALID_HEADERS.prd, prd: { priority: 'P1', x_big: Number.MAX_SAFE_INTEGER + 1 } },
+      ],
+      [
+        'type-block x_ extension nested deeper than 64 levels',
+        { ...VALID_HEADERS.prd, prd: { priority: 'P1', x_deep: deeplyNested(65) } },
+      ],
+      ['BigInt in x_ extension', { ...VALID_HEADERS.prd, x_val: 10n }],
+      ['Date in x_ extension', { ...VALID_HEADERS.prd, x_val: new Date('2026-12-02T00:00:00Z') }],
+      ['Map in x_ extension', { ...VALID_HEADERS.prd, x_val: new Map([['a', 1]]) }],
+      ['undefined in x_ extension', { ...VALID_HEADERS.prd, x_val: undefined }],
+      ['function in x_ extension array', { ...VALID_HEADERS.prd, x_val: [() => 1] }],
       ['superseded without superseded_by', { ...VALID_HEADERS.prd, status: 'superseded' }],
       ['approved without approval on new document', { ...VALID_HEADERS.prd, status: 'approved' }],
       [
@@ -328,6 +354,67 @@ describe('packages/schemas: object header parity between portal and API', () => 
         expect(portal.issues, `${label}: issues must match`).toEqual(api.issues)
       }
     }
+  })
+
+  test('refuses circular references and bounds shared DAGs in linear time', async () => {
+    const objectCycle: Record<string, unknown> = {}
+    objectCycle.a = objectCycle
+    objectCycle.b = objectCycle
+    const cyclicObj = await compareObject({ ...VALID_HEADERS.guide, x_cycle: objectCycle })
+    expect(cyclicObj.portal.ok).toBe(false)
+    expect(cyclicObj.api.ok).toBe(false)
+    if (!cyclicObj.portal.ok && !cyclicObj.api.ok) {
+      expect(cyclicObj.portal.issues).toEqual(cyclicObj.api.issues)
+      expect(cyclicObj.portal.issues[0]?.message).toContain('circular reference')
+    }
+
+    const arrayCycle: unknown[] = []
+    arrayCycle.push(arrayCycle, arrayCycle)
+    const cyclicArr = await compareObject({ ...VALID_HEADERS.guide, x_cycle: arrayCycle })
+    expect(cyclicArr.portal.ok).toBe(false)
+    expect(cyclicArr.api.ok).toBe(false)
+    if (!cyclicArr.portal.ok && !cyclicArr.api.ok) {
+      expect(cyclicArr.portal.issues).toEqual(cyclicArr.api.issues)
+    }
+
+    // 2-branch object and array DAGs of depth 50 (2^50 paths) must finish in milliseconds.
+    let objectDag: Record<string, unknown> = { leaf: 'ok' }
+    let arrayDag: unknown[] = ['ok']
+    for (let i = 0; i < 50; i++) {
+      objectDag = { l: objectDag, r: objectDag }
+      arrayDag = [arrayDag, arrayDag]
+    }
+    const dagResult = await compareObject({
+      ...VALID_HEADERS.guide,
+      x_obj: objectDag,
+      x_arr: arrayDag,
+    })
+    expect(dagResult.portal.ok).toBe(true)
+    expect(dagResult.api.ok).toBe(true)
+
+    // A shared subtree that fits at depth 1 but overflows 64 levels at a deeper branch is still refused.
+    let shared: Record<string, unknown> = { leaf: 1 }
+    for (let i = 0; i < 10; i++) shared = { s: shared }
+    let wrapped: Record<string, unknown> = shared
+    for (let i = 0; i < 55; i++) wrapped = { w: wrapped }
+    const overflow = await compareObject({
+      ...VALID_HEADERS.guide,
+      x_first: shared,
+      x_second: wrapped,
+    })
+    expect(overflow.portal.ok).toBe(false)
+    expect(overflow.api.ok).toBe(false)
+    if (!overflow.portal.ok && !overflow.api.ok) {
+      expect(overflow.portal.issues).toEqual(overflow.api.issues)
+      expect(overflow.portal.issues[0]?.message).toContain('deeper than 64 levels')
+    }
+  })
+
+  test('sameJson checks own properties and distinguishes primitives', () => {
+    expect(sameJson({ constructor: Object }, { x: 1 })).toBe(false)
+    expect(sameJson({ toString: Object.prototype.toString }, { a: 1 })).toBe(false)
+    expect(sameJson(1, 2)).toBe(false)
+    expect(sameJson({ a: 1, b: [2, 3] }, { b: [2, 3], a: 1 })).toBe(true)
   })
 })
 
@@ -399,6 +486,18 @@ describe('packages/schemas: Markdown header parity between portal and API', () =
       ['alias expansion bomb', aliasBomb],
       ['non-string key under x_', `---\n${base}x_map:\n  1: one\n---\n`],
       [
+        'non-string key under type-block x_',
+        `---\ntitle: Test\ntype: prd\ncollection: ${COLLECTION}\nowners: [alice]\nprd:\n  priority: P1\n  x_map:\n    1: one\n---\n`,
+      ],
+      [
+        'non-finite number under type-block x_',
+        `---\ntitle: Test\ntype: prd\ncollection: ${COLLECTION}\nowners: [alice]\nprd:\n  priority: P1\n  x_num: .inf\n---\n`,
+      ],
+      [
+        'unsafe integer under type-block x_',
+        `---\ntitle: Test\ntype: prd\ncollection: ${COLLECTION}\nowners: [alice]\nprd:\n  priority: P1\n  x_big: 9223372036854775807\n---\n`,
+      ],
+      [
         'flow-mapping header missing stamped fields',
         `---\n{ title: Test, type: guide, collection: ${COLLECTION}, owners: [alice], guide: {} }\n---\n`,
       ],
@@ -420,6 +519,22 @@ describe('packages/schemas: Markdown header parity between portal and API', () =
       if (!portal.ok && !api.ok) {
         expect(portal.issues, `${label}: issues must match`).toEqual(api.issues)
       }
+    }
+  })
+
+  test('refuses a literal lone UTF-16 surrogate in a Markdown string header instead of replacing it with U+FFFD', () => {
+    const withLoneSurrogate = `---\ntitle: Bad\uD800Title\ntype: guide\ncollection: ${COLLECTION}\nowners: [alice]\nguide: {}\n---\nBody.\n`
+    const result = validateMarkdownHeader(withLoneSurrogate, { actor: ACTOR, path: DOC_PATH })
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.issues).toEqual([
+        {
+          path: 'header',
+          message: 'is not text the service can keep as it was sent: a character is half of a pair',
+          line: 2,
+          column: 11,
+        },
+      ])
     }
   })
 })

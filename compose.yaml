@@ -96,7 +96,7 @@ services:
     # or bun.lock takes effect with `up --build`, which `bun run dev` runs every time.
     volumes:
       - ./src:/app/src
-      - ./packages:/app/packages
+      - ./packages/schemas/src:/app/packages/schemas/src
       - ./scripts:/app/scripts
       - ./drizzle:/app/drizzle
     # Bun's recommendations for running in a container.

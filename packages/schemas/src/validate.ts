@@ -169,6 +169,23 @@ export function validateMarkdownHeader(
       ],
     }
   }
+  if (typeof input === 'string') {
+    // TextEncoder silently replaces lone UTF-16 surrogates with U+FFFD, so check the raw header lines directly.
+    const surrogate = loneSurrogateInHeader(input, text.text)
+    if (surrogate !== undefined) {
+      return {
+        ok: false,
+        issues: [
+          {
+            path: HEADER_PATH,
+            message:
+              'is not text the service can keep as it was sent: a character is half of a pair',
+            ...surrogate,
+          },
+        ],
+      }
+    }
+  }
 
   const source = readHeaderSource(text.text, 2)
   const { defaultSummaryFromBody, ...rest } = options
@@ -221,7 +238,7 @@ export function headerMoment(date: Date): string {
 export function sameJson(left: unknown, right: unknown): boolean {
   if (left === right) return true
   if (typeof left !== 'object' || typeof right !== 'object' || left === null || right === null) {
-    return left === right
+    return false
   }
   if (Array.isArray(left) || Array.isArray(right)) {
     if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false
@@ -232,7 +249,7 @@ export function sameJson(left: unknown, right: unknown): boolean {
   const keys = Object.keys(a)
   return (
     keys.length === Object.keys(b).length &&
-    keys.every((key) => key in b && sameJson(a[key], b[key]))
+    keys.every((key) => Object.hasOwn(b, key) && sameJson(a[key], b[key]))
   )
 }
 
@@ -582,12 +599,14 @@ function shown(input: unknown): string {
  * a key out of an object without a word (`KEY_NOT_KEPT`), so the header would
  * be accepted and the key dropped. Here the header is still as it was sent,
  * so the key is refused in the same round as everything else. A value under
- * `x_` at the top is left to `checkExtensions`, which reports the key there.
+ * `x_` at the top or in the document's type block is left to `checkExtensions`,
+ * which reports the key there.
  *
  * Walked without recursion and with each object taken once, so that a header
  * cannot make it throw, however deep or however it refers to itself.
  */
-function refuseProtoKeys(value: unknown, refuse: Refuse): void {
+function refuseProtoKeys(value: Record<string, unknown>, refuse: Refuse): void {
+  const blockType = isDocumentType(value.type) ? value.type : undefined
   interface Place {
     value: unknown
     path: string[]
@@ -606,54 +625,156 @@ function refuseProtoKeys(value: unknown, refuse: Refuse): void {
     }
     for (const [key, child] of Object.entries(object)) {
       if (place.path.length === 0 && isExtension(key)) continue
+      if (place.path.length === 1 && place.path[0] === blockType && isExtension(key)) continue
       pending.push({ value: child, path: [...place.path, key] })
     }
   }
 }
 
 /**
- * The values under `x_` keys pass through unchecked, but they must be values
- * the service can store and give back as JSON. A number that is not finite, a
- * whole number too large to be kept exactly, a key called `__proto__` and
- * nesting beyond the limit are refused.
+ * The values under `x_` keys (at the top of the header and inside its type
+ * block) pass through unchecked, but they must be values the service can store
+ * and give back as JSON. A number that is not finite, a whole number too large
+ * to be kept exactly, a non-JSON JavaScript value, a circular reference, a key
+ * called `__proto__` and nesting beyond the limit are refused.
+ *
+ * Walked with iterative DFS, ancestor tracking for cycles, and memoized subtree
+ * heights so shared DAG references never cause exponential traversal.
  */
 function checkExtensions(header: SubmittedHeader, refuse: Refuse): void {
-  // Walked in order from the first key, so that the issues come in the order of the header.
-  const pending: { value: unknown; path: string[] }[] = []
+  const roots: { value: unknown; path: string[] }[] = []
+  const blockType = header.type
   for (const [key, value] of Object.entries(header)) {
-    if (isExtension(key)) pending.push({ value, path: [key] })
+    if (isExtension(key)) {
+      roots.push({ value, path: [key] })
+    } else if (key === blockType && isRecord(value)) {
+      for (const [subKey, subValue] of Object.entries(value)) {
+        if (isExtension(subKey)) roots.push({ value: subValue, path: [key, subKey] })
+      }
+    }
   }
-  for (let index = 0; index < pending.length; index++) {
-    const { value, path } = pending[index] as { value: unknown; path: string[] }
-    if (typeof value === 'number' && !Number.isFinite(value)) {
-      refuse(path, 'is not a number the service can store: it is infinite or not a number')
-    } else if (
-      typeof value === 'number' &&
-      Number.isInteger(value) &&
-      !Number.isSafeInteger(value)
-    ) {
-      // It would come back changed: 9223372036854775807 as 9223372036854776000.
-      refuse(path, 'is a whole number too large to be kept exactly. Write it in quotes, as text')
-    } else if (value !== null && typeof value === 'object') {
+
+  interface Frame {
+    readonly object: object
+    readonly path: string[]
+    readonly entries: readonly [string, unknown][]
+    nextIndex: number
+    maxChildHeight: number
+  }
+
+  const ancestors = new Set<object>()
+  const heights = new Map<object, number>()
+
+  for (const root of roots) {
+    const stack: Frame[] = []
+
+    const inspect = (value: unknown, path: string[]): number => {
+      if (value === null || typeof value === 'boolean' || typeof value === 'string') return 0
+      if (typeof value === 'number') {
+        if (!Number.isFinite(value)) {
+          refuse(path, 'is not a number the service can store: it is infinite or not a number')
+        } else if (Number.isInteger(value) && !Number.isSafeInteger(value)) {
+          // It would come back changed: 9223372036854775807 as 9223372036854776000.
+          refuse(
+            path,
+            'is a whole number too large to be kept exactly. Write it in quotes, as text',
+          )
+        }
+        return 0
+      }
+      if (typeof value !== 'object') {
+        refuse(path, 'is not a value the service can store as JSON')
+        return 0
+      }
+      const isArray = Array.isArray(value)
+      if (!isArray && !isPlainObject(value)) {
+        refuse(path, 'is not a value the service can store as JSON')
+        return 0
+      }
+      if (ancestors.has(value)) {
+        refuse(path, 'contains a circular reference, which cannot be stored as JSON')
+        return 0
+      }
       if (path.length > MAX_DEPTH) {
         refuse(
           path,
           `is nested deeper than ${MAX_DEPTH} levels, which is more than a header may hold`,
         )
+        return 0
+      }
+      const cached = heights.get(value)
+      if (cached !== undefined) {
+        if (path.length + cached > MAX_DEPTH) {
+          refuse(
+            path,
+            `is nested deeper than ${MAX_DEPTH} levels, which is more than a header may hold`,
+          )
+        }
+        return cached
+      }
+      let entries: [string, unknown][]
+      if (isArray) {
+        entries = Array.from({ length: value.length }, (_, index) => [String(index), value[index]])
+      } else {
+        if (Object.hasOwn(value, '__proto__')) {
+          refuse(path, 'has the key "__proto__", which is not allowed')
+        }
+        entries = Object.entries(value).filter(([key]) => key !== '__proto__')
+      }
+      ancestors.add(value)
+      stack.push({ object: value, path, entries, nextIndex: 0, maxChildHeight: 0 })
+      return -1
+    }
+
+    inspect(root.value, root.path)
+    while (stack.length > 0) {
+      const frame = stack[stack.length - 1] as Frame
+      if (frame.nextIndex < frame.entries.length) {
+        const [key, child] = frame.entries[frame.nextIndex] as [string, unknown]
+        frame.nextIndex += 1
+        const childHeight = inspect(child, [...frame.path, key])
+        if (childHeight >= 0 && child !== null && typeof child === 'object') {
+          frame.maxChildHeight = Math.max(frame.maxChildHeight, 1 + childHeight)
+        }
         continue
       }
-      for (const [key, child] of Object.entries(value)) {
-        if (key === '__proto__') {
-          refuse(path, 'has the key "__proto__", which is not allowed')
-          continue
-        }
-        pending.push({ value: child, path: [...path, key] })
+      stack.pop()
+      ancestors.delete(frame.object)
+      heights.set(frame.object, frame.maxChildHeight)
+      const parent = stack[stack.length - 1]
+      if (parent !== undefined) {
+        parent.maxChildHeight = Math.max(parent.maxChildHeight, 1 + frame.maxChildHeight)
       }
     }
   }
 }
 
 const LONE_SURROGATE = /[\uD800-\uDFFF]/u
+
+/**
+ * Finds the first lone UTF-16 surrogate in the header lines of a Markdown
+ * string. `decodedHeaderText` has one `\n` per header line, starting at line 2
+ * of the file; `TextEncoder` only turns lone surrogates into U+FFFD and never
+ * alters line boundaries, so counting newlines matches the header lines 1:1.
+ */
+function loneSurrogateInHeader(input: string, decodedHeaderText: string): Position | undefined {
+  let lineCount = 0
+  for (let index = 0; index < decodedHeaderText.length; index++) {
+    if (decodedHeaderText.charCodeAt(index) === 0x0a) lineCount += 1
+  }
+  let start = input.indexOf('\n')
+  if (start === -1) return undefined
+  start += 1
+  for (let line = 2; line < 2 + lineCount && start <= input.length; line++) {
+    const end = input.indexOf('\n', start)
+    const content = input.slice(start, end === -1 ? input.length : end)
+    const match = LONE_SURROGATE.exec(content)
+    if (match !== null) return { line, column: match.index + 1 }
+    if (end === -1) break
+    start = end + 1
+  }
+  return undefined
+}
 
 /**
  * A text the service cannot store and give back as it was, wherever a header
@@ -687,6 +808,8 @@ function checkTexts(header: SubmittedHeader, refuse: Refuse): void {
         )
       }
     } else if (Array.isArray(value)) {
+      if (seen.has(value)) continue
+      seen.add(value)
       value.forEach((item, itemIndex) => {
         pending.push({ value: item, path: [...path, itemIndex] })
       })
@@ -800,4 +923,15 @@ function approvalOf(context: HeaderValidationContext, status: Status): ApprovalF
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** Whether `value` is a plain JSON-compatible object (`{}` or `Object.create(null)`), not a Date, Map, Set, RegExp, or class instance. */
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (!isRecord(value)) return false
+  const prototype: unknown = Object.getPrototypeOf(value)
+  return (
+    prototype === null ||
+    prototype === Object.prototype ||
+    Object.getPrototypeOf(prototype) === null
+  )
 }
