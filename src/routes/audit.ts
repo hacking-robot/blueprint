@@ -12,11 +12,11 @@ import type { AuditService } from '../services/audit/service'
 import { requireScope } from './auth'
 import {
   anyCredentials,
-  authenticationProblems,
+  authenticationProblemsFor,
   EXAMPLES,
-  internalProblem,
   jsonContent,
   problemResponseDocument,
+  serverProblems,
 } from './openapi'
 import { onInvalid, sentOnce } from './validation'
 
@@ -42,7 +42,7 @@ export function auditRoutes(deps: { audit: AuditService }): Hono<AppEnv> {
       summary: 'List audit events',
       description:
         'Who did what, when (FR-U3, FR-U4): one page of the events of every write, the newest first. An event carries the account or the service client that acted, the action, the document it is about and the revision the write left it at, the identifier of the request, and a detail that depends on the action. A change of status is in the detail as status: { from, to }, with who approved and when. Filter by document, by client, by actor, by action and by time range: from is in the range and to is not, and a day counts from its midnight in UTC. Across two filters an event must meet both; within actor or action, which may be sent more than once, any of the values. A page holds 50 events unless limit says otherwise, 200 at most. When more follow, next_cursor is what to send as cursor for the page after, in the same order: the page starts after the last event of this one. The events of a document that is deleted stay, and its deletion is among them. A service client needs the admin scope.',
-      tags: ['Audit'],
+      tags: ['Access and audit'],
       security: anyCredentials,
       responses: {
         200: {
@@ -51,10 +51,11 @@ export function auditRoutes(deps: { audit: AuditService }): Hono<AppEnv> {
           content: jsonContent(auditListSchema, EXAMPLES.auditList.answer),
         },
         400: problemResponseDocument(
+          400,
           'The query does not match the schema, a parameter was sent more than once, to is not after from, or the cursor is not one this service gave.',
         ),
-        ...authenticationProblems,
-        500: internalProblem,
+        ...authenticationProblemsFor('admin'),
+        ...serverProblems,
       },
     }),
     administration,

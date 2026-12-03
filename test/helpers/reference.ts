@@ -1,8 +1,9 @@
 /**
  * The reference, read as a document (FR-G3). Every operation must have a
- * summary, a description, an example of every part of its request (its body
- * and each of its parameters) and an example of its answer. An example that
- * is empty or null is none.
+ * summary, a description, an area tag, an example of every part of its request
+ * (its body and each of its parameters), an example of its answer, and the
+ * error responses it can give with examples. An example that is empty or null
+ * is none.
  */
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
@@ -23,6 +24,8 @@ export interface Parameter extends WithExample {
 export interface Operation extends WithExample {
   summary?: string
   description?: string
+  tags?: string[]
+  security?: Record<string, string[]>[]
   parameters?: Parameter[]
   requestBody?: { content?: Record<string, WithExample> }
   responses?: Record<string, { description?: string; content?: Record<string, WithExample> }>
@@ -31,6 +34,7 @@ export interface Operation extends WithExample {
 /** What the reference lacks, one line per fault; nothing when it lacks nothing. */
 export function faultsOfReference(document: Json): string[] {
   const faults: string[] = []
+  const declaredTags = declaredTagNames(document)
   const paths = isRecord(document) && isRecord(document.paths) ? document.paths : {}
   for (const [path, item] of Object.entries(paths)) {
     if (!isRecord(item)) continue
@@ -38,13 +42,29 @@ export function faultsOfReference(document: Json): string[] {
       if (!isRecord(value)) continue
       const operation = value as unknown as Operation
       const name = `${method.toUpperCase()} ${path}`
-      if (operation.summary === undefined) faults.push(`${name}: no summary`)
-      if (operation.description === undefined) faults.push(`${name}: no description`)
-      for (const media of Object.values(operation.requestBody?.content ?? {})) {
+      if (operation.summary === undefined || operation.summary.trim() === '') {
+        faults.push(`${name}: no summary`)
+      }
+      if (operation.description === undefined || operation.description.trim() === '') {
+        faults.push(`${name}: no description`)
+      }
+      const tags = Array.isArray(operation.tags)
+        ? operation.tags.filter((tag) => typeof tag === 'string' && tag.trim() !== '')
+        : []
+      if (tags.length === 0) {
+        faults.push(`${name}: no area tag`)
+      } else if (declaredTags !== undefined) {
+        for (const tag of tags) {
+          if (!declaredTags.has(tag)) faults.push(`${name}: undeclared area tag "${tag}"`)
+        }
+      }
+      const requestMedia = Object.values(operation.requestBody?.content ?? {})
+      for (const media of requestMedia) {
         if (exampleOf(media, document) === undefined)
           faults.push(`${name}: no example of its request`)
       }
-      for (const parameter of parametersOf(operation, document)) {
+      const parameters = parametersOf(operation, document)
+      for (const parameter of parameters) {
         if (exampleOf(parameter, document) === undefined) {
           // A parameter that names a component which is not there is named by that reference.
           const what = [parameter.in, 'parameter', parameter.name ?? parameter.$ref]
@@ -53,9 +73,8 @@ export function faultsOfReference(document: Json): string[] {
           faults.push(`${name}: no example of its ${what}`)
         }
       }
-      const successes = Object.entries(operation.responses ?? {}).filter(([status]) =>
-        status.startsWith('2'),
-      )
+      const responses = operation.responses ?? {}
+      const successes = Object.entries(responses).filter(([status]) => status.startsWith('2'))
       if (successes.length === 0) faults.push(`${name}: no successful answer described`)
       for (const [status, response] of successes) {
         // An answer without content, such as a 204, is its own example.
@@ -64,9 +83,80 @@ export function faultsOfReference(document: Json): string[] {
             faults.push(`${name}: no example of its ${status} answer`)
         }
       }
+      for (const required of requiredErrorStatuses(
+        operation,
+        parameters,
+        requestMedia.length > 0,
+      )) {
+        if (!(required in responses)) {
+          faults.push(`${name}: no ${required} error response described`)
+        }
+      }
+      const errors = Object.entries(responses).filter(
+        ([status]) => status.startsWith('4') || status.startsWith('5'),
+      )
+      for (const [status, response] of errors) {
+        if (response.description === undefined || response.description.trim() === '') {
+          faults.push(`${name}: no description of its ${status} error`)
+        }
+        const mediaEntries = Object.entries(response.content ?? {})
+        if (mediaEntries.length === 0) {
+          faults.push(`${name}: no content for its ${status} error`)
+          continue
+        }
+        for (const [mediaType, media] of mediaEntries) {
+          const example = exampleOf(media, document)
+          if (example === undefined) {
+            faults.push(`${name}: no example of its ${status} error`)
+            continue
+          }
+          if (
+            mediaType === 'application/problem+json' &&
+            isRecord(example) &&
+            example.status !== Number(status)
+          ) {
+            faults.push(`${name}: ${status} problem example has status ${String(example.status)}`)
+          }
+        }
+      }
     }
   }
   return faults
+}
+
+/** Error statuses every operation with these traits can return. */
+function requiredErrorStatuses(
+  operation: Operation,
+  parameters: readonly Parameter[],
+  hasBody: boolean,
+): string[] {
+  const required = new Set<string>(['500', '503'])
+  if (Array.isArray(operation.security) && operation.security.length > 0) required.add('401')
+  if (hasBody) {
+    required.add('400')
+    required.add('413')
+    required.add('415')
+  }
+  if (parameters.some((p) => p.in === 'path' || p.in === 'query')) required.add('400')
+  if (
+    parameters.some(
+      (p) => p.in === 'header' && typeof p.name === 'string' && p.name.toLowerCase() === 'if-match',
+    )
+  ) {
+    required.add('412')
+  }
+  return [...required].sort()
+}
+
+function declaredTagNames(document: Json): ReadonlySet<string> | undefined {
+  if (!isRecord(document) || !Array.isArray(document.tags)) return undefined
+  const names = new Set<string>()
+  for (const tag of document.tags) {
+    if (isRecord(tag) && typeof tag.name === 'string' && tag.name.trim() !== '') {
+      names.add(tag.name)
+    }
+  }
+  return names
 }
 
 /** The example of a media type or of a parameter, from itself or from its schema; `undefined` when it has none. */

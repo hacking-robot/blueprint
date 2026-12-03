@@ -5,7 +5,7 @@ import type { Config } from '../config'
 import type { AppEnv } from '../domain/http'
 import { PROCESS_STARTED_AT, SERVICE_NAME, SERVICE_VERSION } from '../domain/service'
 import type { Readiness } from '../storage/readiness'
-import { internalProblem, jsonContent } from './openapi'
+import { jsonContent, serverProblems, timeoutProblemContent } from './openapi'
 
 export const healthSchema = z
   .object({
@@ -61,7 +61,7 @@ export function metaRoutes(deps: { role: Config['role']; readiness: Readiness })
             uptime_seconds: 941,
           }),
         },
-        500: internalProblem,
+        ...serverProblems,
       },
     }),
     (c) =>
@@ -98,23 +98,27 @@ export function metaRoutes(deps: { role: Config['role']; readiness: Readiness })
           }),
         },
         503: {
-          description: 'A dependency is not ready. The body says which one and why.',
-          content: jsonContent(readinessSchema, {
-            status: 'unavailable',
-            checks: [
-              { name: 'database', ok: true, duration_ms: 2 },
-              {
-                name: 'object store',
-                ok: false,
-                duration_ms: 12,
-                detail:
-                  'Bucket versioning is required by configuration, but the bucket reports "none".',
-              },
-              { name: 'queue', ok: true, duration_ms: 1 },
-            ],
-          }),
+          description:
+            'A dependency is not ready (JSON readiness report saying which one and why), or the readiness check timed out after 30 seconds (`application/problem+json`).',
+          content: {
+            ...jsonContent(readinessSchema, {
+              status: 'unavailable',
+              checks: [
+                { name: 'database', ok: true, duration_ms: 2 },
+                {
+                  name: 'object store',
+                  ok: false,
+                  duration_ms: 12,
+                  detail:
+                    'Bucket versioning is required by configuration, but the bucket reports "none".',
+                },
+                { name: 'queue', ok: true, duration_ms: 1 },
+              ],
+            }),
+            ...timeoutProblemContent,
+          },
         },
-        500: internalProblem,
+        500: serverProblems[500],
       },
     }),
     async (c) => {

@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'bun:test'
 import { z } from 'zod'
+import { scopes } from '../../src/domain/auth/scopes'
 import type { DocumentView } from '../../src/domain/documents'
+import { problemTypes, problemTypeUri } from '../../src/domain/problems'
 import { EXAMPLES, jsonContent, requestExample } from '../../src/routes/openapi'
 import { createTestApp, HUMANS } from '../helpers/app'
 import { anAsset } from '../helpers/asset'
@@ -94,6 +96,25 @@ describe('the reference', () => {
     ])
   })
 
+  const problem = (status: number, type: string): Json => ({
+    description: `Error ${status}.`,
+    content: {
+      'application/problem+json': {
+        example: {
+          type: `https://blueprint.example/problems/${type}`,
+          title: `Error ${status}`,
+          status,
+          request_id: 'req-1',
+        },
+      },
+    },
+  })
+
+  const baseErrors = {
+    '500': problem(500, 'internal'),
+    '503': problem(503, 'request-timeout'),
+  }
+
   test('takes an answer without content, such as a 204, as its own example', () => {
     const document: Json = {
       paths: {
@@ -101,7 +122,8 @@ describe('the reference', () => {
           delete: {
             summary: 'Revoke',
             description: 'Revokes the client.',
-            responses: { '204': { description: 'No body.' } },
+            tags: ['Access and audit'],
+            responses: { '204': { description: 'No body.' }, ...baseErrors },
           },
         },
       },
@@ -113,13 +135,24 @@ describe('the reference', () => {
     const described = {
       summary: 'A summary',
       description: 'A description.',
-      responses: { '204': { description: 'No body.' } },
+      tags: ['Meta'],
+      responses: { '204': { description: 'No body.' }, ...baseErrors },
     }
     const answer = (media: Json): Json => ({
       ...described,
-      responses: { '200': { description: 'A body.', content: media } },
+      responses: { '200': { description: 'A body.', content: media }, ...baseErrors },
     })
-    const request = (media: Json): Json => ({ ...described, requestBody: { content: media } })
+    const request = (media: Json): Json => ({
+      ...described,
+      requestBody: { content: media },
+      responses: {
+        '204': { description: 'No body.' },
+        '400': problem(400, 'request-validation'),
+        '413': problem(413, 'payload-too-large'),
+        '415': problem(415, 'unsupported-media-type'),
+        ...baseErrors,
+      },
+    })
     const json = (media: Json): Json => ({ 'application/json': media })
     expect(faultsOfReference({ paths: { '/a': { get: answer(json({ examples: {} })) } } })).toEqual(
       ['GET /a: no example of its 200 answer'],
@@ -142,7 +175,12 @@ describe('the reference', () => {
     const described = {
       summary: 'A summary',
       description: 'A description.',
-      responses: { '204': { description: 'No body.' } },
+      tags: ['Meta'],
+      responses: {
+        '204': { description: 'No body.' },
+        '400': problem(400, 'request-validation'),
+        ...baseErrors,
+      },
     }
     const document: Json = {
       components: {
@@ -175,6 +213,378 @@ describe('the reference', () => {
       'GET /a/{id}: no example of its query parameter none',
       'GET /a/{id}: no example of its parameter #/components/parameters/Missing',
     ])
+  })
+
+  test('names missing or undeclared area tags and missing or malformed error responses', () => {
+    const ok204 = { description: 'No body.' }
+    expect(
+      faultsOfReference({
+        tags: [{ name: 'Meta', description: 'Meta.' }],
+        paths: {
+          '/no-tag': {
+            get: {
+              summary: 'No tag',
+              description: 'Missing tag.',
+              responses: { '204': ok204, ...baseErrors },
+            },
+          },
+          '/bad-tag': {
+            get: {
+              summary: 'Bad tag',
+              description: 'Undeclared tag.',
+              tags: ['Unknown'],
+              responses: { '204': ok204, ...baseErrors },
+            },
+          },
+          '/missing-errors': {
+            post: {
+              summary: 'Missing errors',
+              description: 'Missing required errors.',
+              tags: ['Meta'],
+              security: [{ bearerAuth: [] }],
+              parameters: [
+                { name: 'id', in: 'path', example: '1' },
+                { name: 'If-Match', in: 'header', example: '"etag"' },
+              ],
+              requestBody: { content: { 'application/json': { example: { a: 1 } } } },
+              responses: { '204': ok204 },
+            },
+          },
+          '/bad-error-shape': {
+            get: {
+              summary: 'Bad error shape',
+              description: 'Malformed error responses.',
+              tags: ['Meta'],
+              responses: {
+                '204': ok204,
+                '400': { description: '', content: { 'application/problem+json': {} } },
+                '404': { description: 'Missing content.' },
+                '500': problem(404, 'not-found'),
+                '503': problem(503, 'request-timeout'),
+              },
+            },
+          },
+        },
+      }),
+    ).toEqual([
+      'GET /no-tag: no area tag',
+      'GET /bad-tag: undeclared area tag "Unknown"',
+      'POST /missing-errors: no 400 error response described',
+      'POST /missing-errors: no 401 error response described',
+      'POST /missing-errors: no 412 error response described',
+      'POST /missing-errors: no 413 error response described',
+      'POST /missing-errors: no 415 error response described',
+      'POST /missing-errors: no 500 error response described',
+      'POST /missing-errors: no 503 error response described',
+      'GET /bad-error-shape: no description of its 400 error',
+      'GET /bad-error-shape: no example of its 400 error',
+      'GET /bad-error-shape: no content for its 404 error',
+      'GET /bad-error-shape: 500 problem example has status 404',
+    ])
+  })
+
+  test('groups every R1 operation under the areas of prd.md section 9 in order', async () => {
+    const whole = (await document()) as unknown as {
+      tags: { name: string; description?: string }[]
+      paths: Record<string, Record<string, { tags?: string[] }>>
+    }
+    const expectedAreas = [
+      'Collections',
+      'Documents',
+      'Versions',
+      'Derived data',
+      'Assets',
+      'Search',
+      'Templates',
+      'Operations',
+      'Access and audit',
+      'Meta',
+    ]
+    expect(whole.tags.map((tag) => tag.name)).toEqual(expectedAreas)
+    for (const tag of whole.tags) {
+      expect(tag.description?.trim()).toBeTruthy()
+    }
+    const counts = new Map<string, number>(expectedAreas.map((area) => [area, 0]))
+    for (const methods of Object.values(whole.paths)) {
+      for (const op of Object.values(methods)) {
+        expect(op.tags?.length).toBe(1)
+        const area = op.tags?.[0] ?? ''
+        expect(counts.has(area), `unexpected area "${area}"`).toBe(true)
+        counts.set(area, (counts.get(area) ?? 0) + 1)
+      }
+    }
+    for (const [area, count] of counts) {
+      expect(count, `area "${area}" has no operations`).toBeGreaterThan(0)
+    }
+    // Check the specific re-grouped routes from R1.D2.
+    expect(whole.paths['/v1/jobs']?.get?.tags).toEqual(['Operations'])
+    expect(whole.paths['/v1/jobs/{id}']?.get?.tags).toEqual(['Operations'])
+    expect(whole.paths['/v1/jobs/{id}/retry']?.post?.tags).toEqual(['Operations'])
+    expect(whole.paths['/v1/clients']?.get?.tags).toEqual(['Access and audit'])
+    expect(whole.paths['/v1/clients']?.post?.tags).toEqual(['Access and audit'])
+    expect(whole.paths['/v1/clients/{id}']?.delete?.tags).toEqual(['Access and audit'])
+    expect(whole.paths['/v1/audit']?.get?.tags).toEqual(['Access and audit'])
+  })
+
+  test('introduces the five API conventions in info.description', async () => {
+    const whole = (await document()) as unknown as { info: { description: string } }
+    const intro = whole.info.description
+    for (const heading of [
+      '## Credentials',
+      '## Scopes',
+      '## Errors',
+      '## Concurrency',
+      '## Pagination',
+    ]) {
+      expect(intro).toContain(heading)
+    }
+    for (const scope of scopes) {
+      expect(intro).toContain(`\`${scope}\``)
+    }
+    for (const kind of Object.values(problemTypes)) {
+      expect(intro).toContain(problemTypeUri(kind))
+    }
+    expect(intro).toContain('WWW-Authenticate: Bearer realm="blueprint"')
+    expect(intro).toContain('If-Match')
+    expect(intro).toContain('ETag')
+    expect(intro).toContain('next_cursor')
+  })
+
+  test('live error responses match the problem examples documented in the reference', async () => {
+    const whole = await document()
+    const paths = (whole as { paths: unknown }).paths as Record<string, Record<string, Operation>>
+    const documentedExample = (
+      path: string,
+      method: string,
+      status: string,
+      mediaType = 'application/problem+json',
+    ): Json => {
+      const media = paths[path]?.[method]?.responses?.[status]?.content?.[mediaType]
+      const found = media === undefined ? undefined : exampleOf(media, whole)
+      if (found === undefined) {
+        throw new Error(`No ${status} ${mediaType} example for ${method.toUpperCase()} ${path}`)
+      }
+      return found
+    }
+
+    const { app, auth, documents } = createTestApp()
+    const human = basicCredentials('alice', HUMANS.alice)
+    const reader = auth.add('reader', ['docs:read']).token
+    const writer = auth.add('writer', ['docs:write']).token
+    const held = aDocument(
+      { ...EXAMPLES.document } as unknown as Partial<DocumentView>,
+      new TextEncoder().encode(EXAMPLES.documentContent),
+    )
+    documents.add(held)
+
+    const cases: {
+      name: string
+      path: string
+      method: string
+      status: number
+      request: () => Response | Promise<Response>
+      mediaType?: string
+    }[] = [
+      {
+        name: '401 missing credentials',
+        path: '/v1/whoami',
+        method: 'get',
+        status: 401,
+        request: () => app.request('/v1/whoami'),
+      },
+      {
+        name: '403 missing scope',
+        path: '/v1/clients',
+        method: 'get',
+        status: 403,
+        request: () =>
+          app.request('/v1/clients', { headers: { Authorization: `Bearer ${reader}` } }),
+      },
+      {
+        name: '403 service approval refused',
+        path: '/v1/documents/{id}',
+        method: 'patch',
+        status: 403,
+        request: () =>
+          app.request(`/v1/documents/${held.view.id}`, {
+            method: 'PATCH',
+            headers: {
+              Authorization: `Bearer ${writer}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ header: { status: 'approved' } }),
+          }),
+      },
+      {
+        name: '400 invalid query',
+        path: '/v1/documents',
+        method: 'get',
+        status: 400,
+        request: () =>
+          app.request('/v1/documents?limit=notanumber', {
+            headers: { Authorization: human },
+          }),
+      },
+      {
+        name: '404 missing document',
+        path: '/v1/documents/{id}',
+        method: 'get',
+        status: 404,
+        request: () =>
+          app.request('/v1/documents/01a228c3-b808-7e41-9a6b-000000000000', {
+            headers: { Authorization: human },
+          }),
+      },
+      {
+        name: '409 duplicate client',
+        path: '/v1/clients',
+        method: 'post',
+        status: 409,
+        request: () =>
+          app.request('/v1/clients', {
+            method: 'POST',
+            headers: { Authorization: human, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: 'reader', scopes: ['docs:read'] }),
+          }),
+      },
+      {
+        name: '412 stale If-Match',
+        path: '/v1/documents/{id}',
+        method: 'patch',
+        status: 412,
+        request: () =>
+          app.request(`/v1/documents/${held.view.id}`, {
+            method: 'PATCH',
+            headers: {
+              Authorization: human,
+              'Content-Type': 'application/json',
+              'If-Match': `"${held.view.id}-r99"`,
+            },
+            body: JSON.stringify({ header: { milestone: 'v2.2' } }),
+          }),
+      },
+      {
+        name: '413 body too large',
+        path: '/v1/clients',
+        method: 'post',
+        status: 413,
+        request: () => {
+          const tiny = createTestApp({ documentBytes: 64 }).app
+          return tiny.request('/v1/clients', {
+            method: 'POST',
+            headers: { Authorization: human, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: 'x', pad: 'a'.repeat(200_000) }),
+          })
+        },
+      },
+      {
+        name: '415 unsupported media type',
+        path: '/v1/clients',
+        method: 'post',
+        status: 415,
+        request: () =>
+          app.request('/v1/clients', {
+            method: 'POST',
+            headers: { Authorization: human, 'Content-Type': 'text/plain' },
+            body: 'hello',
+          }),
+      },
+      {
+        name: '422 header validation failed',
+        path: '/v1/documents',
+        method: 'post',
+        status: 422,
+        request: () =>
+          app.request('/v1/documents', {
+            method: 'POST',
+            headers: { Authorization: human, 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              path: 'applications/checkout/prd/bad-header.md',
+              content: '---\ntitle: Bad\n---\n\nBody.\n',
+            }),
+          }),
+      },
+      {
+        name: '500 unexpected server error',
+        path: '/readyz',
+        method: 'get',
+        status: 500,
+        request: () => {
+          const broken = createTestApp({
+            readiness: {
+              check: async () => {
+                throw new Error('boom')
+              },
+            },
+          }).app
+          return broken.request('/readyz')
+        },
+      },
+      {
+        name: '503 request timeout',
+        path: '/readyz',
+        method: 'get',
+        status: 503,
+        request: () => {
+          const slow = createTestApp({
+            requestTimeoutMs: 25,
+            readiness: {
+              check: () =>
+                new Promise((resolve) =>
+                  setTimeout(() => resolve({ status: 'ok', checks: [] }), 200),
+                ),
+            },
+          }).app
+          return slow.request('/readyz')
+        },
+      },
+      {
+        name: '503 readiness unavailable',
+        path: '/readyz',
+        method: 'get',
+        status: 503,
+        mediaType: 'application/json',
+        request: () => {
+          const down = createTestApp({
+            readiness: {
+              check: async () => ({
+                status: 'unavailable',
+                checks: [
+                  {
+                    name: 'database',
+                    ok: false,
+                    duration_ms: 1,
+                    detail: 'down',
+                    versioning: undefined,
+                  },
+                ],
+              }),
+            },
+          }).app
+          return down.request('/readyz')
+        },
+      },
+    ]
+
+    for (const item of cases) {
+      const mediaType = item.mediaType ?? 'application/problem+json'
+      const res = await item.request()
+      expect(res.status, item.name).toBe(item.status)
+      expect(res.headers.get('content-type') ?? '', item.name).toContain(mediaType)
+      const body = (await res.json()) as Json
+      const example = documentedExample(item.path, item.method, String(item.status), mediaType)
+      expect(fits(example, body), item.name).toEqual([])
+      if (mediaType === 'application/problem+json') {
+        expect((body as { type: string }).type, item.name).toBe((example as { type: string }).type)
+        expect((body as { status: number }).status, item.name).toBe(item.status)
+        expect(res.headers.get('x-request-id'), item.name).toBe(
+          (body as { request_id: string }).request_id,
+        )
+      }
+      if (item.status === 401) {
+        expect(res.headers.get('www-authenticate'), item.name).toBe('Bearer realm="blueprint"')
+      }
+    }
   })
 
   test('builds the address of an example: what the test holds for a parameter, and otherwise its example', () => {

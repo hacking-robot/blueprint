@@ -8,12 +8,13 @@ import type { JobService } from '../services/job/service'
 import { requireScope } from './auth'
 import {
   anyCredentials,
-  authenticationProblems,
+  authenticationProblemsFor,
   EXAMPLES,
-  internalProblem,
   jsonContent,
+  notFoundProblem,
   problemResponseDocument,
   requestExample,
+  serverProblems,
 } from './openapi'
 import { onInvalid, sentOnce } from './validation'
 
@@ -43,8 +44,8 @@ export function jobRoutes(deps: { jobs: JobService }): Hono<AppEnv> {
     describeRoute({
       summary: 'List jobs',
       description:
-        'The jobs of the queue, the most recently created first: those that wait, those a worker holds, those that are done and those that are dead. Send status=dead to find the jobs nobody could finish, each with the error of its last attempt, and document_id to see what became of the indexing of one document.',
-      tags: ['Jobs'],
+        'The jobs of the queue, the most recently created first: those that wait, those a worker holds, those that are done and those that are dead. Send status=dead to find the jobs nobody could finish, each with the error of its last attempt, and document_id to see what became of the indexing of one document. A service client needs the admin scope to call this.',
+      tags: ['Operations'],
       security: anyCredentials,
       responses: {
         200: {
@@ -52,10 +53,11 @@ export function jobRoutes(deps: { jobs: JobService }): Hono<AppEnv> {
           content: jsonContent(jobListSchema, EXAMPLES.jobList.answer),
         },
         400: problemResponseDocument(
+          400,
           'The query does not match the schema, a parameter was sent more than once, or the cursor is not one this service gave.',
         ),
-        ...authenticationProblems,
-        500: internalProblem,
+        ...authenticationProblemsFor('admin'),
+        ...serverProblems,
       },
     }),
     administration,
@@ -75,18 +77,18 @@ export function jobRoutes(deps: { jobs: JobService }): Hono<AppEnv> {
     describeRoute({
       summary: 'Read a job',
       description:
-        'One job: its state, how many attempts were made, when a worker may take it, which worker holds it, and why its last attempt failed.',
-      tags: ['Jobs'],
+        'One job: its state, how many attempts were made, when a worker may take it, which worker holds it, and why its last attempt failed. A service client needs the admin scope to call this.',
+      tags: ['Operations'],
       security: anyCredentials,
       responses: {
         200: {
           description: 'The job.',
           content: jsonContent(jobSchema, EXAMPLES.job),
         },
-        400: problemResponseDocument('The identifier is not a UUID.'),
-        404: problemResponseDocument('No job has this identifier.'),
-        ...authenticationProblems,
-        500: internalProblem,
+        400: problemResponseDocument(400, 'The identifier is not a UUID.'),
+        404: notFoundProblem('job', 'No job has this identifier.'),
+        ...authenticationProblemsFor('admin'),
+        ...serverProblems,
       },
     }),
     administration,
@@ -103,19 +105,19 @@ export function jobRoutes(deps: { jobs: JobService }): Hono<AppEnv> {
     describeRoute({
       summary: 'Put a dead job back on the queue',
       description:
-        'Makes a dead job pending again: a worker takes it as soon as one is free, its attempts are counted from the start, and its document waits for the indexer again. Read last_error first, and fix what made the attempts fail, since the job is dead again after five more. Only a dead job is put back: one that waits, runs or is done answers 409. The retry is recorded in the audit log as job.retried. The request has no body.',
-      tags: ['Jobs'],
+        'Makes a dead job pending again: a worker takes it as soon as one is free, its attempts are counted from the start, and its document waits for the indexer again. Read last_error first, and fix what made the attempts fail, since the job is dead again after five more. Only a dead job is put back: one that waits, runs or is done answers 409. The retry is recorded in the audit log as job.retried. The request has no body. A service client needs the admin scope to call this.',
+      tags: ['Operations'],
       security: anyCredentials,
       responses: {
         200: {
           description: 'The job, waiting for a worker again.',
           content: jsonContent(jobSchema, EXAMPLES.jobRetried),
         },
-        400: problemResponseDocument('The identifier is not a UUID.'),
-        404: problemResponseDocument('No job has this identifier.'),
-        409: problemResponseDocument('The job is not dead.'),
-        ...authenticationProblems,
-        500: internalProblem,
+        400: problemResponseDocument(400, 'The identifier is not a UUID.'),
+        404: notFoundProblem('job', 'No job has this identifier.'),
+        409: problemResponseDocument(409, 'The job is not dead.'),
+        ...authenticationProblemsFor('admin'),
+        ...serverProblems,
       },
     }),
     administration,

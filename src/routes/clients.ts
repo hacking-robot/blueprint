@@ -9,13 +9,14 @@ import type { AuthService } from '../services/auth/service'
 import { requireScope } from './auth'
 import {
   anyCredentials,
-  authenticationProblems,
+  authenticationProblemsFor,
   bodyProblems,
   EXAMPLES,
-  internalProblem,
   jsonContent,
+  notFoundProblem,
   problemResponseDocument,
   requestExample,
+  serverProblems,
 } from './openapi'
 import { jsonOnly, onInvalid } from './validation'
 
@@ -70,16 +71,16 @@ export function clientRoutes(deps: { auth: AuthService }): Hono<AppEnv> {
     describeRoute({
       summary: 'List service clients',
       description:
-        'Every client, the most recently created first, revoked ones included. The hash of a token is never returned.',
-      tags: ['Clients'],
+        'Every client, the most recently created first, revoked ones included. The hash of a token is never returned. A service client needs the admin scope to call this.',
+      tags: ['Access and audit'],
       security: anyCredentials,
       responses: {
         200: {
           description: 'The clients.',
           content: jsonContent(clientListSchema, { clients: [EXAMPLES.client] }),
         },
-        ...authenticationProblems,
-        500: internalProblem,
+        ...authenticationProblemsFor('admin'),
+        ...serverProblems,
       },
     }),
     administration,
@@ -92,7 +93,7 @@ export function clientRoutes(deps: { auth: AuthService }): Hono<AppEnv> {
       summary: 'Create a service client',
       description:
         'Creates a client with the given scopes and returns its token once. A service client needs the admin scope to call this.',
-      tags: ['Clients'],
+      tags: ['Access and audit'],
       security: anyCredentials,
       requestBody: {
         required: true,
@@ -108,9 +109,9 @@ export function clientRoutes(deps: { auth: AuthService }): Hono<AppEnv> {
           }),
         },
         ...bodyProblems,
-        ...authenticationProblems,
-        409: problemResponseDocument('A live client of that name already exists.'),
-        500: internalProblem,
+        ...authenticationProblemsFor('admin'),
+        409: problemResponseDocument(409, 'A live client of that name already exists.'),
+        ...serverProblems,
       },
     }),
     administration,
@@ -131,15 +132,15 @@ export function clientRoutes(deps: { auth: AuthService }): Hono<AppEnv> {
     describeRoute({
       summary: 'Revoke a service client',
       description:
-        'Revokes the client. Its token stops working at once. Revoking a client that was revoked already changes nothing and is not an error.',
-      tags: ['Clients'],
+        'Revokes the client. Its token stops working at once. Revoking a client that was revoked already changes nothing and is not an error. A service client needs the admin scope to call this.',
+      tags: ['Access and audit'],
       security: anyCredentials,
       responses: {
         204: { description: 'The client is revoked, or was already. There is no body.' },
-        400: problemResponseDocument('The identifier is not a UUID.'),
-        404: problemResponseDocument('No client has this identifier.'),
-        ...authenticationProblems,
-        500: internalProblem,
+        400: problemResponseDocument(400, 'The identifier is not a UUID.'),
+        404: notFoundProblem('client', 'No client has this identifier.'),
+        ...authenticationProblemsFor('admin'),
+        ...serverProblems,
       },
     }),
     administration,

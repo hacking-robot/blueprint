@@ -16,13 +16,14 @@ import type { CollectionService } from '../services/collection/service'
 import { requireScope } from './auth'
 import {
   anyCredentials,
-  authenticationProblems,
+  authenticationProblemsFor,
   bodyProblems,
   EXAMPLES,
-  internalProblem,
   jsonContent,
+  notFoundProblem,
   problemResponseDocument,
   requestExample,
+  serverProblems,
 } from './openapi'
 import { jsonOnly, onInvalid } from './validation'
 
@@ -41,6 +42,7 @@ const listQuery = z.strictObject({
 const createBody = requestExample(createCollectionRequest, EXAMPLES.createCollection)
 const updateBody = requestExample(updateCollectionRequest, EXAMPLES.updateCollection.request)
 
+const needsRead = 'A service client needs the docs:read scope to call this.'
 const needsAdmin = 'A service client needs the collections:admin scope to call this.'
 
 export function collectionRoutes(deps: { collections: CollectionService }): Hono<AppEnv> {
@@ -55,7 +57,7 @@ export function collectionRoutes(deps: { collections: CollectionService }): Hono
     '/v1/collections',
     describeRoute({
       summary: 'List collections',
-      description: `Every collection, archived ones included, ordered by kind and then by slug. With \`kind\`, only the collections of that kind. A kind is written as its address segment: initiatives, applications or infrastructure.`,
+      description: `Every collection, archived ones included, ordered by kind and then by slug. With \`kind\`, only the collections of that kind. A kind is written as its address segment: initiatives, applications or infrastructure. ${needsRead}`,
       tags: ['Collections'],
       security: anyCredentials,
       responses: {
@@ -63,9 +65,9 @@ export function collectionRoutes(deps: { collections: CollectionService }): Hono
           description: 'The collections.',
           content: jsonContent(collectionListSchema, { collections: [EXAMPLES.collection] }),
         },
-        400: problemResponseDocument('A query parameter does not match the schema.'),
-        ...authenticationProblems,
-        500: internalProblem,
+        400: problemResponseDocument(400, 'A query parameter does not match the schema.'),
+        ...authenticationProblemsFor('docs:read'),
+        ...serverProblems,
       },
     }),
     reading,
@@ -98,11 +100,12 @@ export function collectionRoutes(deps: { collections: CollectionService }): Hono
           content: jsonContent(oneCollectionSchema, { collection: EXAMPLES.collection }),
         },
         ...bodyProblems,
-        ...authenticationProblems,
+        ...authenticationProblemsFor('collections:admin'),
         409: problemResponseDocument(
+          409,
           'A collection of this kind has the slug, or had it before it was archived.',
         ),
-        500: internalProblem,
+        ...serverProblems,
       },
     }),
     administration,
@@ -121,7 +124,7 @@ export function collectionRoutes(deps: { collections: CollectionService }): Hono
     '/v1/collections/:kind/:slug',
     describeRoute({
       summary: 'Read a collection',
-      description: `The collection of a kind with a slug, archived or not. ${ADDRESS} is one.`,
+      description: `The collection of a kind with a slug, archived or not. ${ADDRESS} is one. ${needsRead}`,
       tags: ['Collections'],
       security: anyCredentials,
       responses: {
@@ -129,10 +132,13 @@ export function collectionRoutes(deps: { collections: CollectionService }): Hono
           description: 'The collection.',
           content: jsonContent(oneCollectionSchema, { collection: EXAMPLES.collection }),
         },
-        400: problemResponseDocument('The kind or the slug is not written as the API writes it.'),
-        404: problemResponseDocument('No collection of this kind has this slug.'),
-        ...authenticationProblems,
-        500: internalProblem,
+        400: problemResponseDocument(
+          400,
+          'The kind or the slug is not written as the API writes it.',
+        ),
+        404: notFoundProblem('collection', 'No collection of this kind has this slug.'),
+        ...authenticationProblemsFor('docs:read'),
+        ...serverProblems,
       },
     }),
     reading,
@@ -165,9 +171,9 @@ export function collectionRoutes(deps: { collections: CollectionService }): Hono
           }),
         },
         ...bodyProblems,
-        404: problemResponseDocument('No collection of this kind has this slug.'),
-        ...authenticationProblems,
-        500: internalProblem,
+        404: notFoundProblem('collection', 'No collection of this kind has this slug.'),
+        ...authenticationProblemsFor('collections:admin'),
+        ...serverProblems,
       },
     }),
     administration,
@@ -197,10 +203,13 @@ export function collectionRoutes(deps: { collections: CollectionService }): Hono
       security: anyCredentials,
       responses: {
         204: { description: 'The collection is archived, or was already. There is no body.' },
-        400: problemResponseDocument('The kind or the slug is not written as the API writes it.'),
-        404: problemResponseDocument('No collection of this kind has this slug.'),
-        ...authenticationProblems,
-        500: internalProblem,
+        400: problemResponseDocument(
+          400,
+          'The kind or the slug is not written as the API writes it.',
+        ),
+        404: notFoundProblem('collection', 'No collection of this kind has this slug.'),
+        ...authenticationProblemsFor('collections:admin'),
+        ...serverProblems,
       },
     }),
     administration,

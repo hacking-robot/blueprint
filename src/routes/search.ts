@@ -6,11 +6,11 @@ import type { SearchService } from '../services/search/service'
 import { requireScope } from './auth'
 import {
   anyCredentials,
-  authenticationProblems,
+  authenticationProblemsFor,
   EXAMPLES,
-  internalProblem,
   jsonContent,
   problemResponseDocument,
+  serverProblems,
 } from './openapi'
 import { onInvalid, sentOnce } from './validation'
 
@@ -41,10 +41,11 @@ export function searchRoutes(deps: { search: SearchService }): Hono<AppEnv> {
           content: jsonContent(searchResponseSchema, EXAMPLES.search.answer),
         },
         400: problemResponseDocument(
+          400,
           'The query is missing or invalid, a single-valued parameter was sent more than once, two filters disagree, or the cursor is not one this service gave for this query.',
         ),
-        ...authenticationProblems,
-        500: internalProblem,
+        ...authenticationProblemsFor('search'),
+        ...serverProblems,
       },
     }),
     requireScope('search'),

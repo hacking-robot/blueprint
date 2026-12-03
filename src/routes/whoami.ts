@@ -6,10 +6,10 @@ import { scopes } from '../domain/auth/scopes'
 import type { AppEnv } from '../domain/http'
 import {
   anyCredentials,
-  authenticationProblems,
   EXAMPLES,
-  internalProblem,
   jsonContent,
+  serverProblems,
+  unauthenticatedProblem,
 } from './openapi'
 
 export const whoamiSchema = z
@@ -29,7 +29,8 @@ export function whoamiRoute(): Hono<AppEnv> {
     '/v1/whoami',
     describeRoute({
       summary: 'The caller',
-      description: 'Returns the authenticated principal: its kind, its name and its scopes.',
+      description:
+        'Returns the authenticated principal: its kind, its name and its scopes. Any valid credentials are accepted; no scope is required.',
       tags: ['Meta'],
       security: anyCredentials,
       responses: {
@@ -41,8 +42,8 @@ export function whoamiRoute(): Hono<AppEnv> {
             scopes: EXAMPLES.client.scopes,
           }),
         },
-        ...authenticationProblems,
-        500: internalProblem,
+        401: unauthenticatedProblem,
+        ...serverProblems,
       },
     }),
     (c) => c.json(describePrincipal(c.get('principal'))),

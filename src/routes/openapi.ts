@@ -1,9 +1,12 @@
 import { resolver } from 'hono-openapi'
 import { z } from 'zod'
 import { auditCursorAfter } from '../domain/audit'
+import type { Scope } from '../domain/auth/scopes'
 import { cursorOf } from '../domain/cursor'
 import { MAX_JOB_ATTEMPTS } from '../domain/jobs'
+import { problemBody, problems } from '../domain/problems'
 import { checkedAgainst, requestExample } from '../domain/reference'
+import { PROBLEM_TYPE_BASE, SERVICE_NAME } from '../domain/service'
 import { templateOf } from '../domain/templates'
 import { withHeaderFields } from '../markdown/header'
 import { sha256Hex } from '../storage/blob/keys'
@@ -879,17 +882,220 @@ export const EXAMPLES = {
   },
 } as const
 
-export function problemContent() {
-  return { 'application/problem+json': { schema: problemDocument } }
+/**
+ * Top-level areas of the API reference, in the order of prd.md section 9
+ * (FR-G3, R1.D2). Every operation carries one of these tags so `/docs` groups
+ * every R1 route under its area.
+ */
+export const API_TAGS = [
+  {
+    name: 'Collections',
+    description:
+      'Top-level contexts (`initiatives`, `applications`, `infrastructure`) that group documents. Every document lives in exactly one collection.',
+  },
+  {
+    name: 'Documents',
+    description:
+      'Create, read, update, move, soft-delete, restore, list and browse documents and collection folders, and resolve document references.',
+  },
+  {
+    name: 'Versions',
+    description:
+      'Read immutable document revision history and revert a document to an earlier version.',
+  },
+  {
+    name: 'Derived data',
+    description:
+      'Index-derived data for the current revision of a document, including extracted and resolved outgoing links.',
+  },
+  {
+    name: 'Assets',
+    description:
+      'Upload, download, replace, rename, list versions of, soft-delete and restore files attached to a document.',
+  },
+  {
+    name: 'Search',
+    description:
+      'Keyword search over live, currently-indexed documents with web search syntax, highlights and filters.',
+  },
+  {
+    name: 'Templates',
+    description:
+      'Starter Markdown templates for each of the six document types, pre-filled for the caller.',
+  },
+  {
+    name: 'Operations',
+    description:
+      'Inspect background indexing jobs, diagnose dead-letter failures and put dead jobs back on the queue.',
+  },
+  {
+    name: 'Access and audit',
+    description:
+      'Manage scoped service clients and query the append-only audit log of every write and refused approval.',
+  },
+  {
+    name: 'Meta',
+    description:
+      'Liveness, readiness, caller identity and the OpenAPI document itself. This reference page is served at `/docs`.',
+  },
+] as const
+
+/**
+ * Introduction of the OpenAPI document (`info.description`, R1.D2). Covers the
+ * five cross-cutting conventions of the API: credentials, scopes, errors,
+ * concurrency and pagination.
+ */
+export const API_INTRODUCTION = [
+  'Stores, versions, indexes and searches R&D documents and their files for applications, agents and people.',
+  '',
+  '## Credentials',
+  '',
+  '`GET /healthz`, `GET /readyz`, `GET /v1/openapi.json` and `GET /docs` require no credentials. Every other route under `/v1/` requires an `Authorization` header (unknown paths under `/v1/` also answer `401` before `404` so routes are not enumerated):',
+  '',
+  '- **Service clients:** `Authorization: Bearer <token>`. Tokens start with `bp_` and are shown once when the client is created; the service stores only a hash and records `last_used_at`.',
+  '- **Human accounts:** `Authorization: Basic <base64(name:password)>` against the configured account list, as the portal sends it.',
+  '',
+  `Missing or unrecognised credentials return \`401\` (\`application/problem+json\`) with \`WWW-Authenticate: Bearer realm="${SERVICE_NAME}"\` — never a \`Basic\` challenge, so browsers do not open a native sign-in prompt. Call \`GET /v1/whoami\` to inspect the authenticated principal (\`kind\`, \`name\`, \`scopes\`).`,
+  '',
+  '## Scopes',
+  '',
+  'Human accounts hold every scope. A service token holds only the scopes granted when its client was created. Scopes are **literal** — no scope implies another (for example, `admin` does not include `docs:read` or `collections:admin`):',
+  '',
+  '| Scope | Allows |',
+  '|---|---|',
+  '| `docs:read` | Read documents, versions, outgoing links, assets, collections and templates; resolve references |',
+  '| `docs:write` | Create documents, replace content, patch headers, move or rename documents, and revert versions |',
+  '| `docs:delete` | Soft-delete and restore documents and assets; list deleted records (`include_deleted=true`, `only_deleted=true`) |',
+  '| `assets:write` | Upload, replace and rename document assets |',
+  '| `search` | Query `GET /v1/search` |',
+  '| `collections:admin` | Create, update and archive collections |',
+  '| `admin` | List, create and revoke service clients; list and retry jobs; query the audit log |',
+  '',
+  'Calling a route without its required scope returns `403` naming the required scope and the scopes held by the caller. **Approvals:** only a human account can set `status: approved` on a document; a service client is always refused with `403` regardless of its scopes, and the attempt is recorded in the audit log as `document.approval_refused`.',
+  '',
+  '## Errors',
+  '',
+  'Every error response — except `GET /readyz` reporting an unavailable dependency as `503 application/json` — is an **RFC 9457** problem details document with `Content-Type: application/problem+json` and an `X-Request-Id` header matching `request_id` in the body. Validation errors include an `errors` array (`path`, `message`, and 1-based `line` / `column` in UTF-16 code units for Markdown headers). Request-schema paths are prefixed with `body.`, `query.` or `param.`.',
+  '',
+  '| Status | `type` URI | Meaning |',
+  '|---|---|---|',
+  `| \`400\` | \`${PROBLEM_TYPE_BASE}request-validation\` | Malformed JSON/multipart, invalid path/query/body field, repeated single-valued parameter, or invalid cursor |`,
+  `| \`401\` | \`${PROBLEM_TYPE_BASE}unauthorized\` | Missing, malformed or unrecognised credentials |`,
+  `| \`403\` | \`${PROBLEM_TYPE_BASE}forbidden\` | Missing required scope, or a service client tried to set \`status: approved\` |`,
+  `| \`404\` | \`${PROBLEM_TYPE_BASE}not-found\` | Unknown route, or no live record exists at this identifier, path or name |`,
+  `| \`409\` | \`${PROBLEM_TYPE_BASE}conflict\` | Unique name/path/id already taken, past deletion retention, or job not in \`dead\` state |`,
+  `| \`412\` | \`${PROBLEM_TYPE_BASE}precondition-failed\` | \`If-Match\` does not match the current \`ETag\` |`,
+  `| \`413\` | \`${PROBLEM_TYPE_BASE}payload-too-large\` | Document, asset or request body exceeds the service limit |`,
+  `| \`415\` | \`${PROBLEM_TYPE_BASE}unsupported-media-type\` | \`Content-Type\` is not one the route accepts (case-insensitive) |`,
+  `| \`422\` | \`${PROBLEM_TYPE_BASE}validation\` | Well-formed request breaks a domain rule: invalid header, disallowed asset bytes, or incompatible name |`,
+  `| \`500\` | \`${PROBLEM_TYPE_BASE}internal\` | Unexpected server or storage error (details stay in the server log) |`,
+  `| \`503\` | \`${PROBLEM_TYPE_BASE}request-timeout\` | Request exceeded the timeout (30 s on ordinary routes; 5 min on asset upload and replace, with 30 s idle silence) |`,
+  '',
+  '## Concurrency',
+  '',
+  'Optimistic concurrency control uses `ETag` and `If-Match`. Document reads and writes return `ETag: "<document_id>-r<revision>"` and `Cache-Control: private, no-cache`; asset downloads, version lists and writes return `ETag: "<asset_id>-v<version>"` and `Cache-Control: private, no-cache`.',
+  '',
+  'Document writes (`PUT /v1/documents/{id}/content`, `PATCH /v1/documents/{id}`, `POST /v1/documents/{id}/revert`, `DELETE /v1/documents/{id}`, `POST /v1/documents/{id}/restore`) and asset writes (`PATCH /v1/documents/{id}/assets/{name}`, `DELETE /v1/documents/{id}/assets/{name}`, `POST /v1/assets/{id}/restore`) honour `If-Match` (a matching strong or weak `ETag`, or `*`). Omitting `If-Match` makes the write unconditional; a mismatch returns `412` naming the current revision or version. Replacing a document or asset with identical content, or patching without effective changes, creates no new version. `If-None-Match` (`304`) is not supported in this version.',
+  '',
+  '## Pagination',
+  '',
+  'Paginated routes use **opaque keyset cursors** (`limit` and `cursor`), never offset pagination:',
+  '',
+  '- **Default / max `limit`:** `50` / `200` on `GET /v1/documents`, `GET /v1/documents/{id}/versions`, `GET /v1/documents/{id}/assets/{name}/versions`, `GET /v1/jobs` and `GET /v1/audit`; `20` / `100` on `GET /v1/search`.',
+  '- **Walking pages:** When more items follow, the response carries a non-null `next_cursor`. Pass it verbatim as `cursor` on the next request together with the same filters and `sort` (or `q` and `mode` for search). When no more items follow, `next_cursor` is `null`. A malformed cursor, or one whose order or query binding disagrees with the request, returns `400`.',
+  '- **Counts:** `GET /v1/documents` and `GET /v1/search` accept `count=true` to include the total matching count. Other paginated routes omit total counts.',
+  '- **Unpaginated lists:** `GET /v1/collections`, `GET /v1/clients`, `GET /v1/documents/folders`, `GET /v1/documents/{id}/links` and `GET /v1/documents/{id}/assets` return all matching items in one response.',
+].join('\n')
+
+const PROBLEM_REQUEST_ID = '01a228d5-4c00-7e41-9a6b-112233445566'
+
+export type ProblemStatus = 400 | 401 | 403 | 404 | 409 | 412 | 413 | 415 | 422 | 500 | 503
+
+const DEFAULT_PROBLEM_EXAMPLES: Record<ProblemStatus, Record<string, unknown>> = {
+  400: problemBody(
+    problems.requestValidation([
+      { path: 'query.limit', message: 'Invalid input: expected number, received NaN' },
+    ]),
+    { requestId: PROBLEM_REQUEST_ID },
+  ),
+  401: problemBody(
+    problems.unauthorized('This route needs the credentials of an account, or a service token.'),
+    { requestId: PROBLEM_REQUEST_ID },
+  ),
+  403: problemBody(problems.forbidden('docs:write', ['docs:read']), {
+    requestId: PROBLEM_REQUEST_ID,
+  }),
+  404: problemBody(problems.notFound('document'), { requestId: PROBLEM_REQUEST_ID }),
+  409: problemBody(
+    problems.conflict('A live record already exists with this identifier or path.'),
+    { requestId: PROBLEM_REQUEST_ID },
+  ),
+  412: problemBody(
+    problems.preconditionFailed('If-Match does not hold the ETag of the current revision.'),
+    { requestId: PROBLEM_REQUEST_ID },
+  ),
+  413: problemBody(
+    problems.payloadTooLarge('The request body is larger than the limit the service reads.'),
+    { requestId: PROBLEM_REQUEST_ID },
+  ),
+  415: problemBody(problems.unsupportedMediaType(), { requestId: PROBLEM_REQUEST_ID }),
+  422: problemBody(
+    problems.headerValidation([
+      {
+        path: 'status',
+        message:
+          'Invalid option: expected one of "draft"|"in-review"|"approved"|"rejected"|"withdrawn"|"superseded"|"deprecated"',
+        line: 5,
+        column: 9,
+      },
+    ]),
+    { requestId: PROBLEM_REQUEST_ID },
+  ),
+  500: problemBody(problems.internal(), { requestId: PROBLEM_REQUEST_ID }),
+  503: problemBody(problems.timeout(), { requestId: PROBLEM_REQUEST_ID }),
 }
 
-/** An error response with problem details. */
-export function problemResponseDocument(description: string) {
-  return { description, content: problemContent() }
+export function problemContent(example: Record<string, unknown>) {
+  checkedAgainst(problemSchema, example)
+  return { 'application/problem+json': { schema: problemDocument, example } }
 }
 
-/** The response every route can give when something unexpected fails. */
-export const internalProblem = problemResponseDocument('Internal server error')
+/** An error response with RFC 9457 problem details and a schema-checked example. */
+export function problemResponseDocument(
+  status: ProblemStatus,
+  description: string,
+  options: {
+    example?: Record<string, unknown>
+    headers?: Record<string, { description: string; schema: { type: 'string' } }>
+  } = {},
+) {
+  return {
+    description,
+    ...(options.headers === undefined ? {} : { headers: options.headers }),
+    content: problemContent(options.example ?? DEFAULT_PROBLEM_EXAMPLES[status]),
+  }
+}
+
+/** The 500 and 503 responses every ordinary route can give. */
+export const serverProblems = {
+  500: problemResponseDocument(500, 'Internal server error.'),
+  503: problemResponseDocument(
+    503,
+    'The request took longer than the 30 seconds the service allows.',
+  ),
+}
+
+/** The 500 and 503 responses for asset upload and replacement, which allow up to 5 minutes. */
+export const assetServerProblems = {
+  500: serverProblems[500],
+  503: problemResponseDocument(
+    503,
+    'The upload or replacement took longer than the 5 minutes allowed (`ASSET_BODY_TIMEOUT_MS`), or the request body stopped arriving for 30 seconds.',
+  ),
+}
+
+/** The `application/problem+json` timeout media type, shared by `/readyz`'s dual 503 response. */
+export const timeoutProblemContent = problemContent(DEFAULT_PROBLEM_EXAMPLES[503])
 
 /** How a caller authenticates: a service token, or an account of the configured list. */
 export const securitySchemes = {
@@ -908,14 +1114,49 @@ export const securitySchemes = {
 /** Either kind of credentials. */
 export const anyCredentials: Record<string, string[]>[] = [{ bearerAuth: [] }, { basicAuth: [] }]
 
-/** The 401 and 403 responses of a route that needs credentials. */
-export const authenticationProblems = {
-  401: problemResponseDocument('No credentials, or credentials that are not recognised.'),
-  403: problemResponseDocument('The caller is valid, but is not allowed to use this route.'),
+/** The 401 response of every authenticated route under `/v1`. */
+export const unauthenticatedProblem = problemResponseDocument(
+  401,
+  'No credentials, or credentials that are not recognised.',
+  {
+    headers: {
+      'WWW-Authenticate': {
+        description: `Bearer challenge (\`Bearer realm="${SERVICE_NAME}"\`). Never a Basic challenge.`,
+        schema: { type: 'string' },
+      },
+    },
+  },
+)
+
+/** A 403 response naming the scope a service client must hold. */
+export function forbiddenForScope(scope: Scope, description?: string) {
+  return problemResponseDocument(
+    403,
+    description ?? `The caller is a service client without the \`${scope}\` scope.`,
+    {
+      example: problemBody(problems.forbidden(scope, []), { requestId: PROBLEM_REQUEST_ID }),
+    },
+  )
 }
 
-/** The responses of a route that reads a JSON body. */
+/** The 401 and 403 responses of an authenticated route guarded by a scope. */
+export function authenticationProblemsFor(scope: Scope, forbiddenDescription?: string) {
+  return {
+    401: unauthenticatedProblem,
+    403: forbiddenForScope(scope, forbiddenDescription),
+  }
+}
+
+/** A 404 response naming the missing resource kind in its example. */
+export function notFoundProblem(what: string, description: string) {
+  return problemResponseDocument(404, description, {
+    example: problemBody(problems.notFound(what), { requestId: PROBLEM_REQUEST_ID }),
+  })
+}
+
+/** The 400, 413 and 415 responses of a route that reads a JSON body. */
 export const bodyProblems = {
-  400: problemResponseDocument('The path, the query or the body does not match the schema.'),
-  415: problemResponseDocument('The body was not sent as JSON.'),
+  400: problemResponseDocument(400, 'The path, the query or the body does not match the schema.'),
+  413: problemResponseDocument(413, 'The request body is larger than the limit the service reads.'),
+  415: problemResponseDocument(415, 'The body was not sent as JSON.'),
 }

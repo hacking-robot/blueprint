@@ -21,7 +21,13 @@ import { collectionRoutes } from './routes/collections'
 import { documentRoutes } from './routes/documents'
 import { jobRoutes } from './routes/jobs'
 import { metaRoutes } from './routes/meta'
-import { internalProblem, jsonContent, securitySchemes } from './routes/openapi'
+import {
+  API_INTRODUCTION,
+  API_TAGS,
+  jsonContent,
+  securitySchemes,
+  serverProblems,
+} from './routes/openapi'
 import { searchRoutes } from './routes/search'
 import { templateRoutes } from './routes/templates'
 import { bodyWithin } from './routes/validation'
@@ -146,7 +152,7 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
             paths: { '/healthz': { get: { summary: 'Liveness', responses: {} } } },
           }),
         },
-        500: internalProblem,
+        ...serverProblems,
       },
     }),
     openAPIRouteHandler(app, {
@@ -157,11 +163,11 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
         info: {
           title: 'Blueprint API',
           version: SERVICE_VERSION,
-          description:
-            'Stores, versions, indexes and searches R&D documents and their files for applications, agents and people.',
+          description: API_INTRODUCTION,
         },
         // Without a server, the snippets of the page and the generated clients name no host.
         servers: [{ url: deps.publicBaseUrl }],
+        tags: [...API_TAGS],
         components: { securitySchemes },
       },
     }),

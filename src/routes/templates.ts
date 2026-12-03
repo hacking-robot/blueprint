@@ -8,11 +8,11 @@ import { templateOf } from '../domain/templates'
 import { requireScope } from './auth'
 import {
   anyCredentials,
-  authenticationProblems,
+  authenticationProblemsFor,
   EXAMPLES,
-  internalProblem,
   problemResponseDocument,
   requestExample,
+  serverProblems,
 } from './openapi'
 import { onInvalid } from './validation'
 
@@ -61,9 +61,9 @@ export function templateRoutes(deps: TemplateDeps = {}): Hono<AppEnv> {
             'text/markdown': { schema: { type: 'string' }, example: EXAMPLES.templates.prd },
           },
         },
-        400: problemResponseDocument('The type is not one of the six document types.'),
-        ...authenticationProblems,
-        500: internalProblem,
+        400: problemResponseDocument(400, 'The type is not one of the six document types.'),
+        ...authenticationProblemsFor('docs:read'),
+        ...serverProblems,
       },
     }),
     requireScope('docs:read'),
