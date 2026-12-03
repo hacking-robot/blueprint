@@ -525,7 +525,12 @@ function nearest(fields: readonly string[], key: string): string | undefined {
   // Two changes for a short key, and one more for every three letters beyond: "priorities" is three changes from "priority". Never as many as the key has letters: anything is within two changes of a key of one letter, which would get a suggestion it does not deserve.
   let bestDistance = Math.min(Math.max(2, Math.floor(key.length / 3)), key.length - 1)
   for (const field of fields) {
-    const distance = field.startsWith(key) ? 1 : editDistance(field, key)
+    // A field of another length needs at least as many changes as the two differ in length, so its distance is not counted when that alone is too far: until the second review of P1 it was, in the time of the key's own length times each field's.
+    const distance = field.startsWith(key)
+      ? 1
+      : Math.abs(field.length - key.length) > bestDistance
+        ? bestDistance + 1
+        : editDistance(field, key)
     if (distance > 0 && distance <= bestDistance) {
       best = field
       bestDistance = distance
@@ -603,16 +608,33 @@ function shown(input: unknown): string {
  * which reports the key there.
  *
  * Walked without recursion and with each object taken once, so that a header
- * cannot make it throw, however deep or however it refers to itself.
+ * cannot make it throw, however deep or however it refers to itself. Each
+ * place remembers its parent and not its path: a path is written out only
+ * where an issue names it. Until the second review of P1 every level copied
+ * the path above it, and a header nested 100,000 levels under a field the
+ * schema knows took 51 s, in the one thread of the service.
  */
 function refuseProtoKeys(value: Record<string, unknown>, refuse: Refuse): void {
   const blockType = isDocumentType(value.type) ? value.type : undefined
   interface Place {
-    value: unknown
-    path: string[]
+    readonly value: unknown
+    /** The place that holds this one; absent for the header itself. */
+    readonly parent: Place | undefined
+    /** The key of this one under its parent; absent for the header itself. */
+    readonly key: string | undefined
+    /** How far below the header: 0 for the header itself. */
+    readonly depth: number
+  }
+  /** The path of a place, from the header. */
+  const pathOf = (place: Place): string[] => {
+    const path: string[] = []
+    for (let at = place; at.parent !== undefined; at = at.parent) {
+      if (at.key !== undefined) path.push(at.key)
+    }
+    return path.reverse()
   }
   // Walked in order from the first key, so that the issues come in the order of the header.
-  const pending: Place[] = [{ value, path: [] }]
+  const pending: Place[] = [{ value, parent: undefined, key: undefined, depth: 0 }]
   const seen = new Set<object>()
   for (let index = 0; index < pending.length; index++) {
     const place = pending[index] as Place
@@ -621,12 +643,12 @@ function refuseProtoKeys(value: Record<string, unknown>, refuse: Refuse): void {
     if (seen.has(object)) continue
     seen.add(object)
     if (Object.hasOwn(object, '__proto__')) {
-      refuse([...place.path, '__proto__'], KEY_NOT_KEPT)
+      refuse([...pathOf(place), '__proto__'], KEY_NOT_KEPT)
     }
     for (const [key, child] of Object.entries(object)) {
-      if (place.path.length === 0 && isExtension(key)) continue
-      if (place.path.length === 1 && place.path[0] === blockType && isExtension(key)) continue
-      pending.push({ value: child, path: [...place.path, key] })
+      if (place.depth === 0 && isExtension(key)) continue
+      if (place.depth === 1 && place.key === blockType && isExtension(key)) continue
+      pending.push({ value: child, parent: place, key, depth: place.depth + 1 })
     }
   }
 }

@@ -4,6 +4,7 @@ import {
   documentTypes,
   HEADER_SHAPES_MATCH,
   type HeaderValidationContext,
+  KEY_NOT_KEPT,
   MAX_HEADER_BYTES,
   type StoredHeader,
   sameJson,
@@ -416,6 +417,126 @@ describe('packages/schemas: object header parity between portal and API', () => 
     expect(sameJson(1, 2)).toBe(false)
     expect(sameJson({ a: 1, b: [2, 3] }, { b: [2, 3], a: 1 })).toBe(true)
   })
+
+  test('depth is counted from the header, so an extension in a type block has one level less', () => {
+    // `x_v.next.…` holds its deepest object at `levels`; `prd.x_v.next.…` one level deeper.
+    // The YAML reader counts the same way, so a file and an object of one shape agree.
+    const chainOf = (levels: number) => {
+      let value: Record<string, unknown> = { leaf: 1 }
+      for (let level = 1; level < levels; level++) value = { next: value }
+      return value
+    }
+    const top = (value: unknown) =>
+      validateHeaderObject({ ...VALID_HEADERS.prd, x_v: value }, { actor: ACTOR, path: DOC_PATH })
+    const inBlock = (value: unknown) =>
+      validateHeaderObject(
+        { ...VALID_HEADERS.prd, prd: { priority: 'P1', applications: [COLLECTION], x_v: value } },
+        { actor: ACTOR, path: DOC_PATH },
+      )
+    expect(top(chainOf(64)).ok).toBe(true)
+    expect(inBlock(chainOf(63)).ok).toBe(true)
+    expect(inBlock(chainOf(64))).toMatchObject({
+      ok: false,
+      issues: [
+        {
+          path: `prd.x_v.${'next.'.repeat(62)}next`,
+          message: expect.stringContaining('deeper than 64'),
+        },
+      ],
+    })
+    expect(top(chainOf(65))).toMatchObject({
+      ok: false,
+      issues: [
+        {
+          path: `x_v.${'next.'.repeat(63)}next`,
+          message: expect.stringContaining('deeper than 64'),
+        },
+      ],
+    })
+  })
+})
+
+describe('packages/schemas: the time a refusal takes grows with the size of the header', () => {
+  /** A chain of `levels` objects, one under the next. */
+  function chainOf(levels: number): Record<string, unknown> {
+    let value: Record<string, unknown> = { leaf: 1 }
+    for (let level = 0; level < levels; level++) value = { next: value }
+    return value
+  }
+
+  test('a header nested 100,000 levels under a field the schema knows is refused at once', () => {
+    // Each level copied the whole path above it until the second review of P1: this header took
+    // 51 s, as a JSON request of 900 KB, in the one thread of the service.
+    const started = performance.now()
+    const result = validateHeaderObject(
+      { ...VALID_HEADERS.guide, labels: chainOf(100_000) },
+      { actor: ACTOR, path: DOC_PATH },
+    )
+    const elapsed = performance.now() - started
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.issues).toEqual([
+        { path: 'labels.next', message: 'is a block, and this field is text' },
+      ])
+    }
+    expect(elapsed).toBeLessThan(5_000)
+  }, 120_000)
+
+  test('a key called __proto__ is named with its whole path, however deep it stands', () => {
+    let deep = withProto({ leaf: 1 }, 1)
+    for (let level = 0; level < 5_000; level++) deep = { next: deep }
+    const result = validateHeaderObject(
+      { ...VALID_HEADERS.guide, labels: deep },
+      { actor: ACTOR, path: DOC_PATH },
+    )
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.issues).toEqual([
+        { path: `labels.${'next.'.repeat(5_000)}__proto__`, message: KEY_NOT_KEPT },
+        { path: 'labels.next', message: 'is a block, and this field is text' },
+      ])
+    }
+  })
+
+  test('an unknown key costs the time of its own length, and not of every field it is compared with', () => {
+    // The distance to each field was counted in full until the second review of P1: 912 ms for
+    // this key, and 1.4 s for 20,000 of seventy characters.
+    const started = performance.now()
+    const long = validateHeaderObject(
+      { ...VALID_HEADERS.guide, ['a'.repeat(2 ** 20)]: 1 },
+      { actor: ACTOR, path: DOC_PATH },
+    )
+    const elapsedLong = performance.now() - started
+    expect(long.ok).toBe(false)
+    if (!long.ok) {
+      expect(long.issues).toEqual([
+        {
+          path: 'a'.repeat(2 ** 20),
+          message: 'is not a field of the header. A key that starts with x_ is kept as it is',
+        },
+      ])
+    }
+
+    const many = Object.fromEntries(
+      Array.from({ length: 20_000 }, (_, index) => [`zz_${'b'.repeat(60)}_${index}`, 1]),
+    )
+    const startedMany = performance.now()
+    const result = validateHeaderObject(
+      { ...VALID_HEADERS.guide, ...many },
+      { actor: ACTOR, path: DOC_PATH },
+    )
+    const elapsedMany = performance.now() - startedMany
+    // The first hundred issues are listed, and one more says how many are left out.
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.issues).toHaveLength(101)
+      expect(result.issues[100]?.message).toBe(
+        'has 19900 more issues that are not listed. Correct the ones above and write again',
+      )
+    }
+    expect(elapsedLong).toBeLessThan(400)
+    expect(elapsedMany).toBeLessThan(400)
+  }, 60_000)
 })
 
 describe('packages/schemas: Markdown header parity between portal and API', () => {
@@ -536,6 +657,76 @@ describe('packages/schemas: Markdown header parity between portal and API', () =
         },
       ])
     }
+  })
+
+  test('what the portal reads as text and the API reads as bytes are answered alike, at the same places', () => {
+    // The portal validates the text of its editor; the service receives the same document as
+    // bytes. Checked here on what tells the two readings apart: a byte order mark, CRLF, characters
+    // outside the Basic Multilingual Plane, the line separators of Unicode, escapes of YAML.
+    const base = `title: Test\ntype: guide\ncollection: ${COLLECTION}\nowners: [alice]\nguide: {}\n`
+    const documents: [string, string][] = [
+      [
+        'a byte order mark and CRLF',
+        `\uFEFF---\r\n${base.replaceAll('\n', '\r\n')}---\r\nBody.\r\n`,
+      ],
+      ['a character outside the Basic Multilingual Plane', `---\n${base}x_a: 🚀\n---\n`],
+      [
+        'a combining character, a zero-width space and a right-to-left mark',
+        `---\n${base}x_a: e\u0301\u200B\u202E\n---\n`,
+      ],
+      [
+        'NEL, a line separator and a paragraph separator in values',
+        `---\n${base}x_a: a\u0085b\nx_b: a\u2028b\nx_c: a\u2029b\n---\n`,
+      ],
+      ['a null character read from an escape', `---\n${base}x_a: "\\u0000"\n---\n`],
+      ['a lone surrogate read from an escape', `---\n${base}x_a: "\\uD800"\n---\n`],
+      ['an alias of an anchor', `---\n${base}x_a: &a [1, 2]\nx_b: *a\n---\n`],
+      ['a key that is not text under x_', `---\n${base}x_a:\n  1: one\n---\n`],
+      ['a tag on a value', `---\n${base}x_a: !!str hi\n---\n`],
+      [
+        'a flow collection as the whole header',
+        `---\n{ title: Test, type: guide, collection: ${COLLECTION}, owners: [alice], guide: {} }\n---\n`,
+      ],
+      ['__proto__ under x_ at depth', `---\n${base}x_a: {b: {c: {__proto__: 1}}}\n---\n`],
+      ['an unclosed quote', `---\ntitle: "unclosed\n---\n`],
+      ['a lone carriage return inside the header', `---\ntitle: Test\rtype: guide\n---\n`],
+      ['a key written twice', `---\n${base}title: Twice\n---\n`],
+      [
+        'an extension inside the type block',
+        `---\ntitle: Test\ntype: prd\ncollection: ${COLLECTION}\nowners: [alice]\nprd:\n  priority: P1\n  x_a: .inf\n---\n`,
+      ],
+      [
+        'a block scalar with an emoji and a comment',
+        `---\n${base}# note\nx_a: |\n  line 🚀\n  more\n---\n`,
+      ],
+      ['a closing fence followed by spaces', `---\n${base}--- \nBody.\n`],
+      [
+        'a header at the limit of its size',
+        `---\n${base}x_pad: "${'a'.repeat(MAX_HEADER_BYTES)}"\n---\n`,
+      ],
+      ['bytes that are not UTF-8', ''],
+    ]
+    const answer = (result: ReturnType<typeof validateMarkdownHeader>) =>
+      JSON.stringify(
+        result.ok ? { ok: true, header: result.header } : { ok: false, issues: result.issues },
+      )
+    let refused = 0
+    for (const [name, text] of documents) {
+      const document: string | Uint8Array =
+        name === 'bytes that are not UTF-8'
+          ? new Uint8Array([...encode(`---\n${base}`), 0xff, 0xfe, ...encode('\n---\n')])
+          : text
+      const asText = validateMarkdownHeader(document, { actor: ACTOR, path: DOC_PATH })
+      const asBytes = validateMarkdownHeader(
+        typeof document === 'string' ? encode(document) : document,
+        { actor: ACTOR, path: DOC_PATH },
+      )
+      if (!asBytes.ok) refused += 1
+      expect(answer(asText), `${name}: as text and as bytes`).toBe(answer(asBytes))
+    }
+    // Both readings refuse; neither accepts everything by agreeing on nothing.
+    expect(refused).toBeGreaterThan(8)
+    expect(refused).toBeLessThan(documents.length)
   })
 })
 
