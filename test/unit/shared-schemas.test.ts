@@ -1,10 +1,14 @@
-import { describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, test } from 'bun:test'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createContext, runInContext } from 'node:vm'
 import {
   type DocumentType,
   documentTypes,
   HEADER_SHAPES_MATCH,
   type HeaderValidationContext,
   KEY_NOT_KEPT,
+  limitIssues,
   MAX_HEADER_BYTES,
   type StoredHeader,
   sameJson,
@@ -147,15 +151,24 @@ async function compareMarkdown(input: string | Uint8Array, shared: HeaderValidat
   return { portal, api }
 }
 
+// The tests of the size of a header, further down, allocate hundreds of megabytes each, and the
+// files of the suite run in one process. A later file measures how far the memory of the process
+// grows during a parse (derive-thread.test.ts) and allows 768 MiB past its limit: left in the heap,
+// what three of those tests allocate moved that measure from 300 MiB to 1,090 under coverage. So
+// every test of this file gives the memory back when it ends, whether it passed or failed.
+afterEach(() => {
+  Bun.gc(true)
+})
+
 describe('packages/schemas: browser compatibility', () => {
   test('all schema interfaces match their Zod definitions', () => {
     expect(HEADER_SHAPES_MATCH).toBe(true)
   })
 
-  test('bundles cleanly for the browser target with no Node or Bun imports', async () => {
-    const entry = new URL('../../packages/schemas/src/index.ts', import.meta.url).pathname
+  test('bundles for the browser, and runs where there is no Node and no Bun', async () => {
+    const entrypoint = new URL('../../packages/schemas/src/index.ts', import.meta.url).pathname
     const build = await Bun.build({
-      entrypoints: [entry],
+      entrypoints: [entrypoint],
       target: 'browser',
       format: 'esm',
     })
@@ -167,6 +180,72 @@ describe('packages/schemas: browser compatibility', () => {
     expect(code).not.toMatch(/from\s+["']node:/)
     expect(code).not.toMatch(/from\s+["']bun["']/)
     expect(code).not.toMatch(/require\(["']node:/)
+
+    // A browser tab has ECMAScript, the two text codecs and URL, and nothing of Node or Bun.
+    // The bundle is run in such a place, with everything the package exports on one global.
+    const entry = join(tmpdir(), `blueprint-schemas-${process.pid}.ts`)
+    await Bun.write(
+      entry,
+      `import * as schemas from ${JSON.stringify(entrypoint)}\n;(globalThis as Record<string, unknown>).__blueprint = schemas\n`,
+    )
+    try {
+      const page = await Bun.build({ entrypoints: [entry], target: 'browser', format: 'iife' })
+      expect(page.logs).toEqual([])
+      expect(page.success).toBe(true)
+      const script = (await page.outputs[0]?.text()) ?? ''
+      const context = createContext({ TextEncoder, TextDecoder, URL })
+      const absent = runInContext(
+        '[typeof process, typeof Bun, typeof require, typeof Buffer, typeof global].join(" ")',
+        context,
+      )
+      expect(absent).toBe('undefined undefined undefined undefined undefined')
+      runInContext(script, context)
+      const document = `---\ntitle: Test\ntype: guide\ncollection: ${COLLECTION}\nowners: [alice]\nguide: {}\nownres: [alice]\n---\n`
+      const header = JSON.stringify({
+        title: 'T',
+        type: 'guide',
+        collection: COLLECTION,
+        owners: ['alice'],
+        guide: {},
+      })
+      const answers = JSON.parse(
+        runInContext(
+          `(() => {
+            const api = globalThis.__blueprint
+            const document = ${JSON.stringify(document)}
+            const asText = api.validateMarkdownHeader(document, { actor: 'alice', path: ${JSON.stringify(DOC_PATH)} })
+            const asBytes = api.validateMarkdownHeader(new TextEncoder().encode(document), {})
+            const accepted = api.validateHeaderObject(${header}, { actor: 'alice' })
+            return JSON.stringify({
+              names: Object.keys(api).length,
+              issue: asText.issues,
+              sameAsBytes: JSON.stringify(asBytes) === JSON.stringify(asText),
+              ok: accepted.ok,
+              authors: accepted.header.authors,
+            })
+          })()`,
+          context,
+        ) as string,
+      )
+      // The same answers as the API gives from Bun: the issue, at its place; accepted, with the actor as author.
+      expect(answers).toEqual({
+        names: 51,
+        issue: [
+          {
+            path: 'ownres',
+            message:
+              'is not a field of the header. Did you mean "owners"? A key that starts with x_ is kept as it is',
+            line: 7,
+            column: 1,
+          },
+        ],
+        sameAsBytes: true,
+        ok: true,
+        authors: ['alice'],
+      })
+    } finally {
+      await Bun.file(entry).delete()
+    }
   })
 })
 
@@ -411,6 +490,27 @@ describe('packages/schemas: object header parity between portal and API', () => 
     }
   })
 
+  test('limitIssues lists a hundred issues and counts the rest', () => {
+    // The validator lists its own issues now, so this is where the cap of the function is held.
+    const issues = Array.from({ length: 101 }, (_, index) => ({
+      path: `field${index}`,
+      message: 'is wrong',
+    }))
+    const listed = limitIssues(issues)
+    expect(listed).toHaveLength(101)
+    expect(listed.slice(0, 100)).toEqual(issues.slice(0, 100))
+    // One issue left out is one issue, in so many words.
+    expect(listed[100]).toEqual({
+      path: 'header',
+      message: 'has 1 more issue that is not listed. Correct the ones above and write again',
+    })
+    // A hundred or fewer are all listed, as a list of their own.
+    const hundred = issues.slice(0, 100)
+    const all = limitIssues(hundred)
+    expect(all).toEqual(hundred)
+    expect(all).not.toBe(hundred)
+  })
+
   test('sameJson checks own properties and distinguishes primitives', () => {
     expect(sameJson({ constructor: Object }, { x: 1 })).toBe(false)
     expect(sameJson({ toString: Object.prototype.toString }, { a: 1 })).toBe(false)
@@ -497,6 +597,58 @@ describe('packages/schemas: the time a refusal takes grows with the size of the 
       ])
     }
   })
+
+  /** A guide header as the JSON text a client sends, with `member` added at its top. */
+  const guideWith = (member: string) =>
+    `{"title":"T","type":"guide","collection":"${COLLECTION}","owners":["a"],"guide":{},${member}}`
+
+  test('a key called __proto__ at every level costs the time of the header, and not the square of its depth', () => {
+    // Each of the 30,001 issues wrote out the whole path of its key until the third review of P1: 4.4 s for
+    // this header of 674 KB, and at the 12 MiB a request may hold, more memory than a service has.
+    let inner = '{"__proto__":1,"leaf":1}'
+    for (let level = 0; level < 30_000; level++) inner = `{"__proto__":1,"next":${inner}}`
+    const header = JSON.parse(guideWith(`"labels":${inner}`)) as unknown
+    const started = performance.now()
+    const result = validateHeaderObject(header, { actor: ACTOR, path: DOC_PATH })
+    const elapsed = performance.now() - started
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      // The first hundred issues are the first hundred keys, each named with its whole path; the rest are counted.
+      expect(result.issues).toHaveLength(101)
+      expect(result.issues[0]).toEqual({ path: 'labels.__proto__', message: KEY_NOT_KEPT })
+      expect(result.issues[99]).toEqual({
+        path: `labels.${'next.'.repeat(99)}__proto__`,
+        message: KEY_NOT_KEPT,
+      })
+      expect(result.issues[100]?.message).toBe(
+        'has 29902 more issues that are not listed. Correct the ones above and write again',
+      )
+    }
+    expect(elapsed).toBeLessThan(1_000)
+  }, 120_000)
+
+  test('an unknown key is compared with the fields only when its issue is listed', () => {
+    // The suggestion was counted for every key until the third review of P1, although a hundred issues at
+    // most are listed: 3.6 s for these 630,000 keys of ten MiB, each of a length at which it is compared in full.
+    const keys = Array.from(
+      { length: 630_000 },
+      (_, index) => `"k${String(index).padStart(11, '0')}":1`,
+    )
+    const header = JSON.parse(guideWith(keys.join(','))) as unknown
+    const started = performance.now()
+    const result = validateHeaderObject(header, { actor: ACTOR, path: DOC_PATH })
+    const elapsed = performance.now() - started
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.issues).toHaveLength(101)
+      expect(result.issues[0]?.path).toBe('k00000000000')
+      expect(result.issues[0]?.message).toContain('is not a field of the header')
+      expect(result.issues[100]?.message).toBe(
+        'has 629900 more issues that are not listed. Correct the ones above and write again',
+      )
+    }
+    expect(elapsed).toBeLessThan(2_000)
+  }, 120_000)
 
   test('an unknown key costs the time of its own length, and not of every field it is compared with', () => {
     // The distance to each field was counted in full until the second review of P1: 912 ms for
@@ -802,4 +954,38 @@ describe('packages/schemas: end-to-end HTTP parity with POST /v1/documents', () 
     const badTxtBody = (await createBadTxt.json()) as { errors: unknown }
     if (!portalBadObj.ok) expect(badTxtBody.errors).toEqual(portalBadObj.issues)
   })
+
+  test('a header wrong in more places than one call takes as arguments is a 422, and was a 500', async () => {
+    // The issues of the schema were added to the others in one call, with all of them as its arguments,
+    // until the third review of P1. From about 640,000 on, JavaScript refused the call, and `POST /v1/documents`
+    // answered 500 for this request of 4.7 MiB.
+    const { app } = createTestApp()
+    const auth = { Authorization: basicCredentials('alice', HUMANS.alice) }
+    const owners = Array.from({ length: 700_000 }, (_, index) => index + 1).join(',')
+    const txtPath = `${COLLECTION}/guides/many.txt`
+    const header = `{"title":"Bad","type":"guide","collection":"${COLLECTION}","owners":[${owners}],"guide":{}}`
+    const portal = validateHeaderObject(JSON.parse(header) as unknown, {
+      actor: 'alice',
+      path: txtPath,
+    })
+    expect(portal.ok).toBe(false)
+    if (!portal.ok) {
+      expect(portal.issues).toHaveLength(101)
+      expect(portal.issues[0]).toEqual({
+        path: 'owners.0',
+        message: 'is the number 1, and this field is text. Quote it to keep it as text, as "1"',
+      })
+      expect(portal.issues[100]?.message).toBe(
+        'has 699901 more issues that are not listed. Correct the ones above and write again',
+      )
+    }
+    const create = await app.request('/v1/documents', {
+      method: 'POST',
+      headers: { ...auth, 'Content-Type': 'application/json' },
+      body: `{"path":"${txtPath}","content":"Notes","header":${header}}`,
+    })
+    expect(create.status).toBe(422)
+    const answer = (await create.json()) as { errors: unknown }
+    if (!portal.ok) expect(answer.errors).toEqual(portal.issues)
+  }, 60_000)
 })

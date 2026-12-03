@@ -31,12 +31,17 @@ export const MAX_ISSUES = 100
 /** The issues as an answer lists them: all of them, or the first `MAX_ISSUES` and one more that says how many were left out. */
 export function limitIssues(issues: readonly HeaderIssue[]): HeaderIssue[] {
   if (issues.length <= MAX_ISSUES) return [...issues]
-  const leftOut = issues.length - MAX_ISSUES
-  return [
-    ...issues.slice(0, MAX_ISSUES),
-    {
-      path: HEADER_PATH,
-      message: `has ${leftOut} more ${leftOut === 1 ? 'issue' : 'issues'} that are not listed. Correct the ones above and write again`,
-    },
-  ]
+  return [...issues.slice(0, MAX_ISSUES), notListed(issues.length - MAX_ISSUES)]
+}
+
+/**
+ * The issue that ends a list of `MAX_ISSUES` issues, saying how many more the
+ * header has. Until the third review of P1 one left out was "1 more issue that
+ * are not listed".
+ */
+export function notListed(count: number): HeaderIssue {
+  return {
+    path: HEADER_PATH,
+    message: `has ${count} more ${count === 1 ? 'issue that is' : 'issues that are'} not listed. Correct the ones above and write again`,
+  }
 }

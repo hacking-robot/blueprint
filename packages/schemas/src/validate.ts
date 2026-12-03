@@ -6,7 +6,7 @@ import {
   headerText,
   MAX_HEADER_BYTES,
 } from './frontmatter'
-import { HEADER_PATH, type HeaderIssue, limitIssues, type Position } from './issue'
+import { HEADER_PATH, type HeaderIssue, MAX_ISSUES, notListed, type Position } from './issue'
 import {
   type Classification,
   headerWithoutTypeSchema,
@@ -134,7 +134,7 @@ export function validateHeaderObject(
   value: unknown,
   context: HeaderValidationContext = {},
 ): HeaderValidationResult {
-  return validatePrepared(value, { context, locate: () => undefined })
+  return validatePrepared(value, { context })
 }
 
 /**
@@ -217,7 +217,9 @@ export function validateMarkdownHeader(
 }
 
 /** Orders issues by file position (line, then column). */
-export function inFileOrder(issues: readonly HeaderIssue[]): HeaderIssue[] {
+export function inFileOrder<T extends Pick<HeaderIssue, 'line' | 'column'>>(
+  issues: readonly T[],
+): T[] {
   return [...issues].sort(
     (left, right) =>
       (left.line ?? 0) - (right.line ?? 0) || (left.column ?? 0) - (right.column ?? 0),
@@ -256,8 +258,12 @@ export function sameJson(left: unknown, right: unknown): boolean {
 /** What validation needs to know about where the header came from. */
 interface Origin {
   readonly context: HeaderValidationContext
-  /** Where a field is in the file. Answers `undefined` for a header that is not in a file. */
-  readonly locate: (path: readonly PropertyKey[]) => Position | undefined
+  /**
+   * Where a field is in the file. Absent for a header that is not in a file:
+   * its issues are listed as its rules find them, and a path is written out
+   * only for one of them.
+   */
+  readonly locate?: (path: readonly PropertyKey[]) => Position | undefined
   /** What is wrong with the YAML of the header, for a header that came from a file. */
   readonly sourceIssues?: readonly HeaderIssue[]
   /** The fields at the top of the header, for a header that came from a file. */
@@ -268,33 +274,95 @@ interface Origin {
   readonly lineOf?: (offset: number) => number
 }
 
-type Refuse = (path: readonly PropertyKey[], message: string, at?: Position) => void
+/**
+ * An issue as a rule leaves it. What it says about a field, and what it says,
+ * may be given as functions: they run only where an answer lists the issue.
+ * A header can be wrong in a million places, and an answer holds a hundred.
+ */
+interface Draft {
+  readonly path: string | (() => string)
+  readonly message: string | (() => string)
+  readonly line?: number
+  readonly column?: number
+}
+
+/** The issues of one header as its rules found them. */
+interface Found {
+  readonly drafts: Draft[]
+  /**
+   * The issues that were not kept: the header is not in a file, its issues
+   * need no place to be sorted by, and those kept already fill an answer.
+   */
+  more: number
+}
+
+type CoreResult =
+  | {
+      readonly ok: true
+      readonly header: SubmittedHeader
+      readonly approval: ApprovalFields | undefined
+    }
+  | { readonly ok: false; readonly found: Found }
+
+/**
+ * Leaves an issue with the validation. A path and a message given as
+ * functions run only where an answer lists the issue.
+ */
+type Refuse = (
+  path: readonly PropertyKey[] | (() => readonly PropertyKey[]),
+  message: string | (() => string),
+  at?: Position,
+) => void
 
 function validatePrepared(value: unknown, origin: Origin): HeaderValidationResult {
   const result = validateCore(value, origin)
+  if (result.ok) return result
   // The issues of a file are listed from its first line to its last, and no more of them than an answer can hold.
-  return result.ok ? result : { ok: false, issues: limitIssues(inFileOrder(result.issues)) }
+  // Only those are written out.
+  const { drafts, more } = result.found
+  const ordered = inFileOrder(drafts)
+  const issues = ordered.slice(0, MAX_ISSUES).map(writeOut)
+  const leftOut = more + ordered.length - issues.length
+  return leftOut > 0
+    ? { ok: false, issues: [...issues, notListed(leftOut)] }
+    : { ok: false, issues }
 }
 
-function validateCore(value: unknown, origin: Origin): HeaderValidationResult {
-  const { context, locate } = origin
-  const issues: HeaderIssue[] = []
+/** The issue an answer lists, written out where it stands. */
+function writeOut(draft: Draft): HeaderIssue {
+  return {
+    path: typeof draft.path === 'function' ? draft.path() : draft.path,
+    message: typeof draft.message === 'function' ? draft.message() : draft.message,
+    ...(draft.line === undefined ? {} : { line: draft.line, column: draft.column }),
+  }
+}
+
+function validateCore(value: unknown, origin: Origin): CoreResult {
+  const { context } = origin
+  const drafts: Draft[] = []
+  const found: Found = { drafts, more: 0 }
   const refuse: Refuse = (path, message, at) => {
-    const position = at ?? locate(path)
-    issues.push({ path: pathText(path), message, ...(position ?? {}) })
+    // A header that is not in a file lists its issues as they are found, so those past a hundred are counted and not kept.
+    if (origin.locate === undefined && drafts.length >= MAX_ISSUES) {
+      found.more += 1
+      return
+    }
+    const keys = typeof path === 'function' ? path : () => path
+    const position = at ?? origin.locate?.(keys())
+    drafts.push({ path: () => pathText(keys()), message, ...(position ?? {}) })
   }
 
   if (origin.sourceIssues !== undefined && origin.sourceIssues.length > 0) {
     // The YAML itself is wrong, so there is nothing to validate field by field.
-    return { ok: false, issues: [...origin.sourceIssues] }
+    return { ok: false, found: { drafts: [...origin.sourceIssues], more: 0 } }
   }
   if (value === null || value === undefined) {
     refuse([], 'is empty. A header needs at least title, type, collection and owners')
-    return { ok: false, issues }
+    return { ok: false, found }
   }
   if (!isRecord(value)) {
     refuse([], 'is not a block of `key: value` lines')
-    return { ok: false, issues }
+    return { ok: false, found }
   }
   refuseProtoKeys(value, refuse)
 
@@ -344,8 +412,8 @@ function validateCore(value: unknown, origin: Origin): HeaderValidationResult {
   const schema = isDocumentType(type) ? submittedHeaderSchemas[type] : headerWithoutTypeSchema
   const parsed = schema.safeParse(prepared)
   if (!parsed.success) {
-    issues.push(...describeIssues(parsed.error, locate, prepared))
-    return { ok: false, issues }
+    describeIssues(parsed.error, refuse, prepared)
+    return { ok: false, found }
   }
   const submitted = parsed.data as unknown as SubmittedHeader
 
@@ -356,7 +424,7 @@ function validateCore(value: unknown, origin: Origin): HeaderValidationResult {
     refuse(
       ['superseded_by'],
       'is required while the status is superseded: it names the document that replaces this one',
-      locate(['status']),
+      origin.locate?.(['status']),
     )
   }
   checkServiceFields(submitted, context.stored, refuse)
@@ -395,7 +463,7 @@ function validateCore(value: unknown, origin: Origin): HeaderValidationResult {
       )
     }
   }
-  if (issues.length > 0) return { ok: false, issues }
+  if (drafts.length > 0 || found.more > 0) return { ok: false, found }
 
   return { ok: true, header: submitted, approval }
 }
@@ -434,30 +502,28 @@ function collectionInPath(path: string): string | undefined {
 
 // ---- Issues of the schema ----
 
-/** Turns the issues of Zod into issues that name the field and its place in the file. `sent` is the object that was validated. */
-function describeIssues(
-  error: z.ZodError,
-  locate: Origin['locate'],
-  sent: Record<string, unknown>,
-): HeaderIssue[] {
-  const issues: HeaderIssue[] = []
-  // An issue has the place of its field; a header that is not in a file has none.
-  const issueAt = (path: readonly PropertyKey[], message: string): HeaderIssue => ({
-    path: pathText(path),
-    message,
-    ...(locate(path) ?? {}),
-  })
+/**
+ * Leaves the issues of Zod with the validation, each naming the field and its
+ * place in the file. `sent` is the object that was validated. One issue in a
+ * million is listed, so what an issue says is left to the validation to write
+ * out or to skip: the distance of an unknown key to every field was counted
+ * for every key until the third review of P1, in 3.6 s for 630,000 of them.
+ */
+function describeIssues(error: z.ZodError, refuse: Refuse, sent: Record<string, unknown>): void {
   for (const issue of error.issues) {
     if (issue.code === 'unrecognized_keys') {
       // One issue per key, each at the key's own place.
       for (const key of issue.keys) {
-        issues.push(issueAt([...issue.path, key], unknownKeyMessage(key, issue.path, sent.type)))
+        refuse(
+          () => [...issue.path, key],
+          () => unknownKeyMessage(key, issue.path, sent.type),
+        )
       }
       continue
     }
-    issues.push(issueAt(issue.path, describe(issue, valueAt(sent, issue.path))))
+    // Until the third review of P1 the issues were pushed onto the others in one call, with all of them as arguments: from about 640,000 on, the call was more than the stack of JavaScript can take, and the write was answered with a 500.
+    refuse(issue.path, () => describe(issue, valueAt(sent, issue.path)))
   }
-  return issues
 }
 
 /** What an object holds at a path; `undefined` when the path is not there. */
@@ -599,6 +665,46 @@ function shown(input: unknown): string {
 // ---- Rules that span fields ----
 
 /**
+ * A place in a header: the value there, the place that holds it, its key
+ * under that place, and how far below the header it is.
+ *
+ * The walks keep a link to the parent and not the path. A path is written out
+ * only where an issue names it: until the second review of P1 the walk that
+ * refuses `__proto__` copied the whole path at every level, and until the third
+ * review the other two walks did the same, which took the time and the memory
+ * of every node times its depth (1.1 s and 1.8 GB for one valid header with an
+ * extension of 8 MiB).
+ */
+interface Place {
+  readonly value: unknown
+  /** The place that holds this one; absent for the header itself. */
+  readonly parent: Place | undefined
+  /** The key of this one under its parent; absent for the header itself. */
+  readonly key: PropertyKey | undefined
+  /** How far below the header: 0 for the header itself. */
+  readonly depth: number
+}
+
+/** The header itself, at depth 0. */
+function rootOf(value: unknown): Place {
+  return { value, parent: undefined, key: undefined, depth: 0 }
+}
+
+/** The value under `key` of a place, one level below it. */
+function childOf(place: Place, key: PropertyKey, value: unknown): Place {
+  return { value, parent: place, key, depth: place.depth + 1 }
+}
+
+/** The path of a place, from the header. */
+function pathOf(place: Place): PropertyKey[] {
+  const path: PropertyKey[] = []
+  for (let at = place; at.parent !== undefined; at = at.parent) {
+    if (at.key !== undefined) path.push(at.key)
+  }
+  return path.reverse()
+}
+
+/**
  * A key called `__proto__`, wherever a header has a block of fields: at its
  * top, in a block of its type, in a link and under `labels`. Zod leaves such
  * a key out of an object without a word (`KEY_NOT_KEPT`), so the header would
@@ -609,32 +715,18 @@ function shown(input: unknown): string {
  *
  * Walked without recursion and with each object taken once, so that a header
  * cannot make it throw, however deep or however it refers to itself. Each
- * place remembers its parent and not its path: a path is written out only
- * where an issue names it. Until the second review of P1 every level copied
- * the path above it, and a header nested 100,000 levels under a field the
- * schema knows took 51 s, in the one thread of the service.
+ * place remembers its parent and not its path, and the path is written out
+ * only for an issue that an answer lists. Until the second review of P1 every
+ * level copied the path above it, and until the third a path was still written
+ * for every key that was refused: a header nested 100,000 levels took 51 s in
+ * the first case, and one with the key at every level took the time and the
+ * memory of the square of its depth in the second (1.2 s and 790 MiB for
+ * 16,000 levels, of 359 KB).
  */
 function refuseProtoKeys(value: Record<string, unknown>, refuse: Refuse): void {
   const blockType = isDocumentType(value.type) ? value.type : undefined
-  interface Place {
-    readonly value: unknown
-    /** The place that holds this one; absent for the header itself. */
-    readonly parent: Place | undefined
-    /** The key of this one under its parent; absent for the header itself. */
-    readonly key: string | undefined
-    /** How far below the header: 0 for the header itself. */
-    readonly depth: number
-  }
-  /** The path of a place, from the header. */
-  const pathOf = (place: Place): string[] => {
-    const path: string[] = []
-    for (let at = place; at.parent !== undefined; at = at.parent) {
-      if (at.key !== undefined) path.push(at.key)
-    }
-    return path.reverse()
-  }
   // Walked in order from the first key, so that the issues come in the order of the header.
-  const pending: Place[] = [{ value, parent: undefined, key: undefined, depth: 0 }]
+  const pending: Place[] = [rootOf(value)]
   const seen = new Set<object>()
   for (let index = 0; index < pending.length; index++) {
     const place = pending[index] as Place
@@ -643,12 +735,12 @@ function refuseProtoKeys(value: Record<string, unknown>, refuse: Refuse): void {
     if (seen.has(object)) continue
     seen.add(object)
     if (Object.hasOwn(object, '__proto__')) {
-      refuse([...pathOf(place), '__proto__'], KEY_NOT_KEPT)
+      refuse(() => [...pathOf(place), '__proto__'], KEY_NOT_KEPT)
     }
     for (const [key, child] of Object.entries(object)) {
       if (place.depth === 0 && isExtension(key)) continue
       if (place.depth === 1 && place.key === blockType && isExtension(key)) continue
-      pending.push({ value: child, parent: place, key, depth: place.depth + 1 })
+      pending.push(childOf(place, key, child))
     }
   }
 }
@@ -661,111 +753,139 @@ function refuseProtoKeys(value: Record<string, unknown>, refuse: Refuse): void {
  * called `__proto__` and nesting beyond the limit are refused.
  *
  * Walked with iterative DFS, ancestor tracking for cycles, and memoized subtree
- * heights so shared DAG references never cause exponential traversal.
+ * heights so shared DAG references never cause exponential traversal. Each
+ * frame keeps its place in the header and not its path (see `Place`).
  */
 function checkExtensions(header: SubmittedHeader, refuse: Refuse): void {
-  const roots: { value: unknown; path: string[] }[] = []
   const blockType = header.type
-  for (const [key, value] of Object.entries(header)) {
-    if (isExtension(key)) {
-      roots.push({ value, path: [key] })
-    } else if (key === blockType && isRecord(value)) {
-      for (const [subKey, subValue] of Object.entries(value)) {
-        if (isExtension(subKey)) roots.push({ value: subValue, path: [key, subKey] })
-      }
-    }
-  }
+  /**
+   * What the walk knows of a list or a block it has met: `ON_PATH` while its
+   * frame is on the stack, so that meeting it again on the same path is a
+   * cycle; otherwise the height of what it holds, so that a value shared by
+   * several paths is walked once.
+   */
+  const ON_PATH = -1
+  const known = new Map<object, number>()
 
   interface Frame {
-    readonly object: object
-    readonly path: string[]
-    readonly entries: readonly [string, unknown][]
+    readonly place: Place
+    /** The keys of a block, in its order. A list is read by its indexes. */
+    readonly keys: readonly string[] | undefined
     nextIndex: number
     maxChildHeight: number
   }
 
-  const ancestors = new Set<object>()
-  const heights = new Map<object, number>()
+  const stack: Frame[] = []
 
-  for (const root of roots) {
-    const stack: Frame[] = []
-
-    const inspect = (value: unknown, path: string[]): number => {
-      if (value === null || typeof value === 'boolean' || typeof value === 'string') return 0
-      if (typeof value === 'number') {
-        if (!Number.isFinite(value)) {
-          refuse(path, 'is not a number the service can store: it is infinite or not a number')
-        } else if (Number.isInteger(value) && !Number.isSafeInteger(value)) {
-          // It would come back changed: 9223372036854775807 as 9223372036854776000.
-          refuse(
-            path,
-            'is a whole number too large to be kept exactly. Write it in quotes, as text',
-          )
-        }
-        return 0
-      }
-      if (typeof value !== 'object') {
-        refuse(path, 'is not a value the service can store as JSON')
-        return 0
-      }
-      const isArray = Array.isArray(value)
-      if (!isArray && !isPlainObject(value)) {
-        refuse(path, 'is not a value the service can store as JSON')
-        return 0
-      }
-      if (ancestors.has(value)) {
-        refuse(path, 'contains a circular reference, which cannot be stored as JSON')
-        return 0
-      }
-      if (path.length > MAX_DEPTH) {
+  /** Looks at what stands under `key` of `parent`. Answers the height of it, or `ON_PATH` while its frame is on the stack. */
+  const look = (parent: Place, key: string, value: unknown): number => {
+    const depth = parent.depth + 1
+    if (value === null || typeof value === 'boolean' || typeof value === 'string') return 0
+    if (typeof value === 'number') {
+      if (!Number.isFinite(value)) {
         refuse(
-          path,
+          () => [...pathOf(parent), key],
+          'is not a number the service can store: it is infinite or not a number',
+        )
+      } else if (Number.isInteger(value) && !Number.isSafeInteger(value)) {
+        // It would come back changed: 9223372036854775807 as 9223372036854776000.
+        refuse(
+          () => [...pathOf(parent), key],
+          'is a whole number too large to be kept exactly. Write it in quotes, as text',
+        )
+      }
+      return 0
+    }
+    if (typeof value !== 'object') {
+      refuse(() => [...pathOf(parent), key], 'is not a value the service can store as JSON')
+      return 0
+    }
+    const isArray = Array.isArray(value)
+    if (!isArray && !isPlainObject(value)) {
+      refuse(() => [...pathOf(parent), key], 'is not a value the service can store as JSON')
+      return 0
+    }
+    const met = known.get(value)
+    if (met === ON_PATH) {
+      refuse(
+        () => [...pathOf(parent), key],
+        'contains a circular reference, which cannot be stored as JSON',
+      )
+      return 0
+    }
+    if (depth > MAX_DEPTH) {
+      refuse(
+        () => [...pathOf(parent), key],
+        `is nested deeper than ${MAX_DEPTH} levels, which is more than a header may hold`,
+      )
+      return 0
+    }
+    if (met !== undefined) {
+      if (depth + met > MAX_DEPTH) {
+        refuse(
+          () => [...pathOf(parent), key],
           `is nested deeper than ${MAX_DEPTH} levels, which is more than a header may hold`,
         )
-        return 0
       }
-      const cached = heights.get(value)
-      if (cached !== undefined) {
-        if (path.length + cached > MAX_DEPTH) {
-          refuse(
-            path,
-            `is nested deeper than ${MAX_DEPTH} levels, which is more than a header may hold`,
-          )
-        }
-        return cached
-      }
-      let entries: [string, unknown][]
-      if (isArray) {
-        entries = Array.from({ length: value.length }, (_, index) => [String(index), value[index]])
-      } else {
-        if (Object.hasOwn(value, '__proto__')) {
-          refuse(path, 'has the key "__proto__", which is not allowed')
-        }
-        entries = Object.entries(value).filter(([key]) => key !== '__proto__')
-      }
-      ancestors.add(value)
-      stack.push({ object: value, path, entries, nextIndex: 0, maxChildHeight: 0 })
-      return -1
+      return met
     }
+    let keys: readonly string[] | undefined
+    if (isArray) {
+      keys = undefined
+    } else {
+      if (Object.hasOwn(value, '__proto__')) {
+        refuse(() => [...pathOf(parent), key], 'has the key "__proto__", which is not allowed')
+      }
+      keys = Object.keys(value)
+    }
+    known.set(value, ON_PATH)
+    stack.push({ place: childOf(parent, key, value), keys, nextIndex: 0, maxChildHeight: 0 })
+    return ON_PATH
+  }
 
-    inspect(root.value, root.path)
+  // The values under `x_`, at the top of the header and in its block: the roots of the walk.
+  const root = rootOf(header)
+  const starts: [Place, string][] = []
+  for (const [key, value] of Object.entries(header)) {
+    if (isExtension(key)) starts.push([root, key])
+    else if (key === blockType && isRecord(value)) {
+      const block = childOf(root, key, value)
+      for (const subKey of Object.keys(value)) {
+        if (isExtension(subKey)) starts.push([block, subKey])
+      }
+    }
+  }
+
+  for (const [parent, key] of starts) {
+    stack.length = 0
+    look(parent, key, (parent.value as Record<string, unknown>)[key])
     while (stack.length > 0) {
       const frame = stack[stack.length - 1] as Frame
-      if (frame.nextIndex < frame.entries.length) {
-        const [key, child] = frame.entries[frame.nextIndex] as [string, unknown]
+      const { place } = frame
+      const value = place.value
+      const count = frame.keys?.length ?? (value as unknown[]).length
+      if (frame.nextIndex < count) {
+        const index = frame.nextIndex
         frame.nextIndex += 1
-        const childHeight = inspect(child, [...frame.path, key])
-        if (childHeight >= 0 && child !== null && typeof child === 'object') {
-          frame.maxChildHeight = Math.max(frame.maxChildHeight, 1 + childHeight)
+        // A list is read by index, a block by its keys; the key `__proto__` of a block is not walked.
+        const keyOfChild = frame.keys === undefined ? String(index) : (frame.keys[index] as string)
+        if (keyOfChild !== '__proto__') {
+          const child =
+            frame.keys === undefined
+              ? (value as unknown[])[index]
+              : (value as Record<string, unknown>)[keyOfChild]
+          const childHeight = look(place, keyOfChild, child)
+          if (childHeight >= 0 && child !== null && typeof child === 'object') {
+            frame.maxChildHeight = Math.max(frame.maxChildHeight, 1 + childHeight)
+          }
         }
         continue
       }
       stack.pop()
-      ancestors.delete(frame.object)
-      heights.set(frame.object, frame.maxChildHeight)
-      const parent = stack[stack.length - 1]
-      if (parent !== undefined) {
-        parent.maxChildHeight = Math.max(parent.maxChildHeight, 1 + frame.maxChildHeight)
+      known.set(value as object, frame.maxChildHeight)
+      const above = stack[stack.length - 1]
+      if (above !== undefined) {
+        above.maxChildHeight = Math.max(above.maxChildHeight, 1 + frame.maxChildHeight)
       }
     }
   }
@@ -807,25 +927,27 @@ function loneSurrogateInHeader(input: string, decodedHeaderText: string): Positi
  * such as an emoji, is text like any other.
  *
  * Walked without recursion and no deeper than a value may be nested, like
- * `__proto__`, with each object taken once.
+ * `__proto__`, with each object taken once. Each place keeps its parent and
+ * not its path (see `Place`): until the third review of P1 every level copied
+ * the path above it, and this walk runs on every header that is accepted.
  */
 function checkTexts(header: SubmittedHeader, refuse: Refuse): void {
-  interface Place {
-    value: unknown
-    path: PropertyKey[]
-  }
-  const pending: Place[] = [{ value: header, path: [] }]
+  // Only a text, a list or a block is looked at; another value is not queued.
+  const queued = (child: unknown): boolean =>
+    typeof child === 'string' || (typeof child === 'object' && child !== null)
+  const pending: Place[] = [rootOf(header)]
   const seen = new Set<object>()
   for (let index = 0; index < pending.length; index++) {
-    const { value, path } = pending[index] as Place
+    const place = pending[index] as Place
+    const { value, depth } = place
     // Deeper than this is refused as too deeply nested; a text there is not looked at.
-    if (path.length > MAX_DEPTH) continue
+    if (depth > MAX_DEPTH) continue
     if (typeof value === 'string') {
       if (value.includes('\u0000')) {
-        refuse(path, 'has a null character, which cannot be stored')
+        refuse(() => pathOf(place), 'has a null character, which cannot be stored')
       } else if (LONE_SURROGATE.test(value)) {
         refuse(
-          path,
+          () => pathOf(place),
           'is not text the service can keep as it was sent: a character is half of a pair',
         )
       }
@@ -833,7 +955,7 @@ function checkTexts(header: SubmittedHeader, refuse: Refuse): void {
       if (seen.has(value)) continue
       seen.add(value)
       value.forEach((item, itemIndex) => {
-        pending.push({ value: item, path: [...path, itemIndex] })
+        if (queued(item)) pending.push(childOf(place, itemIndex, item))
       })
     } else if (isRecord(value)) {
       if (seen.has(value)) continue
@@ -841,11 +963,11 @@ function checkTexts(header: SubmittedHeader, refuse: Refuse): void {
       for (const [key, child] of Object.entries(value)) {
         if (key.includes('\u0000') || LONE_SURROGATE.test(key)) {
           refuse(
-            path,
+            () => pathOf(place),
             'has a key with a null character or half of a surrogate pair, which cannot be stored',
           )
         }
-        pending.push({ value: child, path: [...path, key] })
+        if (queued(child)) pending.push(childOf(place, key, child))
       }
     }
   }
