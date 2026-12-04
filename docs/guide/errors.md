@@ -292,7 +292,7 @@ Content-Type: application/problem+json
 }
 ```
 
-A cursor is opaque: send `next_cursor` back as it is, with the same filters and the same order. One written by hand, or one of another listing, is refused.
+A cursor is opaque: send `next_cursor` back as it is, with the same filters and the same order. It is made for one order, and one made for another order is refused; so is one that is no cursor at all, as `abc`.
 
 A path parameter that is not what it must be:
 

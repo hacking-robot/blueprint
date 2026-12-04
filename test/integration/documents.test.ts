@@ -616,6 +616,29 @@ describe('documents against PostgreSQL and the object store', () => {
     expect(await content.text()).toContain('authors: []')
   })
 
+  test('a header that holds the marker that ends a document of YAML is refused over HTTP, not a 500', async () => {
+    // Found in the second review of R1.D3. The reader of YAML reports nothing when nothing but
+    // comments and blank lines follow `...` before the closing line: the fields the service
+    // stamps were written after it, and the file did not read back. The replacement and the
+    // upload are held with the other writes (document-writes.test.ts).
+    const content = markdown('A runbook.', { header: '...' })
+    const created = await post(app, { path: pathOf('document-end'), content }, asAlice())
+    const text = await created.text()
+    expect(created.status, text).toBe(422)
+    const { errors } = JSON.parse(text) as {
+      errors: { path: string; message: string; line: number; column: number }[]
+    }
+    expect(errors).toEqual([
+      {
+        path: 'header',
+        message:
+          'holds `...` on a line of its own, and `...` ends a YAML document. A header is one document, closed by ---: take the line out',
+        line: content.split('\n').indexOf('...') + 1,
+        column: 1,
+      },
+    ])
+  })
+
   test('warns about a document the header refers to that does not exist, and stops warning once it does', async () => {
     const referring = `related:\n  - /applications/checkout/prd/late.md`
     const first = await documents.create(

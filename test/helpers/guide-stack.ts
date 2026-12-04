@@ -193,6 +193,17 @@ export async function runGuide(
         new Response(child.stdout).text(),
         new Response(child.stderr).text(),
       ])
+      if (exitCode === 0) {
+        // A command that ends with 0 may write on its standard error only the line with which `bun run`
+        // names the script it runs, as `$ bun scripts/worker.ts`. Anything else is for the check to see:
+        // the worker said there that its pool did not close after every run from R1.9 to R1.D3, and the
+        // check read the standard error of a command that fails alone (the second review of R1.D3).
+        const said = errors
+          .split('\n')
+          .filter((line) => line !== '' && !line.startsWith('$ bun '))
+          .join('\n')
+        if (said !== '') return { output, exitCode, errors: said }
+      }
       return { output: exitCode === 0 ? output : output + errors, exitCode }
     },
     request: async (request) => {

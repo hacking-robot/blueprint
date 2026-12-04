@@ -306,7 +306,7 @@ The service refuses the path before it reads the header, so the answer is the sa
 What a path may hold is fixed, so that it can be written in a header, in a link, in a URL and in the `Location` header of an answer without anything to escape:
 
 - It has no leading slash, and is at most 1,024 characters.
-- Each part of it, between two slashes, is at most 200 characters, and holds letters, digits, `.`, `_` and `-`, starting with a letter or a digit. So there is no space in it, no dot file and no `..`.
+- Each part of it, between two slashes, is at most 200 characters, the extension of the file included, and holds ASCII letters, digits, `.`, `_` and `-`, starting with a letter or a digit. So there is no space in it, no dot file and no `..`, and no letter outside the Basic Latin block, as `é`.
 - The first two parts are the address of a collection, `initiatives`, `applications` or `infrastructure`, then the slug of the collection.
 - The last part is the file, and it ends in an extension that names a type a document may have (section 7).
 - Between the two there may be any number of folders, or none: `applications/checkout/architecture.md` and `applications/checkout/prd/v2/checkout.md` are both paths.

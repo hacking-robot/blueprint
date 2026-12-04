@@ -16,13 +16,18 @@ const WHOAMI = 'GET /v1/whoami\nAuthorization: Bearer <token>'
 const OK = '200 OK\nContent-Type: application/json\n\n{\n  "name": "ci",\n  "id": "<id>"\n}'
 
 /** What the shell and the service answer in these tests, and what they were asked. */
-function fake(answer: Partial<GuideAnswer> = {}, output = `token: ${TOKEN}\n`, exitCode = 0) {
+function fake(
+  answer: Partial<GuideAnswer> = {},
+  output = `token: ${TOKEN}\n`,
+  exitCode = 0,
+  errors?: string,
+) {
   const commands: GuideCommand[] = []
   const requests: GuideRequest[] = []
   const handlers: GuideHandlers = {
     command: async (command) => {
       commands.push(command)
-      return { output, exitCode }
+      return { output, exitCode, ...(errors === undefined ? {} : { errors }) }
     },
     request: async (request) => {
       requests.push(request)
@@ -207,6 +212,35 @@ describe('the examples of the guide', () => {
       'p.md:7: the command prints 2 lines, and 1 are shown',
       'p.md:11: a value is asked for that no answer gave yet',
     ])
+  })
+
+  test('fail on a command that ends with 0 and writes on its standard error', async () => {
+    // The worker said on its standard error that its pool did not close after every run from
+    // R1.9 to R1.D3, and the check read the standard error of a command that fails alone.
+    const warned = fake({}, `token: ${TOKEN}\n`, 0, 'The connection pool did not close\n')
+    expect(await checkGuidePage('docs/guide/page.md', PAGE, warned.handlers)).toEqual([
+      'docs/guide/page.md:7: the command writes on its standard error: The connection pool did not close',
+    ])
+    // A longer text is cut, and one of several lines is shown whole up to there.
+    const long = fake({}, `token: ${TOKEN}\n`, 0, `${'x'.repeat(300)}\nand a second line\n`)
+    expect(await checkGuidePage('p.md', PAGE, long.handlers)).toEqual([
+      `p.md:7: the command writes on its standard error: ${'x'.repeat(200)}`,
+    ])
+    // The output is compared all the same.
+    const both = fake({}, 'another\n', 0, 'a warning\n')
+    expect(await checkGuidePage('p.md', PAGE, both.handlers)).toEqual([
+      'p.md:7: the command writes on its standard error: a warning',
+      'p.md:7: the output differs on line 1: "another", not "token: <token>"',
+      'p.md:11: a value is asked for that no answer gave yet',
+    ])
+    // Nothing on the standard error is what a page expects.
+    expect(
+      await checkGuidePage(
+        'docs/guide/page.md',
+        PAGE,
+        fake({}, `token: ${TOKEN}\n`, 0, '').handlers,
+      ),
+    ).toEqual([])
   })
 
   test('fail on a request that asks for a value no answer gave', async () => {

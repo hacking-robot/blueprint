@@ -26,6 +26,13 @@ export const MAX_DEPTH = 64
 export const MAX_ALIAS_EXPANSIONS = 100
 
 /**
+ * The marker that ends a document of YAML, on a line of its own: three dots at
+ * the start of the line, then nothing but spaces and a comment. It ends the
+ * header where it stands, so the header is refused at it (D-05).
+ */
+const DOCUMENT_END = /^\.\.\.[ \t]*(?:#.*)?$/m
+
+/**
  * Where the service may add a field at the top of a header: after the last
  * one, at the indentation of the others. Only a block mapping of plain keys
  * at one indentation can take a line there. A flow collection is closed on
@@ -102,6 +109,19 @@ export function readHeaderSource(text: string, firstLine: number): HeaderSource 
   const pairs = new Map<string, HeaderPair>()
   /** Whether the header may be read on into plain data. */
   let readable = true
+  const end = DOCUMENT_END.exec(text)
+  if (end !== null) {
+    // The reader of YAML says nothing when nothing but comments and blank lines follow the marker: the
+    // fields the service stamps would then be written after it, and the file would not read back. Measured
+    // in the second review of R1.D3: such a file was answered 500.
+    readable = false
+    issues.push({
+      path: HEADER_PATH,
+      message:
+        'holds `...` on a line of its own, and `...` ends a YAML document. A header is one document, closed by ---: take the line out',
+      ...position(end.index),
+    })
+  }
   let firstAlias: number | undefined
   /** The aliases whose anchor is set before them, found the first time one is met. */
   let followed: Set<Alias> | undefined

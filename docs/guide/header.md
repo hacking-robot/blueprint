@@ -219,7 +219,7 @@ Every document has these, whatever its type.
 | `classification` | No | `public`, `internal`, `confidential` or `restricted` |
 | `language` | No, `en` | A language tag of two to four letters and optional subtags: `en`, `en-US`, `zh-Hans`. A search reads an `en` document with the English dictionary and any other word for word |
 | `milestone` | No | Text, 100 characters at most: the release or milestone it is for. Quote a value that reads as a number |
-| `links` | No | `{ url, title, type }`: `url` is http or https, and `type` one of `repo`, `issue`, `pr`, `dashboard`, `wiki`, `other` |
+| `links` | No | `{ url, title, type }`: `url` is needed and is http or https; `title` and `type` may be left out, and `type` is one of `repo`, `issue`, `pr`, `dashboard`, `wiki`, `other` |
 | `related` | No | Document references: documents this one is read with |
 | `supersedes` | No | Document references: the documents this one replaces |
 | `superseded_by` | Yes while `status` is `superseded` | One document reference: the document that replaces this one |
@@ -614,8 +614,8 @@ Content-Type: application/problem+json
 - **Write a block scalar (`>-`) for a summary over several lines.** The lines are joined with a space.
 - **The header may take 64 KiB at most.**
 - **Line endings may be LF or CRLF.** A byte order mark is accepted before the first `---`, and so is a character outside the Basic Latin block, as an emoji in a title.
-- **Anchors and aliases are allowed**, as `title: &t "A"` with `x_same: *t`, within bounds: an anchor that is aliased a hundred times is refused, and so is a chain of anchors, since each link follows the ones before. A change of the header has a bound of its own, shown under this list: it cannot rewrite the line an anchor stands on while another field still reads it.
-- **The header starts at the first byte of the file** and closes at the next line that is only `---`. A file with no header is refused, since a Markdown document is nothing without one:
+- **Anchors and aliases are allowed**, as `title: &t "A"` with `x_same: *t`, within a bound that the reader of YAML keeps: it counts the aliases it follows, and an alias that stands inside an anchored value counts again each time that value is read, so that a header with too many is refused. An anchor that is aliased a hundred times is refused, and so is a chain in which each anchor reads the one before, from seven on: six pass. A change of the header has a bound of its own, shown under this list: it cannot rewrite the line an anchor stands on while another field still reads it.
+- **The header starts at the first byte of the file** and closes at the next line that is only `---`. Before its first line nothing may stand but blank lines, comment lines and a byte order mark. A file with no header is refused, since a Markdown document is nothing without one:
 
 ```http
 POST /v1/documents
@@ -649,7 +649,75 @@ Content-Type: application/problem+json
 }
 ```
 
+The header closes with `---` and with nothing else. A line `...` ends a document of YAML: it does not close the header, and a header that holds it is refused at that line:
+
+```http
+POST /v1/documents
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{
+  "path": "applications/checkout/runbooks/release.md",
+  "content": "---\ntitle: \"Release\"\ntype: runbook\nowners: [payments-platform]\nrunbook: {}\n...\n---\n\n# Release\n"
+}
+```
+
+```http
+422 Unprocessable Entity
+Content-Type: application/problem+json
+
+{
+  "type": "https://blueprint.example/problems/validation",
+  "title": "Header validation failed",
+  "status": 422,
+  "errors": [
+    {
+      "path": "header",
+      "message": "holds `...` on a line of its own, and `...` ends a YAML document. A header is one document, closed by ---: take the line out",
+      "line": 6,
+      "column": 1
+    }
+  ],
+  "instance": "/v1/documents",
+  "request_id": "<document-end.request.id>"
+}
+```
+
 A text the service cannot store is refused wherever the header holds one: a null character, or half of a surrogate pair. A key called `__proto__` is refused wherever there is a block of fields, in `labels`, under `x_` or at the top.
+
+The bound on aliases is this. Seven anchors, each reading the one before it, are one too many, since every read counts again for each read it stands inside:
+
+```http
+POST /v1/documents
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{
+  "path": "applications/checkout/handbook/chains.md",
+  "content": "---\ntitle: \"Handbook\"\ntype: guide\nowners: [payments-platform]\nguide: {}\nx_1: &one [leaf]\nx_2: &two [*one]\nx_3: &three [*two]\nx_4: &four [*three]\nx_5: &five [*four]\nx_6: &six [*five]\nx_7: &seven [*six]\nx_8: &eight [*seven]\n---\n\n# Handbook\n"
+}
+```
+
+```http
+422 Unprocessable Entity
+Content-Type: application/problem+json
+
+{
+  "type": "https://blueprint.example/problems/validation",
+  "title": "Header validation failed",
+  "status": 422,
+  "errors": [
+    {
+      "path": "header",
+      "message": "follows its aliases more than 100 times. Anchors and aliases are allowed, but not to that extent",
+      "line": 7,
+      "column": 12
+    }
+  ],
+  "instance": "/v1/documents",
+  "request_id": "<chained.request.id>"
+}
+```
 
 The bound on a change of the header is this. A file may set an anchor on one field and read it in another, and both come back as the header that was meant:
 

@@ -886,6 +886,35 @@ describe('the YAML of a header', () => {
     })
   })
 
+  test('refuses the marker that ends a document of YAML on a line of its own, at that line', async () => {
+    // Found in the second review of R1.D3. The reader of YAML reports nothing when nothing but
+    // comments and blank lines follow `...`: the fields the service stamps were written after
+    // it, and the file did not read back, so every such write was a 500.
+    const message =
+      'holds `...` on a line of its own, and `...` ends a YAML document. A header is one document, closed by ---: take the line out'
+    const text = header(['...'])
+    expect(await refusals(text)).toEqual([{ path: 'header', message, ...place(text, '...\n') }])
+    // With a comment after it, with a tab after it, and in a file with the line endings of Windows.
+    for (const marked of [header(['... # done']), header(['...\t']), crlf(header(['...']))]) {
+      expect(fields(await refusals(marked))).toEqual([['header', ...points(marked, '...')]])
+    }
+    // With words after the marker the reader of YAML refuses as well, and both are said, in file order.
+    const words = header(['...', 'x_note: after'])
+    expect(fields(await refusals(words))).toEqual([
+      ['header', ...points(words, '...\n')],
+      ['header', ...points(words, 'x_note: after')],
+    ])
+    // Three dots as a value, in quotes, in a block scalar or as a key under x_ are text.
+    for (const lines of [
+      ['summary: ...'],
+      ['summary: "..."'],
+      ['x_block: |-\n  ...'],
+      ['x_o:\n  ...: dots'],
+    ]) {
+      expect((await accepted(header(lines))).content, JSON.stringify(lines)).toContain('...')
+    }
+  })
+
   test('refuses a file whose first line ends with a lone carriage return', async () => {
     expect((await refusals('---\rtitle: a\r---\r\r# Title\r'))[0]).toEqual({
       path: 'header',

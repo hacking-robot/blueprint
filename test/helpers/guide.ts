@@ -17,7 +17,9 @@
  *   that ends the last line of a text, which a block cannot show.
  * - A block with the info string `sh` is a command. When the next block has
  *   the info string `output`, the command is run and its standard output must
- *   be what that block shows. A command shown alone is not run: it may be one
+ *   be what that block shows, and its standard error must be silent: a command
+ *   that ends with 0 and writes a warning there fails the check (the second
+ *   review of R1.D3). A command shown alone is not run: it may be one
  *   that does not end, such as `bun run dev`.
  * - `<name>` stands for a value that changes from one run to the next, such as
  *   an identifier, a token or a time. In an answer or an output it matches
@@ -70,6 +72,12 @@ export interface GuideAnswer {
 export interface GuideOutput {
   readonly output: string
   readonly exitCode: number
+  /**
+   * What a command that ended with 0 wrote on its standard error, which a
+   * reader sees as well as what it prints. Given only when that is something:
+   * the line with which `bun run` names the script it runs is left out of it.
+   */
+  readonly errors?: string
 }
 
 export interface GuideHandlers {
@@ -285,6 +293,11 @@ async function checkCommand(
     const wanted = exitCode === 0 ? '' : `, not ${exitCode}`
     say(command.line, `the command ends with ${got.exitCode}${wanted}: ${got.output.slice(0, 200)}`)
     return
+  }
+  // What a command that ended well writes on its standard error is not shown on the page, and is not nothing.
+  const said = got.errors?.trim()
+  if (said) {
+    say(output.line, `the command writes on its standard error: ${said.slice(0, 200)}`)
   }
   const expectedLines = output.code.replace(/\n$/, '').split('\n')
   const actualLines = got.output.replace(/\n$/, '').split('\n')

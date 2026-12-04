@@ -894,6 +894,28 @@ describe('the writes on a document against PostgreSQL and the object store', () 
     expect(empty.header.authors).toEqual(['alice'])
   })
 
+  test('a file that holds the marker that ends a document of YAML writes nothing on a replacement or an upload', async () => {
+    // Found in the second review of R1.D3: such a file was stamped after its marker, did not
+    // read back, and the answer was 500 (the creation is in documents.test.ts).
+    const created = await create('document-end', markdown('One.'))
+    const replaced = await put(created.id, { content: markdown('Two.', { header: '...' }) })
+    const text = await replaced.text()
+    expect(replaced.status, text).toBe(422)
+    expect(JSON.parse(text).errors[0]).toMatchObject({
+      path: 'header',
+      message: expect.stringContaining('`...` ends a YAML document'),
+    })
+    const read = await documentOf(await get(`/v1/documents/${created.id}`))
+    expect(read.revision).toBe(1)
+    expect(decode(await storedBytes(read.sha256))).toContain('# Reconcile payments')
+    // The same file as multipart.
+    const uploaded = await sendMultipart(created.id, {
+      file: encode(markdown('Three.', { header: '... # done' })),
+    })
+    expect(uploaded.status, await uploaded.text()).toBe(422)
+    expect((await versionRows(created.id)).length).toBe(1)
+  })
+
   test('the file of a document whose type is read from its bytes is read again on a replacement', async () => {
     const pdf = {
       path: 'applications/checkout/slides/deck.pdf',
