@@ -251,7 +251,24 @@ Content-Type: application/problem+json
 
 ## 7. The clients, and when a token was last used
 
-`GET /v1/clients` lists every client, the most recently created first and the revoked among them. The hash of a token is never returned. `ci-publisher` was used in section 2, and the service has recorded when:
+`GET /v1/clients` lists every client, the most recently created first and the revoked among them. The hash of a token is never returned. Present the token once more; of the answer only the kind and the name are shown:
+
+```http
+GET /v1/whoami
+Authorization: Bearer <token>
+```
+
+```http
+200 OK
+Content-Type: application/json
+
+{
+  "kind": "service",
+  "name": "ci-publisher"
+}
+```
+
+Then ask for the list: `ci-publisher` is there, with the time of a request that presented it:
 
 ```http
 GET /v1/clients
@@ -289,7 +306,47 @@ Content-Type: application/json
 }
 ```
 
-`last_used_at` is the time of the last request that presented the token. A client whose token was never used, as one made for a pipeline that is not running yet, shows `null`.
+`last_used_at` is the time of a request that presented the token. The service writes it when a process of it sees a token it has not written for in the last minute, since a write per request would be too many. A client that keeps making requests shows the time of one of them, within about a minute of the last; one that has stopped shows when it was last active, to the minute. A client whose token was never used, as one made for a pipeline that is not running yet, shows `null`.
+
+Present the token again and ask for the list again: less than a minute has passed, and the time has not moved. Of both answers only some fields are shown:
+
+```http
+GET /v1/whoami
+Authorization: Bearer <token>
+```
+
+```http
+200 OK
+Content-Type: application/json
+
+{
+  "kind": "service",
+  "name": "ci-publisher"
+}
+```
+
+```http
+GET /v1/clients
+Authorization: Basic YWxpY2U6YWxpY2UtcGFzc3dvcmQ=
+```
+
+```http
+200 OK
+Content-Type: application/json
+
+{
+  "clients": [
+    {
+      "name": "docs-bot",
+      "last_used_at": null
+    },
+    {
+      "name": "ci-publisher",
+      "last_used_at": "<ci-publisher.last_used_at>"
+    }
+  ]
+}
+```
 
 ## 8. Revoke a client
 
@@ -409,7 +466,7 @@ Content-Type: application/json
 }
 ```
 
-The refusal is the same on every write, the creation included, and names the field with its place in the file:
+The refusal is the same on every write, the creation included. It names the field, with its place in the file when the header is in one: a change of the header sent as JSON has no place to name.
 
 ```http
 POST /v1/documents
@@ -476,7 +533,7 @@ Content-Type: application/json
 }
 ```
 
-A person approves it with a change of the header. The service records who did and when:
+A person approves it with a change of the header, or with a whole file that says `status: approved`. The service records who did and when:
 
 ```http
 PATCH /v1/documents/<deploy.id>
@@ -541,7 +598,7 @@ Content-Type: application/json
 }
 ```
 
-The document is a draft again. `approved_by` and `approved_at` stay, because they record the latest approval. So a pipeline publishes the file as it read it from the service, which carries the status the document has, or else a person approves again after every publish. A file that says `approved` as the document does is accepted, and the approval stays:
+The document is a draft again. `approved_by` and `approved_at` stay, because they record the latest approval. So a pipeline publishes the file as it read it from the service, which carries the status the document has, or else a person approves again after every publish. Approved again, the time is that of the new approval:
 
 ```http
 PATCH /v1/documents/<deploy.id>
@@ -566,12 +623,15 @@ Content-Type: application/json
     "revision": 4,
     "header": {
       "status": "approved",
-      "approved_by": "alice"
+      "approved_by": "alice",
+      "approved_at": "<approved.again.at>"
     }
   },
   "warnings": []
 }
 ```
+
+From there a file that says `approved` as the document does is accepted, and the approval stays, with its time:
 
 ```http
 PUT /v1/documents/<deploy.id>/content
@@ -595,7 +655,8 @@ Content-Type: application/json
     "revision": 5,
     "header": {
       "status": "approved",
-      "approved_by": "alice"
+      "approved_by": "alice",
+      "approved_at": "<approved.again.at>"
     }
   },
   "warnings": []
@@ -679,7 +740,7 @@ The challenge is always for `Bearer` and never for `Basic`, so that a browser do
 
 - A token is shown once. Keep it in a secret store or in the environment of the pipeline, never in code, in a log or on the command line, where the shell's history keeps it.
 - Give a client the scopes its work needs and no more. A client that only reads cannot lose a document.
-- `GET /v1/clients` says when a token was last used. A token used when its pipeline was not running is a leak.
+- `GET /v1/clients` says when a token was last used, to the minute. A token used when its pipeline was not running is a leak.
 - Revoke a leaked token at once with `DELETE /v1/clients/{id}`. It stops working at once, without waiting for the pipeline that holds it.
 
 ## Where to go from here

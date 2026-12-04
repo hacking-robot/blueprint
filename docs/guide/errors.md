@@ -265,7 +265,7 @@ Content-Type: application/problem+json
 }
 ```
 
-A parameter may be sent more than once only where [Listing](listing.md) says so: a filter such as `status` or `tag`. A parameter the route does not read is refused too, at `query`.
+A parameter may be sent more than once only where [Listing](listing.md) says so: a filter such as `status` or `tag`. On a route that reads a query parameter, one it does not read is refused too, at `query`. A route that reads none, as `GET /v1/whoami`, leaves what it was sent alone.
 
 ```http
 GET /v1/documents?cursor=abc
@@ -379,7 +379,7 @@ Content-Type: application/problem+json
 }
 ```
 
-Nothing is written, and the document that has the path is not changed. To write to that document, resolve the path to find it and replace its content with `If-Match`, as [Versions](versions.md) shows. The other 409s are of the same kind: a collection or a client of a name that exists, an id a header chooses that a document has, a slug of an archived collection (never reused), a restoring after the retention has passed, and the retrying of a job that is not dead.
+Nothing is written, and the document that has the path is not changed. To write to that document, resolve the path to find it and replace its content with `If-Match`, as [Versions](versions.md) shows. The other 409s are of the same kind: a collection, a client or an asset of a name that exists, the asset on an upload or a rename; an id a header chooses that a document has; a slug of an archived collection (never reused); a restoring after the retention has passed, or to a path or a name that another took meanwhile; and the retrying of a job that is not dead.
 
 ## 7. 412: a write that came too late
 
@@ -420,7 +420,7 @@ A weak `ETag` (`W/"…"`) never matches, nor does a value that is not an `ETag`:
 
 ## 8. 413 and 415: too large, and in a form the route does not read
 
-A 413 names the limit in its `detail`. A document may be 2 MiB, measured as it will be stored, with the lines the service writes into its header. A file that is a little under the limit as you send it can be a little over once stamped. An asset may be 25 MiB, and a request body 12 MiB.
+A 413 names the limit in its `detail`. A document may be 2 MiB, measured as it will be stored, with the lines the service writes into its header. A file that is a little under the limit as you send it can be a little over once stamped. An asset may be 25 MiB, and a request body 12 MiB and 128 KiB.
 
 The file below has a header of seven lines and then 2,100,000 bytes of `a`, more than a document may be:
 

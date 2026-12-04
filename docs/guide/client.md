@@ -319,7 +319,7 @@ guide: {}
 - The runbooks of the collection are linked from every release.
 ```
 
-The header names what a document needs at the least: a `title`, a `type`, its `owners` and the block of its type, `guide: {}`. The block is there even when it is empty, and a header that leaves it out is refused. What a path may hold, and where the collection comes from, is in [Documents](documents.md#6-a-path-names-one-document): the collection is not named in the header, since it is read from the path the file is written to. [The header](header.md) goes through every field.
+The header names what a document needs, and two fields more. It needs a `title`, a `type`, its `owners` and the block of its type, `guide: {}`: the block is there even when it is empty, and a header that leaves it out is refused. The two more are a `tags` list, which a search and a listing filter on, and a `summary`, which the service would otherwise take from the first paragraph of the body. What a path may hold, and where the collection comes from, is in [Documents](documents.md#6-a-path-names-one-document): the collection is not named in the header, since it is read from the path the file is written to. [The header](header.md) goes through every field.
 
 ## 8. Run it
 
@@ -347,7 +347,7 @@ applications/checkout/handbook/2026-11.md: unchanged
 applications/checkout/handbook/2026-12.md: unchanged
 ```
 
-Every write makes a job for the worker, which indexes the document: [Jobs and the index](jobs.md) says what it does. A local stack started with `bun run dev` runs the worker in the same process, and the two documents are indexed within moments. To empty the queue from a shell instead, run this in the repository, once:
+Every write makes a job for the worker, which indexes the document: [Jobs and the index](jobs.md) says what it does. A local stack started with `bun run dev` runs the worker in the same process, and the two documents are indexed within moments; there `bun run worker` finds nothing left to do. Where the service runs without a worker (`ROLE=api`), empty the queue from a shell, once:
 
 ```sh
 bun run worker

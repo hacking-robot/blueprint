@@ -289,6 +289,8 @@ A header has one block, named after its `type`, and no other. The block holds wh
 | `runbook` | Nothing | `applications`, `infrastructure` |
 | `guide` | Nothing | `applies_to`, collections of any kind |
 
+The other fields hold what their kind asks for, and the answer names the rule that is broken. `initiative`, `initiatives`, `applications` and `infrastructure` are addresses of collections of the one kind (section 8). `stakeholders`, `decision_makers`, `consulted` and `informed` are slugs, and `decisions` are document references. `date` and `start_date` are dates written `2026-11-12`. `discussion` is an http or https address. And `views` and `quality_attributes` are lowercase words joined with a hyphen, as `runtime` and `data-security`: `views: [Runtime]` is refused, where `views: [runtime]` passes.
+
 A header with every common field, for a PRD:
 
 ```http
@@ -492,6 +494,8 @@ A **document reference** names one document, in three ways:
 
 A path the document used to have still resolves after a rename or a move. A reference that names no document is a warning, as `supersedes` was above, and the warning says where the reference stands in the file.
 
+Naming a document in `supersedes` changes nothing in that document. Whether it is `superseded`, and by what, is written in its own header, with its `status` and its `superseded_by`.
+
 A **collection reference** names a collection by its address, `applications/checkout`, and each field of a block asks for one kind: `initiative` and `initiatives` an initiative, `applications` an application, `infrastructure` infrastructure, and `applies_to` any of them. A collection that does not exist stops the write, since a document must not belong to what is not there:
 
 ```http
@@ -610,7 +614,7 @@ Content-Type: application/problem+json
 - **Write a block scalar (`>-`) for a summary over several lines.** The lines are joined with a space.
 - **The header may take 64 KiB at most.**
 - **Line endings may be LF or CRLF.** A byte order mark is accepted before the first `---`, and so is a character outside the Basic Latin block, as an emoji in a title.
-- **Anchors and aliases are allowed**, as `title: &t "A"` with `x_same: *t`, within bounds.
+- **Anchors and aliases are allowed**, as `title: &t "A"` with `x_same: *t`, within bounds: an anchor that is aliased a hundred times is refused, and so is a chain of anchors, since each link follows the ones before. A change of the header has a bound of its own, shown under this list: it cannot rewrite the line an anchor stands on while another field still reads it.
 - **The header starts at the first byte of the file** and closes at the next line that is only `---`. A file with no header is refused, since a Markdown document is nothing without one:
 
 ```http
@@ -647,9 +651,76 @@ Content-Type: application/problem+json
 
 A text the service cannot store is refused wherever the header holds one: a null character, or half of a surrogate pair. A key called `__proto__` is refused wherever there is a block of fields, in `labels`, under `x_` or at the top.
 
+The bound on a change of the header is this. A file may set an anchor on one field and read it in another, and both come back as the header that was meant:
+
+```http
+POST /v1/documents
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{
+  "path": "applications/checkout/runbooks/oncall.md",
+  "content": "---\ntitle: \"On call\"\ntype: runbook\nowners: &o [payments-platform]\nreviewers: *o\nrunbook: {}\n---\n\n# On call\n"
+}
+```
+
+```http
+201 Created
+Location: /v1/documents/<oncall.id>
+ETag: "<oncall.id>-r1"
+Content-Type: application/json
+
+{
+  "document": {
+    "id": "<oncall.id>",
+    "revision": 1,
+    "header": {
+      "owners": ["payments-platform"],
+      "reviewers": ["payments-platform"]
+    }
+  },
+  "warnings": []
+}
+```
+
+A change of the header rewrites the lines of the fields that change, and nothing else. It cannot rewrite `owners` here, for `reviewers` would then read an anchor that is gone:
+
+```http
+PATCH /v1/documents/<oncall.id>
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{
+  "header": {
+    "owners": ["platform"]
+  }
+}
+```
+
+```http
+422 Unprocessable Entity
+Content-Type: application/problem+json
+
+{
+  "type": "https://blueprint.example/problems/validation",
+  "title": "Header validation failed",
+  "status": 422,
+  "errors": [
+    {
+      "path": "header",
+      "message": "uses a YAML anchor that a field to change defines, and another field stands for it. That field cannot be changed on its own. Send the whole file with PUT /v1/documents/{id}/content"
+    }
+  ],
+  "instance": "/v1/documents/<oncall.id>",
+  "request_id": "<anchored.request.id>"
+}
+```
+
+Send the whole file instead, with the one field changed and the other kept, as [Versions](versions.md) shows. A move meets the same refusal while `collection` is the anchor another field reads, since the move writes that line, and so does a revert to a version written when the document was in another collection.
+
 ## 10. Extensions under `x_`
 
-A key that starts with `x_` passes through unchanged: the service keeps it, gives it back in the effective header and does not index it. It may stand at the top of the header or in the block of the type. Its value may be any YAML that is also JSON: text, a number, true or false, a list, a block, or nothing. `x_source` above came back as it was sent.
+A key that starts with `x_` passes through unchanged: the service keeps it, gives it back in the effective header and does not index it. It may stand at the top of the header or in the block of the type. Its value may be any YAML that is also JSON: text, a number, true or false, a list, a block, or nothing, as `x_note:` alone, which comes back as `null`. `x_source` above came back as it was sent.
 
 What cannot be kept is refused: a whole number too large to be kept exactly, a value that is not JSON, and anything nested deeper than 64 levels.
 

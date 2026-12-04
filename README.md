@@ -100,7 +100,7 @@ src/
   storage/         database, blob store, readiness
   obs/             logging
 packages/schemas/  the header of a document found, validated and written (a workspace package)
-scripts/           bootstrap (bucket), migrate, hash-password, create-client, worker, seed, measure
+scripts/           bootstrap (bucket), migrate, download-model, hash-password, create-client, worker, seed, measure
 examples/publish/  the sample application of the guide (a typed client)
 drizzle/           migrations
 test/              unit, contract, integration

@@ -88,17 +88,35 @@ export async function runGuide(
   const opened: Database[] = []
   // The values the examples of a page share; emptied for each page, which stands on its own.
   const values = new Map<string, string>()
-  // The page being checked, which the server reaches.
-  let current: { database: Database; url: string } | undefined
+  // The page being checked, which the server reaches: its database, and the application with the services it was built with, which live as long as the page unless the page makes an account.
+  let current:
+    | {
+        database: Database
+        url: string
+        app: ReturnType<typeof createApp> | undefined
+        account: string | undefined
+      }
+    | undefined
 
-  /** The application of the page being checked, as the service builds it. The account the guide makes is given to it as the configuration would give it. */
+  /**
+   * The application of the page being checked, as the service builds it. The
+   * account the guide makes is given to it as the configuration would give it.
+   *
+   * It is built once for a page, and not for each request: what a process of
+   * the service keeps between requests is then kept between the requests of a
+   * page, as the minute in which the `last_used_at` of a client is not written
+   * again (review of R1.D3). When the page makes an account, it is built again,
+   * as a service is started again with a new configuration.
+   */
   const application = () => {
     if (current === undefined) throw new Error('No page is being checked')
     const salt = values.get('salt')
     const hash = values.get('hash')
     const account =
       salt !== undefined && hash !== undefined ? `scrypt$65536$8$1$${salt}$${hash}` : undefined
-    return createApp({
+    if (current.app !== undefined && current.account === account) return current.app
+    current.account = account
+    current.app = createApp({
       role: 'all',
       logger,
       readiness: readinessWith(READY),
@@ -130,6 +148,7 @@ export async function runGuide(
       ),
       publicBaseUrl: PUBLIC_BASE_URL,
     })
+    return current.app
   }
 
   // What a command of a page calls: the service on a real socket, over the same application its requests are sent to.
@@ -207,7 +226,7 @@ export async function runGuide(
       const database = createDatabase(url.href, logger)
       opened.push(database)
       await runMigrations(database.pool)
-      current = { database, url: url.href }
+      current = { database, url: url.href, app: undefined, account: undefined }
 
       const faults = await checkGuidePage(
         page,
