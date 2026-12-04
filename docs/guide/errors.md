@@ -2,7 +2,7 @@
 
 When a request fails, the service answers with a **problem details document** (RFC 9457): JSON that says what kind of problem it is, what happened, and where. It is the same shape for every error and every route, so a client handles them all one way.
 
-This page shows each status the service answers with, and what to do about it. Every answer shown is the one the service gives: a test sends every request and runs every command that has its output shown. The commands call the service at `$BLUEPRINT_URL` with the token of the page in `$BLUEPRINT_TOKEN`:
+This page shows each status the service answers with, and what to do about it. Every answer shown is the one the service gives: a test sends every request and runs every command that has its output shown. Some answers are shown with the fields that matter to their step: the service answers with the others as well. The commands call the service at `$BLUEPRINT_URL` with the token of the page in `$BLUEPRINT_TOKEN`:
 
 ```sh
 export BLUEPRINT_URL=http://localhost:3000
@@ -379,7 +379,7 @@ Content-Type: application/problem+json
 }
 ```
 
-Nothing is written, and the document that has the path is not changed. To write to that document, resolve the path to find it and replace its content with `If-Match`, as [Versions](versions.md) shows. The other 409s are of the same kind: a collection, a client or an asset of a name that exists, the asset on an upload or a rename; an id a header chooses that a document has; a slug of an archived collection (never reused); a restoring after the retention has passed, or to a path or a name that another took meanwhile; and the retrying of a job that is not dead.
+Nothing is written, and the document that has the path is not changed. To write to that document, resolve the path to find it and replace its content with `If-Match`, as [Versions](versions.md) shows. The other 409s are of the same kind: a collection, a client or an asset of a name that exists, the asset on an upload or a rename; an id a header chooses that a document has; a slug of an archived collection (never reused); a restoring after the retention has passed, of an asset whose document is deleted, or to a path or a name that another took meanwhile; and the retrying of a job that is not dead.
 
 ## 7. 412: a write that came too late
 

@@ -2,7 +2,7 @@
 
 Every document type has a template: a skeleton Markdown file whose header the service accepts as it is. A new document starts from one. Change what the document needs, and send the file as the content of `POST /v1/documents`, as [Documents](documents.md) shows. This page reads the templates and starts a document from one.
 
-Every answer shown is the one the service gives: a test sends every request and runs every command that has its output shown, against a real service, a real database and a real object store. A value in angle brackets, such as `<token>`, changes from one run to the next.
+Every answer shown is the one the service gives: a test sends every request and runs every command that has its output shown, against a real service, a real database and a real object store. A value in angle brackets, such as `<token>`, changes from one run to the next. Some answers are shown with the fields that matter to their step: the service answers with the others as well.
 
 ## 1. A client that may read and write
 

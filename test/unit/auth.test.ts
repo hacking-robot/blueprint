@@ -114,12 +114,14 @@ describe('password hashes', () => {
 
 describe('the password verifier', () => {
   // A comparison that counts its calls, so that the cache can be observed.
+  // The hash for a name that does not exist is made cheaply, as the one of alice is.
   function counting(
     accounts: HumanAccount[],
     options: Parameters<typeof createPasswordVerifier>[1] = {},
   ) {
     let calls = 0
     const verifier = createPasswordVerifier(accounts, {
+      makeDecoy: cheapDecoy,
       ...options,
       compare: (password, stored) => {
         calls += 1
@@ -128,6 +130,8 @@ describe('the password verifier', () => {
     })
     return { verifier, calls: () => calls }
   }
+  const cheapDecoy = () =>
+    parseStoredPassword(hashPassword('a password of no account', { N: 1 << 10, r: 8, p: 1 }))
   const accounts: HumanAccount[] = [
     {
       name: 'alice',
@@ -173,6 +177,21 @@ describe('the password verifier', () => {
     verifier('nobody', 'alice-password')
     verifier('nobody', 'alice-password')
     expect(calls()).toBe(2)
+  })
+
+  test('makes the work of an unknown name before any request, so that the first costs no more than the next', () => {
+    // A hash is slow on purpose. One made on the first request for a name that does not exist would make that request take twice the time of a wrong password, and say so once in each process.
+    let made = 0
+    const { verifier, calls } = counting(accounts, {
+      makeDecoy: () => {
+        made += 1
+        return cheapDecoy()
+      },
+    })
+    expect(made).toBe(1)
+    expect(verifier('nobody', 'whatever')).toBe(false)
+    expect(made).toBe(1)
+    expect(calls()).toBe(1)
   })
 
   test('forgets the oldest pairs when the cache is full', () => {

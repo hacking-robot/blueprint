@@ -2,7 +2,7 @@
 
 `GET /v1/search` runs keyword search over the title, summary, headings and body of live, currently-indexed documents using PostgreSQL web search syntax: words, `"quoted phrases"`, `or`, and `-excluded`. Each result carries the document (with its `index_status` and `indexed_revision`), a relevance score, and up to three highlighted excerpts (`snippets`) with their heading paths.
 
-This page shows how search works from indexing to pagination, filters, freshness and errors. Every answer shown is the one the service gives: a test sends every request and runs every command whose output is shown, against a real service, a real database and a real object store. A value in angle brackets, such as `<token>`, changes from one run to the next.
+This page shows how search works from indexing to pagination, filters, freshness and errors. Every answer shown is the one the service gives: a test sends every request and runs every command whose output is shown, against a real service, a real database and a real object store. A value in angle brackets, such as `<token>`, changes from one run to the next. Some answers are shown with the fields that matter to their step: the service answers with the others as well.
 
 ## 1. A client that may search
 

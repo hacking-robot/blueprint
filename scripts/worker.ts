@@ -3,6 +3,7 @@ import pino from 'pino'
 import { type Config, ConfigError, loadConfig } from '../src/config'
 import { createDeriveThread } from '../src/indexing/derive-thread'
 import { createWorker, type WorkerSummary } from '../src/indexing/worker'
+import { parseScriptArgs } from '../src/scripts/arguments'
 import { S3BlobStore } from '../src/storage/blob/s3'
 import { createS3Client } from '../src/storage/blob/s3-client'
 import { createDatabase } from '../src/storage/db'
@@ -73,10 +74,10 @@ function loadConfigOrExit(): Config {
   }
 }
 
-const { values } = parseArgs({
-  options: { backoff: { type: 'string' } },
-  strict: true,
-})
+const { values } = parseScriptArgs(
+  () => parseArgs({ options: { backoff: { type: 'string' } }, strict: true }),
+  USAGE,
+)
 
 let backoff: number | undefined
 if (values.backoff !== undefined) {

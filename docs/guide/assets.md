@@ -2,9 +2,9 @@
 
 Assets are supporting files attached to a document — images, diagrams, PDFs, Office files and text data — addressed by a strict basename inside their parent document.
 
-Every uploaded file has its media type detected from its bytes (never from the client's `Content-Type` header). Executables, scripts and HTML/XHTML are refused with `422`. Only safe raster images and plain text/data formats are served inline; active content such as SVG and all other formats are served as an attachment with `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox; default-src 'none'`.
+Every uploaded file has its media type detected from its bytes (never from the client's `Content-Type` header). Executables, scripts and HTML/XHTML are refused with `422`. What a browser can show without running anything is served inline: the raster images PNG, JPEG, GIF, WebP, AVIF, BMP and ICO, and the text types plain text, Markdown, CSV, TSV, JSON and YAML. Everything else, among it SVG, is served as an attachment. Every download, inline or not, carries `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox; default-src 'none'`.
 
-This page walks through uploading, rejecting disallowed files, downloading with security headers, replacing and listing versions, soft-deleting and restoring, and resolving asset links on read. Every answer shown is the one the service gives: a test sends every request and runs every command whose output is shown, against a real service, a real database and a real object store. A value in angle brackets, such as `<token>`, changes from one run to the next.
+This page walks through uploading, rejecting disallowed files, downloading with security headers, replacing and listing versions, renaming, soft-deleting and restoring, and resolving asset links on read. Every answer shown is the one the service gives: a test sends every request and runs every command whose output is shown, against a real service, a real database and a real object store. A value in angle brackets, such as `<token>`, changes from one run to the next. Some answers are shown with the fields that matter to their step: the service answers with the others as well.
 
 ## 1. Create a client, a collection and a document
 
@@ -105,9 +105,9 @@ bun run worker
 
 ## 2. Upload one or more assets
 
-An upload, and a replacement below, may take longer than the 30 s that other requests have: both have five minutes, since the body of an upload is the largest the service reads. One that takes longer is answered `503` with a `request-timeout` problem, and so is one whose body stops arriving for 30 s. An upload cut off while its body is still arriving writes nothing; one cut off while the service is already storing its files is written all the same. Read the list of assets before you send again one that was answered `503`.
+An upload, and a replacement below, may take longer than the 30 s that other requests have: both have five minutes, since the body of an upload is the largest the service reads. One that takes longer is answered `503` with a `request-timeout` problem. One whose body stops arriving gets no answer: the service waits 30 s for the rest and then closes the connection. Either way an upload cut off while its body is still arriving writes nothing; one cut off while the service is already storing its files is written all the same. Read the list of assets before you send again one that was answered `503`, or whose connection was closed.
 
-Upload files to `POST /v1/documents/{id}/assets` as `multipart/form-data`, using part names `file` or `files` (up to 20 files per request; each file at most `MAX_ASSET_BYTES`, 25 MiB by default). Even if the client declares `text/plain`, the service detects `image/svg+xml` from the bytes and immediately updates the document's `referenced` link state:
+Upload files to `POST /v1/documents/{id}/assets` as `multipart/form-data`, using part names `file` or `files` (up to 20 files per request; each file at most `MAX_ASSET_BYTES`, 25 MiB by default). Each part has to be a file with a file name: one made of plain text is refused with a `400` at `body.file`. Even if the client declares `text/plain`, the service detects `image/svg+xml` from the bytes and immediately updates the document's `referenced` link state:
 
 ```http
 POST /v1/documents/<doc.id>/assets
@@ -411,6 +411,27 @@ Authorization: Bearer <token>
 204 No Content
 ```
 
+Deleting it again is a `404`, since no live asset has that name any more. A document that is deleted already answers `204` again instead, as [Move, rename, delete and restore](lifecycle.md#7-delete-a-document) shows:
+
+```http
+DELETE /v1/documents/<doc.id>/assets/checkout-flow.svg
+Authorization: Bearer <token>
+```
+
+```http
+404 Not Found
+Content-Type: application/problem+json
+
+{
+  "type": "https://blueprint.example/problems/not-found",
+  "title": "Not found",
+  "status": 404,
+  "detail": "No asset exists at this path or identifier.",
+  "instance": "/v1/documents/<doc.id>/assets/checkout-flow.svg",
+  "request_id": "<gone.again.request.id>"
+}
+```
+
 A caller with `docs:delete` can list deleted assets with `include_deleted=true` (and optionally `only_deleted=true`):
 
 ```http
@@ -510,3 +531,68 @@ Content-Type: application/json
   }
 }
 ```
+
+## 7. Rename an asset
+
+`PATCH /v1/documents/{id}/assets/{name}` with a JSON body gives a live asset another name. The asset keeps its identifier, its checksum and its versions, and the document keeps its revision:
+
+```http
+PATCH /v1/documents/<doc.id>/assets/notes.txt
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{
+  "name": "payment-notes.txt"
+}
+```
+
+```http
+200 OK
+Location: /v1/documents/<doc.id>/assets/payment-notes.txt
+ETag: "<notes.id>-v1"
+Content-Type: application/json
+
+{
+  "asset": {
+    "id": "<notes.id>",
+    "name": "payment-notes.txt",
+    "content_type": "text/plain",
+    "size_bytes": 35,
+    "sha256": "<notes.sha256>",
+    "current_version": 1,
+    "referenced": false
+  }
+}
+```
+
+The old name is free from then on, and the old address answers `404`. A reference in the document to the asset by its old name is no longer resolved, so the reference in the document should be changed as well.
+
+The new name has to fit the type of the asset, and that is checked before anything else: an SVG keeps the extension `.svg`, and no other asset takes it; a text asset cannot take a binary extension, as `.png`, nor a binary asset a text one, as `.txt`. A name that breaks this is refused with a `422` that says so.
+
+A name that another live asset of the document has is refused with `409 Conflict`, and the answer says which asset has it. The archived flow cannot take back the name it had, since the new upload has it:
+
+```http
+PATCH /v1/documents/<doc.id>/assets/checkout-flow-archive.svg
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{
+  "name": "checkout-flow.svg"
+}
+```
+
+```http
+409 Conflict
+Content-Type: application/problem+json
+
+{
+  "type": "https://blueprint.example/problems/conflict",
+  "title": "Conflict",
+  "status": 409,
+  "detail": "An asset with this name exists: checkout-flow.svg. Use PATCH /v1/documents/<doc.id>/assets/checkout-flow.svg to replace it",
+  "instance": "/v1/documents/<doc.id>/assets/checkout-flow-archive.svg",
+  "request_id": "<taken.name.request.id>"
+}
+```
+
+`If-Match` is honoured, with the `ETag` of the asset: one that names another version is refused with `412`, as for every write.

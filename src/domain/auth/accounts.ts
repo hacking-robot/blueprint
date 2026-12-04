@@ -15,6 +15,8 @@ export interface PasswordVerifierOptions {
   now?: () => number
   /** The comparison to use. Tests substitute one they can count. */
   compare?: (password: string, stored: StoredPassword) => boolean
+  /** The hash an unknown name is checked against, made when the verifier is. Tests substitute one they can count. */
+  makeDecoy?: () => StoredPassword
 }
 
 /**
@@ -23,8 +25,9 @@ export interface PasswordVerifierOptions {
  * A password hash is slow on purpose, and Basic credentials travel with every
  * request (D-14), so a pair that verified once is remembered for a short time.
  * It is kept under a digest of the pair, never as the password itself. An
- * unknown name costs the same hashing time as a wrong password, so that the
- * time a request takes does not reveal which names exist.
+ * unknown name costs the same hashing time as a wrong password, from the first
+ * request of the process on, so that the time a request takes does not reveal
+ * which names exist.
  */
 export function createPasswordVerifier(
   accounts: readonly HumanAccount[],
@@ -36,7 +39,12 @@ export function createPasswordVerifier(
   const compare = options.compare ?? verifyPassword
   const byName = new Map(accounts.map((account) => [account.name, account.password]))
   const verified = new Map<string, number>()
-  let decoy: StoredPassword | undefined
+  // Made here, and not on the first request that needs it: that request would
+  // make a hash and then check against it, twice the work of a wrong password,
+  // and so would say, once in each process, that a name does not exist.
+  const decoy = (
+    options.makeDecoy ?? (() => parseStoredPassword(hashPassword('a password of no account')))
+  )()
 
   return (name, password) => {
     const digest = createHash('sha256').update(`${name}\u0000${password}`).digest('hex')
@@ -45,7 +53,6 @@ export function createPasswordVerifier(
 
     const stored = byName.get(name)
     if (stored === undefined) {
-      decoy ??= parseStoredPassword(hashPassword('a password of no account'))
       compare(password, decoy)
       return false
     }

@@ -6,6 +6,7 @@ import { CLIENT_NAME, CLIENT_NAME_MESSAGE, type Principal } from '../src/domain/
 import { isScope } from '../src/domain/auth/scopes'
 import { newId } from '../src/domain/ids'
 import { Problem } from '../src/domain/problems'
+import { parseScriptArgs } from '../src/scripts/arguments'
 import { createAuthService } from '../src/services/auth/service'
 import { createDatabase } from '../src/storage/db'
 
@@ -31,10 +32,11 @@ function loadConfigOrExit(): Config {
   }
 }
 
-const { values } = parseArgs({
-  options: { name: { type: 'string' }, scopes: { type: 'string' } },
-  strict: true,
-})
+const { values } = parseScriptArgs(
+  () =>
+    parseArgs({ options: { name: { type: 'string' }, scopes: { type: 'string' } }, strict: true }),
+  USAGE,
+)
 
 if (values.name === undefined || values.scopes === undefined) fail(USAGE)
 if (!CLIENT_NAME.test(values.name)) {

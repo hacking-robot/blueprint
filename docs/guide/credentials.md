@@ -2,7 +2,7 @@
 
 Every route under `/v1` but the OpenAPI document needs credentials. There are two kinds of caller, and the service tells them apart on every request: a **service client**, which is an application, an agent or a pipeline holding a token, and an **account of a person**. What a caller may do follows from its kind: an account may do everything, and a client only what its scopes say.
 
-This page shows how each kind is made and sent, what the seven scopes allow, and what the service answers when credentials or a scope are missing. Every answer shown is the one the service gives: a test sends every request and runs every command that has its output shown.
+This page shows how each kind is made and sent, what the seven scopes allow, and what the service answers when credentials or a scope are missing. Every answer shown is the one the service gives: a test sends every request and runs every command that has its output shown. Some answers are shown with the fields that matter to their step: the service answers with the others as well.
 
 ## 1. The two kinds of caller
 

@@ -2,7 +2,7 @@
 
 A document keeps its `id` for good. It can be renamed, moved to another folder or to another collection, deleted and brought back, and a link to it goes on working: every path it had still resolves to it, until another document takes that path. This page shows how a document is moved, what a deletion keeps, and how it is undone.
 
-Every answer shown is the one the service gives: a test sends every request and runs every command that has its output shown.
+Every answer shown is the one the service gives: a test sends every request and runs every command that has its output shown. Some answers are shown with the fields that matter to their step: the service answers with the others as well.
 
 ## 1. A client that may move and delete documents
 
@@ -366,7 +366,17 @@ Content-Type: application/problem+json
 }
 ```
 
-Deleting a document that is deleted already is not an error, and answers `204` again. `If-Match` is honoured as for every write: it names the revision the document had.
+Deleting a document that is deleted already is not an error, and answers `204` again, whatever `If-Match` names: the header is checked on a document that is there, as above, and not on one that is gone.
+
+```http
+DELETE /v1/documents/<shop.id>
+Authorization: Bearer <token>
+If-Match: "<shop.id>-r9"
+```
+
+```http
+204 No Content
+```
 
 ## 8. Bring it back
 
@@ -392,7 +402,7 @@ Content-Type: application/json
 }
 ```
 
-The request has no body. The document is at the revision it had when it was deleted, and it waits for the search index as a new document does. A document that is not deleted is answered as it is, and nothing is written.
+The request has no body. The document is at the revision it had when it was deleted. Its `index_status` is `pending` and a job is queued for its revision, as for a new document; but a document that was indexed before it was deleted is found by the search again at once, and only one that was never indexed waits for the worker. A document that is not deleted is answered as it is, and nothing is written.
 
 After the retention the document can no longer be restored, and the answer is a 409 that says when it was deleted. The setting `RETENTION_DELETED_DAYS` sets how long the retention is.
 

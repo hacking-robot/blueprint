@@ -1,16 +1,24 @@
 import { parseArgs } from 'node:util'
 import { DEFAULT_SCRYPT_COST, hashPassword, type ScryptCost } from '../src/domain/auth/passwords'
+import { parseScriptArgs } from '../src/scripts/arguments'
 
 // `bun run hash-password --name alice` prints an entry for AUTH_BASIC_USERS.
 // The password is read from the keyboard, or from the standard input when it is
 // piped. It is never taken from an argument, so that it stays out of the shell's history.
 
-const { values } = parseArgs({
-  options: {
-    name: { type: 'string', short: 'n' },
-    cost: { type: 'string', short: 'c', default: String(Math.log2(DEFAULT_SCRYPT_COST.N)) },
-  },
-})
+const USAGE =
+  'Usage: bun run hash-password [--name <name>] [--cost <the power of two scrypt works with, 10 to 22>]'
+
+const { values } = parseScriptArgs(
+  () =>
+    parseArgs({
+      options: {
+        name: { type: 'string', short: 'n' },
+        cost: { type: 'string', short: 'c', default: String(Math.log2(DEFAULT_SCRYPT_COST.N)) },
+      },
+    }),
+  USAGE,
+)
 
 const fail = (message: string): never => {
   console.error(message)

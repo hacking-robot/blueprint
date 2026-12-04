@@ -4,7 +4,7 @@ Every document has a header: the fields that say what it is, who owns it, where 
 
 A Markdown document carries its header in its file, as YAML between two lines of `---` at the very top. A document of another file type is given its header as JSON beside the file, as [Documents](documents.md) shows. This page shows the header of a Markdown file, field by field, and what the service does with it: it reads the header, refuses what breaks a rule, writes its own fields into the file and stores that.
 
-Every answer shown is the one the service gives: a test sends every request and runs every command that has its output shown.
+Every answer shown is the one the service gives: a test sends every request and runs every command that has its output shown. Some answers are shown with the fields that matter to their step: the service answers with the others as well.
 
 ## 1. A client and a collection
 

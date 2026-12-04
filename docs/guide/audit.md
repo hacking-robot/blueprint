@@ -2,7 +2,7 @@
 
 Every write makes an event: who did what, when, to which document, and what changed. Creating a collection, making a client, creating a document, replacing its file, changing its header, moving it, deleting it and bringing it back are all in the log, and so is a service client that tried to approve a document. A change of status is said from what and to what, and an approval names who approved and when. Administrators read the log with `GET /v1/audit`: by document, by client, by actor, by action and by time range.
 
-Every answer shown is the one the service gives: a test sends every request and runs every command that has its output shown, against a real service, a real database and a real object store. A value in angle brackets, such as `<token>`, changes from one run to the next.
+Every answer shown is the one the service gives: a test sends every request and runs every command that has its output shown, against a real service, a real database and a real object store. A value in angle brackets, such as `<token>`, changes from one run to the next. Some answers are shown with the fields that matter to their step: the service answers with the others as well.
 
 ## 1. A client that may read the log
 
@@ -494,4 +494,4 @@ Content-Type: application/problem+json
 }
 ```
 
-Also refused with `400`: a parameter the route does not read; an identifier of a document or of a client that is no UUID; an `action` that is not one of the eighteen, or an `actor` that is empty; a time outside the years `0001` to `9999` in UTC; a `limit` out of range; and a `cursor` that is not the `next_cursor` of an answer. A document, a client or an actor that does not exist is no error: the page is empty. A service client without the `admin` scope is answered `403`.
+Also refused with `400`: a parameter the route does not read; an identifier of a document or of a client that is no UUID; an `action` that is not one of the eighteen, or an `actor` that is empty; a time outside the years `0001` to `9999` in UTC; a `limit` out of range; and a `cursor` that is not the `next_cursor` of an answer of the audit, as one written by hand or the `next_cursor` of another listing. A document, a client or an actor that does not exist is no error: the page is empty. A service client without the `admin` scope is answered `403`.

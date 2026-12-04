@@ -4,7 +4,7 @@ A document is a file with a header, at a path inside a collection. The path star
 
 A Markdown document carries its header in its file, as YAML frontmatter between two lines of `---`. The service reads it, writes the fields it owns into it, and stores the file. A document of another file type is given its header as JSON beside the file, and its file is stored as it is.
 
-This page shows the four operations on documents. Every answer shown is the one the service gives: a test sends every request and runs every command that has its output shown.
+This page shows the four operations on documents. Every answer shown is the one the service gives: a test sends every request and runs every command that has its output shown. Some answers are shown with the fields that matter to their step: the service answers with the others as well.
 
 ## 1. A client that may write documents
 
@@ -306,9 +306,9 @@ The service refuses the path before it reads the header, so the answer is the sa
 What a path may hold is fixed, so that it can be written in a header, in a link, in a URL and in the `Location` header of an answer without anything to escape:
 
 - It has no leading slash, and is at most 1,024 characters.
-- Each part of it, between two slashes, is at most 200 characters, the extension of the file included, and holds ASCII letters, digits, `.`, `_` and `-`, starting with a letter or a digit. So there is no space in it, no dot file and no `..`, and no letter outside the Basic Latin block, as `é`.
+- Each part of it, between two slashes, is at most 200 characters, the extension of the file included, and holds ASCII letters, digits, `.`, `_` and `-`, starting with a letter or a digit. So there is no space in it, no dot file and no `..`, and no letter outside the Basic Latin block, as `é`. A capital letter is a letter: a folder may be called `Rollback-EU` and a file `Deploy-old.md`.
 - The first two parts are the address of a collection, `initiatives`, `applications` or `infrastructure`, then the slug of the collection.
-- The last part is the file, and it ends in an extension that names a type a document may have (section 7).
+- The last part is the file, and it ends in an extension that names a type a document may have (section 7), written in small letters: `.md` names a type and `.MD` does not.
 - Between the two there may be any number of folders, or none: `applications/checkout/architecture.md` and `applications/checkout/prd/v2/checkout.md` are both paths.
 
 A path that breaks a rule is refused as a request that does not match the API, and the answer says which part and why:
@@ -339,6 +339,39 @@ Content-Type: application/problem+json
     {
       "path": "body.path",
       "message": "has a segment that is not a name the service can keep: \"deploy checkout.md\". Use letters, digits, \".\", \"_\" and \"-\", starting with a letter or a digit"
+    }
+  ]
+}
+```
+
+The same answer comes for an extension in capital letters, since the extension is read as it stands:
+
+```http
+POST /v1/documents
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{
+  "path": "applications/checkout/runbooks/rollback.MD",
+  "content": "# Roll back checkout\n"
+}
+```
+
+```http
+400 Bad Request
+Content-Type: application/problem+json
+
+{
+  "type": "https://blueprint.example/problems/request-validation",
+  "title": "Request validation failed",
+  "status": 400,
+  "detail": "The request does not match the API schema.",
+  "instance": "/v1/documents",
+  "request_id": "<extension.request.id>",
+  "errors": [
+    {
+      "path": "body.path",
+      "message": "ends in \".MD\", which is not a file type a document may have. A document is one of: md, markdown, txt, csv, json, yaml, yml, pdf, docx, pptx, xlsx"
     }
   ]
 }

@@ -2,7 +2,7 @@
 
 Every write on a document makes a version: an immutable snapshot of its file and its header, with its number, its author, its time and an optional change note. A version is never changed, and nothing in it is lost when the document moves on. This page shows how a document is changed, how a client makes sure it does not write over a change it never saw, and how the versions are read and one of them written again.
 
-Every answer shown is the one the service gives: a test sends every request and runs every command that has its output shown.
+Every answer shown is the one the service gives: a test sends every request and runs every command that has its output shown. Some answers are shown with the fields that matter to their step: the service answers with the others as well.
 
 ## 1. A client that may write documents
 
@@ -174,7 +174,7 @@ revision: 2
 Run the pipeline, read the report, then sign off the release.
 ```
 
-The body is the text that was sent, byte for byte. For a document whose file is not Markdown, the header is sent again as JSON beside the file, as at the creation; a file that is not text travels only as `multipart/form-data`, with the parts `file`, `header` and `change_note`. Send the file as a part with a file name: a part that is plain text has its line endings changed by the platform that reads the request.
+The body is the text that was sent, byte for byte. For a document whose file is not Markdown, the header is sent again as JSON beside the file, as at the creation; a file that is not text travels only as `multipart/form-data`, with the parts `file`, `header` and `change_note`. Send the file as a part with a file name, as a file. A part made of plain text has no file name, and a browser, as the HTML standard tells it, changes the line endings of such a part to CR and LF, so the file would be stored with other bytes than it was written with.
 
 ## 5. A write that changes nothing
 
@@ -313,7 +313,7 @@ A patch that changes nothing is not an error: it answers with the document as it
 
 ## 8. The versions
 
-Every version is listed with its number, its author, its time, its change note, and the checksum and the size of its file. The newest comes first:
+Every version is listed with its number, its author, its time, its change note, the header it had, and the checksum and the size of its file. The newest comes first:
 
 ```http
 GET /v1/documents/<deploy.id>/versions

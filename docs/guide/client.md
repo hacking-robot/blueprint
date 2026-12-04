@@ -2,7 +2,7 @@
 
 Every operation of the API, with every path and query parameter, every body and every answer, is described in one OpenAPI document, which the service itself serves. From that document a generator writes the types of TypeScript, and a small library makes the calls with them: a path that does not exist, a parameter that is misspelt and a body of the wrong shape are then errors of the compiler, found before anything is sent.
 
-This page shows how, and walks through the smallest application that works with Blueprint. It publishes the Markdown files of a folder as documents of a collection, and finds them again. The application is in the repository, as `examples/publish`, and every file of it is shown here. Every answer and every output shown is the one the service gives: a test sends the request and runs every command that has its output shown.
+This page shows how, and walks through the smallest application that works with Blueprint. It publishes the Markdown files of a folder as documents of a collection, and finds them again. The application is in the repository, as `examples/publish`, and every file of it is shown here. Every answer and every output shown is the one the service gives: a test sends the request and runs every command that has its output shown. Some answers are shown with the fields that matter to their step: the service answers with the others as well.
 
 ## 1. The document
 
@@ -368,7 +368,7 @@ bun src/publish.ts search "nightly sweep"
 applications/checkout/handbook/2026-12.md  <score>
 ```
 
-A result is the document itself, as a read of it shows it, with its `score` and its `snippets`, the excerpts that hold what was looked for. [Search](search.md) says what a query may hold, how the highlights are asked for, and how a page of results is walked.
+A result is the document itself, as a read of it shows it, with its `score` and its `snippets`, the excerpts that hold what was looked for. [Search](search.md) says what a query may hold, how the excerpts of a result are chosen, and how a page of results is walked.
 
 And a path is resolved to the document, with its title and the state of its header:
 
@@ -409,7 +409,7 @@ The types come from the document, and the document says what is true of every re
 
 | Where | What the type says | What to do |
 |---|---|---|
-| The header of a document whose file is not Markdown, in `POST /v1/documents` and in `PUT /v1/documents/{id}/content` | `header` is `unknown`: the header has a field per kind of document, and the service checks it by its rules | Send the fields [the header](header.md) names. A document whose header breaks a rule is answered with a `422` that says which line and which field |
+| The header of a document whose file is not Markdown, in `POST /v1/documents` and in `PUT /v1/documents/{id}/content` | `header` is `unknown`: the header has a field per kind of document, and the service checks it by its rules | Send the fields [the header](header.md) names. A document whose header breaks a rule is answered with a `422` whose `errors` name the field and say what is wrong with it, as [Documents](documents.md#8-what-is-refused) shows |
 | A query parameter that is a boolean, as `count` of a listing | A string, `"true"` or `"false"`, since that is what a URL carries | Send the string |
 | A body of `multipart/form-data`, as an upload of an asset | A plain object with the fields of the form | Build a `FormData`, and give it as the body with `bodySerializer: (body) => body`; a cast is needed, since the type is the object |
 
@@ -417,4 +417,4 @@ A service client never approves a document, whatever it sends: that is a rule of
 
 ## Where to go from here
 
-The application writes Markdown only. [Documents](documents.md) shows a document of another file type, with its header as JSON, and what the service refuses. [Search](search.md) shows the syntax of a query, the highlights, and the filters a search shares with a listing. The reference of every operation is at `/docs` of the service, <http://localhost:3000/docs>.
+The application writes Markdown only. [Documents](documents.md) shows a document of another file type, with its header as JSON, and what the service refuses. [Search](search.md) shows the syntax of a query, the highlighted excerpts of a result, and the filters a search shares with a listing. The reference of every operation is at `/docs` of the service, <http://localhost:3000/docs>.
