@@ -328,6 +328,52 @@ Content-Type: application/json
 }
 ```
 
+A quote that is never closed is read as if it had closed the query. A query is never refused for its syntax, which has no error of its own: what is refused is a `q` with nothing in it, and what section 7 lists. So this asks for the same phrase:
+
+```http
+GET /v1/search?q=%22arrives+late
+Authorization: Bearer <token>
+```
+
+```http
+200 OK
+Content-Type: application/json
+
+{
+  "query": "\"arrives late",
+  "mode": "keyword",
+  "results": [
+    {
+      "document": {
+        "id": "<prd.id>",
+        "path": "applications/checkout/prd/reconciliation.md"
+      }
+    }
+  ],
+  "next_cursor": null,
+  "count": null
+}
+```
+
+A hyphen with no space around it does not exclude: it makes a hyphenated word. `arrives-late` asks for that word, which finds a document that has `arrives-late` in it and not one that says `arrives late`; the two words, or the phrase, find both. An exclusion has a space before its hyphen, as below:
+
+```http
+GET /v1/search?q=arrives-late
+Authorization: Bearer <token>
+```
+
+```http
+200 OK
+Content-Type: application/json
+
+{
+  "query": "arrives-late",
+  "mode": "keyword",
+  "results": [],
+  "next_cursor": null,
+  "count": null
+}
+```
 Excluding a word with `-`:
 
 ```http
@@ -359,6 +405,7 @@ An exclusion is asked of the whole document, not of one passage of it: a documen
 
 An exclusion belongs to the part of the query it is written in, where `or` divides the query, as PostgreSQL reads it: `reconciliation -fraud or suspense` asks for a document about reconciliation that does not say `fraud`, or any document about suspense. A document that says `suspense` and `fraud` is returned, since the exclusion is not asked of the second part.
 
+A query from which nothing is left to look for, as `-` alone, or English stopwords only, as `of the`, finds nothing.
 ## 4. Lifecycle and listing filters
 
 When neither `lifecycle` nor `status` is sent, search applies `lifecycle=active`, which selects `draft`, `in-review` and `approved` documents and hides `rejected`, `withdrawn`, `superseded` and `deprecated` ones.
@@ -641,6 +688,32 @@ Content-Type: application/problem+json
 }
 ```
 
+A search needs a `q` with something in it. One that is empty, or blank, is refused:
+
+```http
+GET /v1/search?q=
+Authorization: Bearer <token>
+```
+
+```http
+400 Bad Request
+Content-Type: application/problem+json
+
+{
+  "type": "https://blueprint.example/problems/request-validation",
+  "title": "Request validation failed",
+  "status": 400,
+  "detail": "The request does not match the API schema.",
+  "instance": "/v1/search",
+  "request_id": "<empty.request.id>",
+  "errors": [
+    {
+      "path": "query.q",
+      "message": "is empty"
+    }
+  ]
+}
+```
 A query may hold at most 40 terms, a phrase counted by its words and a term that repeats counted once:
 
 ```http

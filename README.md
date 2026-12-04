@@ -36,8 +36,10 @@ bun run hash-password --name alice
 
 The API takes the account entry from the environment: start it with
 `AUTH_BASIC_USERS='alice:scrypt$…' bun run dev`, or put the entry in a `.env`
-file, in the same single quotes. Without them the shell and Docker Compose
-read the `$` of the hash as variables, and the account gets another password.
+file as `AUTH_BASIC_USERS="alice:scrypt\$65536\$8…"`, in double quotes with a
+backslash before each `$`. Otherwise the shell, Docker Compose, or Bun, which
+reads that file for what it runs on the host, take the `$` of the hash for
+variables, and the account gets another password.
 `bun run compose:infra` starts only the database and the object store,
 and `bun run compose:down` removes the containers and keeps their volumes.
 
@@ -108,5 +110,5 @@ docs/              requirements, architecture, portal design, plan and task list
                    guide/ the developer guide; manual/ the user manual;
                    images/ the screenshots of this page
 Dockerfile         one image for every role
-compose.yaml       profiles "infra" and "app"
+compose.yaml       the stores without a profile; the migrations and the API under "app"
 ```

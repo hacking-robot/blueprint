@@ -334,7 +334,7 @@ The first document keeps its other former path, `applications/checkout/prd/recon
 
 ## 7. Delete a document
 
-Deleting is reversible for a while, and removes nothing at once. `DELETE` answers `204`, with no body:
+Deleting is reversible for a while, and removes nothing at once. `DELETE` answers `204`, with no body. `If-Match` may be sent, as here, and may be left out, as on every write: without it the document is deleted whatever revision it is at, and with one that names another revision nothing is deleted and the answer is the `412` of [a write that came too late](versions.md#6-a-write-that-came-too-late):
 
 ```http
 DELETE /v1/documents/<shop.id>
@@ -366,7 +366,7 @@ Content-Type: application/problem+json
 }
 ```
 
-Deleting a document that is deleted already is not an error, and answers `204` again, whatever `If-Match` names: the header is checked on a document that is there, as above, and not on one that is gone.
+Deleting a document that is deleted already is not an error, and answers `204` again, whatever `If-Match` names: the header is read on a document that is there, not on one that is gone.
 
 ```http
 DELETE /v1/documents/<shop.id>

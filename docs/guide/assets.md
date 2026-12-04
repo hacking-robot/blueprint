@@ -164,6 +164,72 @@ Content-Type: application/json
 }
 ```
 
+The file name of a part is the name of its asset. A name is a basename of ASCII letters, digits, `.`, `_` and `-`, starting with a letter or a digit, 200 characters at most: so there is no slash in it, no space, no dot file and no letter outside the Basic Latin block. A name is matched as it is written, capital letters included: `notes.txt`, `Notes.txt` and `NOTES.txt` are three assets, and a reference to `Notes.txt` does not find `notes.txt`. A part that is not a file, and a file name that breaks the rule, are each refused with a `400` at the part:
+
+```http
+POST /v1/documents/<doc.id>/assets
+Authorization: Bearer <token>
+Content-Type: multipart/form-data; boundary=bp-text
+
+--bp-text
+Content-Disposition: form-data; name="file"
+
+Payment reconciliation runs hourly.
+--bp-text--
+```
+
+```http
+400 Bad Request
+Content-Type: application/problem+json
+
+{
+  "type": "https://blueprint.example/problems/request-validation",
+  "title": "Request validation failed",
+  "status": 400,
+  "detail": "The request does not match the API schema.",
+  "instance": "/v1/documents/<doc.id>/assets",
+  "request_id": "<text.part.request.id>",
+  "errors": [
+    {
+      "path": "body.file",
+      "message": "must be a file, not text"
+    }
+  ]
+}
+```
+
+```http
+POST /v1/documents/<doc.id>/assets
+Authorization: Bearer <token>
+Content-Type: multipart/form-data; boundary=bp-name
+
+--bp-name
+Content-Disposition: form-data; name="file"; filename="payment notes.txt"
+Content-Type: text/plain
+
+Payment reconciliation runs hourly.
+--bp-name--
+```
+
+```http
+400 Bad Request
+Content-Type: application/problem+json
+
+{
+  "type": "https://blueprint.example/problems/request-validation",
+  "title": "Request validation failed",
+  "status": 400,
+  "detail": "The request does not match the API schema.",
+  "instance": "/v1/documents/<doc.id>/assets",
+  "request_id": "<bad.name.request.id>",
+  "errors": [
+    {
+      "path": "body.file",
+      "message": "\"payment notes.txt\" is not a valid asset name. Use a basename of letters, digits, \".\", \"_\" and \"-\", starting with a letter or a digit (no slashes or spaces)"
+    }
+  ]
+}
+```
 Disallowed content — such as HTML or an executable script — is rejected with `422`, even when disguised under a `.txt` filename:
 
 ```http
@@ -567,7 +633,37 @@ Content-Type: application/json
 
 The old name is free from then on, and the old address answers `404`. A reference in the document to the asset by its old name is no longer resolved, so the reference in the document should be changed as well.
 
-The new name has to fit the type of the asset, and that is checked before anything else: an SVG keeps the extension `.svg`, and no other asset takes it; a text asset cannot take a binary extension, as `.png`, nor a binary asset a text one, as `.txt`. A name that breaks this is refused with a `422` that says so.
+The new name has to fit the type of the asset, and a name that does not is refused with a `422` that says so: an SVG keeps the extension `.svg`, and no other asset takes it; a text asset cannot take a binary extension, as `.png`, nor a binary asset a text one, as `.txt`. That is checked before the name is looked up among the live assets of the document, so a name that is taken as well is answered `422`, not `409`. A name that breaks the rule of a name itself (section 2) is refused before either, with a `400` at `body.name`:
+
+```http
+PATCH /v1/documents/<doc.id>/assets/payment-notes.txt
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{
+  "name": "payment notes.txt"
+}
+```
+
+```http
+400 Bad Request
+Content-Type: application/problem+json
+
+{
+  "type": "https://blueprint.example/problems/request-validation",
+  "title": "Request validation failed",
+  "status": 400,
+  "detail": "The request does not match the API schema.",
+  "instance": "/v1/documents/<doc.id>/assets/payment-notes.txt",
+  "request_id": "<bad.new.name.request.id>",
+  "errors": [
+    {
+      "path": "body.name",
+      "message": "is not a valid asset name. Use a basename of letters, digits, \".\", \"_\" and \"-\", starting with a letter or a digit (no slashes or spaces)"
+    }
+  ]
+}
+```
 
 A name that another live asset of the document has is refused with `409 Conflict`, and the answer says which asset has it. The archived flow cannot take back the name it had, since the new upload has it:
 
@@ -595,4 +691,4 @@ Content-Type: application/problem+json
 }
 ```
 
-`If-Match` is honoured, with the `ETag` of the asset: one that names another version is refused with `412`, as for every write.
+`If-Match` is honoured, with the `ETag` of the asset, and is read before the new name is: one that names another version is refused with `412`, as for every write, whatever the new name would have answered.

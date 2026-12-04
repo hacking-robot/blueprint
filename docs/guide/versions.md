@@ -463,7 +463,7 @@ Content-Type: application/json
 }
 ```
 
-The document is at revision 4, with the text and the header of revision 1. The author of the new version is the client that reverted, and its time is now. Reverting to the current version changes nothing.
+The document is at revision 4, with the text and the header of revision 1, but for `revision` and `updated`, which say the new version and its time: so the checksum of its file is not that of version 1. The author of the new version is the client that reverted, and its time is now. Reverting to the current version changes nothing.
 
 ## 11. Only a person may approve
 

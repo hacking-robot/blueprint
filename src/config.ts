@@ -81,7 +81,7 @@ export interface Config {
   /** `/readyz` is not ready when a job due for a worker has waited longer than this (FR-O1). */
   queueMaxLagSeconds: number
   logLevel: 'trace' | 'debug' | 'info' | 'warn' | 'error' | 'fatal' | 'silent'
-  /** `pretty` is for the terminal (`bun run dev`); logs that are collected are `json`. */
+  /** `pretty` is for a service run on the host; logs that are collected are `json`, as the containers log. */
   logFormat: 'json' | 'pretty'
 }
 

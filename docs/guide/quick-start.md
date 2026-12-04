@@ -102,7 +102,7 @@ bun run hash-password --name alice
 alice:scrypt$65536$8$1$<salt>$<hash>
 ```
 
-Give the entry to the service in the environment and restart it: in a `.env` file of the repository, `AUTH_BASIC_USERS='alice:scrypt$…'`, or when the stack starts, `AUTH_BASIC_USERS='alice:scrypt$…' bun run dev`. Keep the entry in single quotes. Its hash contains `$`, which the shell and Docker Compose would otherwise read as variables, and the account would then take another password than the one you typed. One account per person: the account is what a document records as having approved it.
+Give the entry to the service in the environment and restart it: when the stack starts, `AUTH_BASIC_USERS='alice:scrypt$…' bun run dev`, or in a `.env` file of the repository, as `AUTH_BASIC_USERS="alice:scrypt\$65536\$8…"`, in double quotes with a backslash before each `$`. The hash contains `$`, which a reader would otherwise take for the start of a variable, and the account would then take another password than the one you typed. Single quotes keep it as written in the shell, and in a `.env` file as Docker Compose reads it. But Bun reads a `.env` file of the repository as well, for every command it runs on the host, and takes `$` for a variable even inside single quotes: the form with the backslashes is the one both read as written. One account per person: the account is what a document records as having approved it.
 
 ## 5. Call the API as the account
 

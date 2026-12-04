@@ -34,7 +34,7 @@ bun run create-client --name links-bot --scopes docs:read,docs:write,docs:delete
 }
 ```
 
-Create a collection, a target guide, and a PRD that links to the guide, to an external URL, to a local heading fragment, to a missing file, and that shows an image of its own:
+Create a collection, a target guide, and a PRD that links to the guide, to an external URL, to a local heading fragment, to a missing file, and that shows an image of its own and links to a text file of its own:
 
 ```http
 POST /v1/collections
@@ -100,7 +100,7 @@ Content-Type: application/json
 
 {
   "path": "applications/checkout/prd/checkout-v2.md",
-  "content": "---\ntitle: \"Checkout v2\"\ntype: prd\ncollection: applications/checkout\nowners: [payments-platform]\nprd:\n  priority: P1\n---\n\n# Overview\n\nSee [the outbox guide](../guides/outbox.md#decision), [the spec](https://example.com/spec), [overview](#overview), and [missing](./missing.md).\n\n![Checkout flow](checkout-flow.svg)\n"
+  "content": "---\ntitle: \"Checkout v2\"\ntype: prd\ncollection: applications/checkout\nowners: [payments-platform]\nprd:\n  priority: P1\n---\n\n# Overview\n\nSee [the outbox guide](../guides/outbox.md#decision), [the spec](https://example.com/spec), [overview](#overview), and [missing](./missing.md).\n\n![Checkout flow](checkout-flow.svg)\n\nThe details are in [the notes](notes.txt).\n"
 }
 ```
 
@@ -120,7 +120,7 @@ Content-Type: application/json
 }
 ```
 
-The image is an asset of the document. Upload it before the document is indexed; [Assets](assets.md#2-upload-one-or-more-assets) says more on an upload:
+The image and the text file are assets of the document. Upload them before the document is indexed; [Assets](assets.md#2-upload-one-or-more-assets) says more on an upload:
 
 ```http
 POST /v1/documents/<prd.id>/assets
@@ -155,7 +155,41 @@ Content-Type: application/json
 }
 ```
 
-The asset is not `referenced` yet: the links of a document are read when it is indexed, and it will be from then on.
+And the text file:
+
+```http
+POST /v1/documents/<prd.id>/assets
+Authorization: Bearer <token>
+Content-Type: multipart/form-data; boundary=bp-notes
+
+--bp-notes
+Content-Disposition: form-data; name="file"; filename="notes.txt"
+Content-Type: text/plain
+
+Payment reconciliation runs hourly.
+--bp-notes--
+```
+
+```http
+201 Created
+Location: /v1/documents/<prd.id>/assets/notes.txt
+ETag: "<notes.id>-v1"
+Content-Type: application/json
+
+{
+  "assets": [
+    {
+      "id": "<notes.id>",
+      "name": "notes.txt",
+      "content_type": "text/plain",
+      "size_bytes": 35,
+      "current_version": 1,
+      "referenced": false
+    }
+  ]
+}
+```
+The assets are not `referenced` yet: the links of a document are read when it is indexed, and they will be from then on.
 
 ## 2. Before indexing
 
@@ -192,7 +226,7 @@ bun run worker
 
 ## 3. Listing outgoing links
 
-Once indexed, `GET /v1/documents/{id}/links` returns every reference in file order with its byte offsets, 1-based line and column, and live resolution state. A reference to a document has its `resolved_document_` fields filled. A reference to a file of the document, as the image, has `resolved_asset_id` and `resolved_asset_name` filled, and `resolved_url` is the address of the asset. External, fragment and unresolved links have `null` in all of them:
+Once indexed, `GET /v1/documents/{id}/links` returns every reference in file order with its byte offsets, 1-based line and column, and live resolution state. A reference to a document has its `resolved_document_` fields filled. A reference to a file of the document, in an image or in a link, as the last two here, has `resolved_asset_id` and `resolved_asset_name` filled, and `resolved_url` is the address of the asset. External, fragment and unresolved links have `null` in all of them:
 
 ```http
 GET /v1/documents/<prd.id>/links
@@ -299,12 +333,30 @@ Cache-Control: private, no-cache
       "end_offset": "<image.end>",
       "line": "<image.line>",
       "column": "<image.column>"
+    },
+    {
+      "ord": 6,
+      "kind": "link",
+      "raw_target": "notes.txt",
+      "target": "notes.txt",
+      "target_kind": "path",
+      "fragment": null,
+      "resolved_document_id": null,
+      "resolved_document_path": null,
+      "resolved_document_title": null,
+      "resolved_asset_id": "<notes.id>",
+      "resolved_asset_name": "notes.txt",
+      "resolved_url": "http://localhost:3000/v1/documents/<prd.id>/assets/notes.txt",
+      "start_offset": "<link6.start>",
+      "end_offset": "<link6.end>",
+      "line": "<link6.line>",
+      "column": "<link6.column>"
     }
   ]
 }
 ```
 
-The image is resolved to the asset of that name among the assets of the document that are not deleted. While the asset is deleted, or when it has another name, the reference is left as it was written and these fields are `null`; a restored asset resolves it again, without a new indexing.
+Each is resolved to the asset of that name among the assets of the document that are not deleted. While the asset is deleted, or when it has another name, the reference is left as it was written and these fields are `null`; a restored asset resolves it again, without a new indexing.
 
 ## 4. Original vs resolved content
 
@@ -338,9 +390,11 @@ revision: 1
 See [the outbox guide](../guides/outbox.md#decision), [the spec](https://example.com/spec), [overview](#overview), and [missing](./missing.md).
 
 ![Checkout flow](checkout-flow.svg)
+
+The details are in [the notes](notes.txt).
 ```
 
-With `?links=resolved`, the resolved document link and the resolved image are rewritten to the address each was resolved to; the header, prose, external link, fragment link and unresolved link are untouched:
+With `?links=resolved`, the resolved document link, the image and the link to the text file are rewritten to the address each was resolved to; the header, prose, external link, fragment link and unresolved link are untouched:
 
 ```http
 GET /v1/documents/<prd.id>/content?links=resolved
@@ -370,7 +424,11 @@ revision: 1
 See [the outbox guide](http://localhost:3000/v1/documents/<target.id>#decision), [the spec](https://example.com/spec), [overview](#overview), and [missing](./missing.md).
 
 ![Checkout flow](http://localhost:3000/v1/documents/<prd.id>/assets/checkout-flow.svg)
+
+The details are in [the notes](http://localhost:3000/v1/documents/<prd.id>/assets/notes.txt).
 ```
+
+The address a link is rewritten to starts with `PUBLIC_BASE_URL`, the address by which others reach the service: `http://localhost:3000` on the stack of `bun run dev`. A service that runs behind another address is given that one, or its rewritten links point where nobody reaches it.
 
 ## 5. Soft-deleted targets stop resolving immediately
 
@@ -413,9 +471,11 @@ revision: 1
 See [the outbox guide](../guides/outbox.md#decision), [the spec](https://example.com/spec), [overview](#overview), and [missing](./missing.md).
 
 ![Checkout flow](http://localhost:3000/v1/documents/<prd.id>/assets/checkout-flow.svg)
+
+The details are in [the notes](http://localhost:3000/v1/documents/<prd.id>/assets/notes.txt).
 ```
 
-The image is resolved as before: its asset is not deleted.
+The image and the link to the notes are resolved as before: their assets are not deleted.
 
 ## 6. Invalid `links` parameter
 
