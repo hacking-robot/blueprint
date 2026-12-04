@@ -862,6 +862,38 @@ describe('the writes on a document against PostgreSQL and the object store', () 
     expect(kept.header.authors).toEqual(['david'])
   })
 
+  test('a header whose list of authors is empty names no author, on every write', async () => {
+    // Found while the page on the header of the guide was written (R1.D3): the
+    // header module compared the file's `authors: []` with the authors the
+    // service had filled in, so every write of such a file was a 500.
+    // The document was created with a header that names no authors at all.
+    const filled = await create('authors-empty', markdown('One.'))
+    expect(filled.header.authors).toEqual(['alice'])
+    const second = await put(
+      filled.id,
+      { content: markdown('Two.', { header: 'authors: []' }) },
+      { by: asBob() },
+    )
+    expect(second.status, await second.clone().text()).toBe(200)
+    const replaced = await documentOf(second)
+    expect(replaced.revision).toBe(2)
+    expect(replaced.header.authors).toEqual(['alice', 'bob'])
+    // The line stays as its author wrote it.
+    expect(authoredHeaderLines(decode(await storedBytes(replaced.sha256)))).toContain('authors: []')
+    // And once more over the file that holds the empty list.
+    const third = await put(filled.id, { content: markdown('Three.', { header: 'authors: []' }) })
+    expect(third.status, await third.clone().text()).toBe(200)
+    const again = await documentOf(third)
+    expect(again.revision).toBe(3)
+    expect(again.header.authors).toEqual(['alice', 'bob'])
+    // Created with the empty list: the list names no author, and the creator is one.
+    const empty = await create(
+      'authors-empty-at-creation',
+      markdown('One.', { header: 'authors: []' }),
+    )
+    expect(empty.header.authors).toEqual(['alice'])
+  })
+
   test('the file of a document whose type is read from its bytes is read again on a replacement', async () => {
     const pdf = {
       path: 'applications/checkout/slides/deck.pdf',

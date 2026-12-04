@@ -367,6 +367,27 @@ describe('stamping the service fields into a file', () => {
     expect(writtenHeaderOf(result.content).split('\n').slice(-5)).toEqual(stamped)
   })
 
+  test('keeps a line of authors that is empty, which names no author, and reads the file back as the header that was meant', async () => {
+    // Found while the page on the header of the guide was written (R1.D3). The validator
+    // fills the authors in when a header names none or an empty list, and the check that
+    // the file reads back took the empty list for the authors: every such write was
+    // refused as a fault of the module, and answered 500.
+    const text = MINIMAL_DOCUMENT.replace(
+      'owners: [payments-platform]\n',
+      'owners: [payments-platform]\nauthors: []\n',
+    )
+    const result = await accepted(text)
+    expect(result.header.authors).toEqual(['david'])
+    // The line stays as its author wrote it; the service writes only its own fields.
+    expect(writtenHeaderOf(result.content)).toContain('authors: []')
+    // The same on a write that changes a document which exists, whose authors are kept.
+    const stored = storedOf(decode(result.bytes))
+    const changed = await accepted(text.replace('read its report.', 'read its report twice.'), {
+      stored,
+    })
+    expect(changed.header.authors).toEqual(['david'])
+  })
+
   test('gives the body back byte for byte', async () => {
     const result = await accepted(MINIMAL_DOCUMENT)
     expect(afterHeaderBytes(result.bytes, result.content)).toEqual(

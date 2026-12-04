@@ -110,7 +110,7 @@ Content-Type: application/json
 }
 ```
 
-The answer has the other fields of a document too; only some are shown here. What matters on this page is the `ETag`: it names the revision the answer describes, `"<id>-r<revision>"`.
+The answer has the other fields of a document too; only some are shown here. What matters on this page is the `ETag`: it names the revision the answer describes, `"<id>-r<revision>"`. It comes with quotes around it, and it may be written from the identifier of a document and the number of a revision: the service takes `If-Match` with the one it gave, read from an answer, and one written so, with the quotes or without. Reading it is still the way that cannot be wrong, since it names the revision that is current at that moment. A weak `ETag` (`W/"…"`) never matches, and is answered `412`.
 
 ## 4. Replace the content
 
@@ -144,7 +144,7 @@ Content-Type: application/json
 }
 ```
 
-The document is at revision 2. The new version has the file that was sent, and the change note, which is kept with the version and shown in its list. The note may be left out; when it is sent it is text of 1 to 500 characters. Reading the content shows the new file, with the fields the service owns written into its header:
+The document is at revision 2. The new version has the file that was sent, and the change note, which is kept with the version and shown in its list. The note may be left out; when it is sent it is text of 1 to 500 characters. It is the one thing in the list of versions that says what a write was for, so a pipeline does well to write in it what it wrote and from where, as [the application of the guide](client.md) does with `Published from the handbook`. Reading the content shows the new file, with the fields the service owns written into its header:
 
 ```http
 GET /v1/documents/<deploy.id>/content
@@ -500,7 +500,7 @@ Content-Type: application/problem+json
 }
 ```
 
-A document that is approved stays approved whatever a service client writes to it. That is not an approval: an approval is setting the status, which only an account of a person can do.
+A service client can never move a document **to** `approved`: not by a creation, a replacement, a change of its header or a revert. It can move a document **away** from it with any write. A file that says `approved`, as the document already does, is accepted and the approval stays. That is not an approval: an approval is setting the status, which only an account of a person can do. But a file that says another status, or none, makes the document a draft or that status again. So a pipeline publishes the file as it read it from the service, which carries the status the document has. [Credentials and scopes](credentials.md) shows each case.
 
 ## Where to go from here
 

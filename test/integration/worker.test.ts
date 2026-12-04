@@ -2488,6 +2488,71 @@ describe('the script that empties the queue once', () => {
     })
     expect(await stateOf(doc.id)).toEqual({ index_status: 'pending', indexed_revision: null })
   }, 60_000)
+
+  /**
+   * The script as a shell runs it, against `databaseUrl`, with what a test
+   * preloads into it (a path in the repository: Bun looks a preload up by its
+   * absolute path, not from the working directory).
+   */
+  function runScript(databaseUrl: string, preload = '') {
+    return Bun.spawn(
+      preload === ''
+        ? [process.execPath, 'scripts/worker.ts']
+        : [process.execPath, '--preload', join(REPOSITORY, preload), 'scripts/worker.ts'],
+      {
+        cwd: REPOSITORY,
+        env: {
+          NODE_ENV: 'test',
+          DATABASE_URL: databaseUrl,
+          S3_ENDPOINT: store.endpoint,
+          S3_REGION: LOCAL_S3_REGION,
+          S3_BUCKET: BUCKET,
+          S3_ACCESS_KEY_ID: LOCAL_S3_CREDENTIALS.accessKeyId,
+          S3_SECRET_ACCESS_KEY: LOCAL_S3_CREDENTIALS.secretAccessKey,
+        },
+        stdout: 'pipe',
+        stderr: 'pipe',
+      },
+    )
+  }
+
+  test('a run that ends says what became of the jobs, and nothing else', async () => {
+    // Before R1.D3 every run said on stderr that its pool did not close: a
+    // pool that closed was read as one that did not, since both settle with
+    // nothing. The line of the jobs was right, and the warning was false.
+    const doc = await createMarkdown(
+      'applications/checkout/prd/worker-script-run.md',
+      'Worker script run',
+      '# Script\n\nText.',
+    )
+    const child = runScript(container.getConnectionUri())
+    try {
+      expect(await within(60_000, child.exited)).toBe(0)
+    } finally {
+      if (child.exitCode === null) child.kill('SIGKILL')
+    }
+    expect(await new Response(child.stdout).text()).toBe('1 job: 1 done.\n')
+    expect(await new Response(child.stderr).text()).toBe('')
+    expect(await stateOf(doc.id)).toEqual({ index_status: 'indexed', indexed_revision: 1 })
+  }, 90_000)
+
+  test('a pool that does not end is not waited for past the grace: the script says so, and ends with the code 1', async () => {
+    // What is preloaded makes the end of the pool never settle, as the end of
+    // a pool whose last connection never came back.
+    const child = runScript(container.getConnectionUri(), 'test/helpers/pool-that-never-ends.ts')
+    try {
+      // The grace is of eight seconds. Before R1.D3 the script said so, and
+      // then stayed for as long as the socket did: a one-off container never
+      // ended.
+      expect(await within(30_000, child.exited)).toBe(1)
+    } finally {
+      if (child.exitCode === null) child.kill('SIGKILL')
+    }
+    expect(await new Response(child.stdout).text()).toBe('No job was due.\n')
+    expect(await new Response(child.stderr).text()).toBe(
+      'The connection pool did not close: the store does not answer what it was asked\n',
+    )
+  }, 60_000)
 })
 
 describe('the script that empties the queue once, and a store that stays silent', () => {

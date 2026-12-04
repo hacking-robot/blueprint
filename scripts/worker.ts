@@ -44,14 +44,19 @@ function fail(message: string): never {
   process.exit(1)
 }
 
-/** `work` as it settles, or `undefined` when it has not settled within `ms`. */
-async function settledWithin<T>(ms: number, work: Promise<T>): Promise<T | undefined> {
+/**
+ * Whether `work` ended within `ms`. What it ended with is not read: the pool
+ * closes with nothing, which is also what a wait that is over settles with, so
+ * before R1.D3 every run was read as one whose pool did not close. A rejection
+ * is thrown, as the work's own.
+ */
+async function endsWithin(ms: number, work: Promise<unknown>): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     return await Promise.race([
-      work,
-      new Promise<undefined>((resolve) => {
-        timer = setTimeout(() => resolve(undefined), ms)
+      work.then(() => true),
+      new Promise<false>((resolve) => {
+        timer = setTimeout(() => resolve(false), ms)
       }),
     ])
   } finally {
@@ -117,11 +122,16 @@ const worker = createWorker({
   ...(backoff === undefined ? {} : { backoff: () => backoff as number }),
 })
 
-/** Ends what the script keeps open, and waits for none of it past a store that does not answer. */
+/**
+ * Ends what the script keeps open, and waits for none of it past a store that
+ * does not answer: the script then says so and ends with the code 1. It has to
+ * end itself, for the socket of the store keeps the process alive for as long
+ * as the store stays silent.
+ */
 async function close(): Promise<void> {
   derive.end()
-  if ((await settledWithin(STOP_GRACE_MS, database.close())) === undefined) {
-    console.error('The connection pool did not close: the store does not answer what it was asked')
+  if (!(await endsWithin(STOP_GRACE_MS, database.close()))) {
+    fail('The connection pool did not close: the store does not answer what it was asked')
   }
 }
 

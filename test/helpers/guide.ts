@@ -25,9 +25,19 @@
  *   a request it is replaced by that value. A name that is met again must
  *   match the value remembered, so that an identifier shown in two places is
  *   the same in both. In a JSON answer it must be the whole value of its
- *   field, and a number it stands for is not remembered.
+ *   field, and a number it stands for is not remembered. Inside a longer
+ *   string of a JSON answer, `<name>` is replaced by the value remembered
+ *   under its name, as the identifier of a document inside the `detail` of a
+ *   412; a name that no answer gave is text, as `<mark>` is in a snippet.
  * - `<!-- check: { "stdin": "…" } -->` right before a command is what is typed
- *   on its standard input. It is a comment, so GitHub does not show it.
+ *   on its standard input. It is a comment, so GitHub does not show it. The
+ *   same comment may say where the reader runs the command, as
+ *   `{ "cwd": "examples/publish" }` for a project of its own in the
+ *   repository, and how a command that fails must end, as `{ "exitCode": 1 }`.
+ *   Without it a command must end with 0.
+ * - A block whose information string names a file, as ```` ```ts path=src/x.ts ````,
+ *   shows that file whole. The check does not run it; a test holds it equal to
+ *   the file of the repository (`filesShown`).
  *
  * The answers come from the service itself: whoever runs the check supplies
  * the two things a page needs, a way to run a command and a way to send a
@@ -39,6 +49,8 @@ export interface GuideCommand {
   readonly command: string
   /** What is typed on the standard input. */
   readonly stdin?: string
+  /** Where to run it, under the root of the repository: a project of its own there. */
+  readonly cwd?: string
 }
 
 export interface GuideRequest {
@@ -68,12 +80,39 @@ export interface GuideHandlers {
 }
 
 interface Block {
+  /** The first word of the information string, which is the language of the block. */
   readonly info: string
+  /** The information string as written after the fence. */
+  readonly rest: string
   readonly code: string
   /** The line of the file on which the block starts, counted from 1. */
   readonly line: number
   /** The text between this block and the one before it. */
   readonly before: string
+}
+
+/** A file a page shows whole: a block whose information string names a language and the path of the file. */
+const SHOWN_FILE = /^\S+\s+path=(\S+)$/
+
+export interface ShownFile {
+  readonly path: string
+  readonly code: string
+  /** The line of the page on which the block starts, counted from 1. */
+  readonly line: number
+}
+
+/**
+ * The files a page shows whole, as ```` ```ts path=examples/publish/src/client.ts ````
+ * does. A test holds each equal to the file it names, so that the page and
+ * the file cannot differ.
+ */
+export function filesShown(text: string): ShownFile[] {
+  const shown: ShownFile[] = []
+  for (const block of blocksOf(text, () => {})) {
+    const path = SHOWN_FILE.exec(block.rest)?.[1]
+    if (path !== undefined) shown.push({ path, code: block.code, line: block.line })
+  }
+  return shown
 }
 
 /** A line that opens a code block: at most three spaces in, then three or more backticks or tildes. */
@@ -217,6 +256,8 @@ async function checkCommand(
   const line = command.code.trim()
   if (line.includes('\n')) return say(command.line, 'several commands with one output')
   let stdin = ''
+  let cwd: string | undefined
+  let exitCode = 0
   for (const directive of command.before.matchAll(DIRECTIVE)) {
     let parsed: unknown
     try {
@@ -227,21 +268,22 @@ async function checkCommand(
         `the check directive before the command is not JSON: ${(error as Error).message}`,
       )
     }
-    if (
-      typeof parsed === 'object' &&
-      parsed !== null &&
-      'stdin' in parsed &&
-      typeof parsed.stdin === 'string'
-    ) {
-      stdin += parsed.stdin
-    }
+    if (typeof parsed !== 'object' || parsed === null) continue
+    if ('stdin' in parsed && typeof parsed.stdin === 'string') stdin += parsed.stdin
+    if ('cwd' in parsed && typeof parsed.cwd === 'string') cwd = parsed.cwd
+    if ('exitCode' in parsed && typeof parsed.exitCode === 'number') exitCode = parsed.exitCode
   }
   const substituted = replacePlaceholders(line, values)
   if (substituted === undefined)
     return say(command.line, 'a value is asked for that no output gave yet')
-  const got = await handlers.command({ command: substituted, ...(stdin === '' ? {} : { stdin }) })
-  if (got.exitCode !== 0) {
-    say(command.line, `the command ends with ${got.exitCode}: ${got.output.slice(0, 200)}`)
+  const got = await handlers.command({
+    command: substituted,
+    ...(stdin === '' ? {} : { stdin }),
+    ...(cwd === undefined ? {} : { cwd }),
+  })
+  if (got.exitCode !== exitCode) {
+    const wanted = exitCode === 0 ? '' : `, not ${exitCode}`
+    say(command.line, `the command ends with ${got.exitCode}${wanted}: ${got.output.slice(0, 200)}`)
     return
   }
   const expectedLines = output.code.replace(/\n$/, '').split('\n')
@@ -330,6 +372,7 @@ function blocksOf(text: string, say: (line: number, message: string) => void): B
     const indent = line.length - line.trimStart().length
     blocks.push({
       info,
+      rest: rest.trim(),
       code: `${content.map((each) => each.slice(indent)).join('\n')}\n`,
       line: index + 1,
       before: before.join('\n'),
@@ -356,6 +399,15 @@ function replacePlaceholders(
     result = result.replace(match[0], () => value)
   }
   return result
+}
+
+/**
+ * The text with each `<name>` that a value was remembered under replaced by
+ * that value. A name that no answer gave stays as written: `<mark>` is the
+ * text of a snippet of a search, and not a value.
+ */
+function fillPlaceholders(text: string, values: ReadonlyMap<string, string>): string {
+  return text.replace(PLACEHOLDER, (whole, name: string) => values.get(name) ?? whole)
 }
 
 /** Whether a line of the guide is the line that was got, `<name>` matching anything. */
@@ -391,7 +443,10 @@ function matchesJson(
         ? []
         : [`${where}: "${actual}", which is not the value of <${name}>`]
     }
-    return expected === actual ? [] : [`${where}: "${actual}", not "${expected}"`]
+    // A value remembered before may stand inside a longer string, as the ETag of a document inside the detail of a 412.
+    return fillPlaceholders(expected, values) === actual
+      ? []
+      : [`${where}: "${actual}", not "${expected}"`]
   }
   if (Array.isArray(expected)) {
     if (!Array.isArray(actual)) return [`${where}: not a list`]

@@ -303,6 +303,47 @@ Content-Type: application/problem+json
 
 The service refuses the path before it reads the header, so the answer is the same whatever the file holds.
 
+What a path may hold is fixed, so that it can be written in a header, in a link, in a URL and in the `Location` header of an answer without anything to escape:
+
+- It has no leading slash, and is at most 1,024 characters.
+- Each part of it, between two slashes, is at most 200 characters, and holds letters, digits, `.`, `_` and `-`, starting with a letter or a digit. So there is no space in it, no dot file and no `..`.
+- The first two parts are the address of a collection, `initiatives`, `applications` or `infrastructure`, then the slug of the collection.
+- The last part is the file, and it ends in an extension that names a type a document may have (section 7).
+- Between the two there may be any number of folders, or none: `applications/checkout/architecture.md` and `applications/checkout/prd/v2/checkout.md` are both paths.
+
+A path that breaks a rule is refused as a request that does not match the API, and the answer says which part and why:
+
+```http
+POST /v1/documents
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{
+  "path": "applications/checkout/runbooks/deploy checkout.md",
+  "content": "# Deploy checkout\n"
+}
+```
+
+```http
+400 Bad Request
+Content-Type: application/problem+json
+
+{
+  "type": "https://blueprint.example/problems/request-validation",
+  "title": "Request validation failed",
+  "status": 400,
+  "detail": "The request does not match the API schema.",
+  "instance": "/v1/documents",
+  "request_id": "<path.request.id>",
+  "errors": [
+    {
+      "path": "body.path",
+      "message": "has a segment that is not a name the service can keep: \"deploy checkout.md\". Use letters, digits, \".\", \"_\" and \"-\", starting with a letter or a digit"
+    }
+  ]
+}
+```
+
 ## 7. A document whose file is not Markdown
 
 A file of another type holds no header, so the document is given its header as JSON. The file types a document may have are `md` and `markdown`, the text types `txt`, `csv`, `json`, `yaml` and `yml`, and `pdf`, `docx`, `pptx` and `xlsx`. A text file can travel as JSON:
@@ -318,7 +359,6 @@ Content-Type: application/json
   "header": {
     "title": "Reconciliation report of 2026-11-28",
     "type": "runbook",
-    "collection": "applications/checkout",
     "owners": ["payments-platform"],
     "runbook": {}
   }
@@ -341,6 +381,8 @@ Content-Type: application/json
   "warnings": []
 }
 ```
+
+The header has the fields of one in a file, under the same rules, and this one is the shortest that passes: a title, a type, the owners and the block of the type, which is there even when it is empty. An issue in it has no line and column, so the answer names the field alone. The collection is not named: the path of the document places it there, and the answer gives it. A header may name the collection, and then it must be the one the path names; one that names another is refused with a `422` that says so.
 
 The answer has the fields of the one in section 3, with `text/csv` as its type and no warning; only some of them are shown. The file comes back as it was sent, with the type of its path:
 

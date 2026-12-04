@@ -593,6 +593,29 @@ describe('documents against PostgreSQL and the object store', () => {
     })
   })
 
+  test('a header whose list of authors is empty is created over HTTP as one that names none', async () => {
+    // Found while the page on the header of the guide was written (R1.D3): the
+    // header module refused its own write, since the file reads `authors: []`
+    // and the header it meant holds the authors of the document, and the answer was a 500.
+    // The write after it is held with the other writes (document-writes.test.ts).
+    const created = await post(
+      app,
+      { path: pathOf('no-authors'), content: markdown('A runbook.', { header: 'authors: []' }) },
+      asAlice(),
+    )
+    const text = await created.text()
+    expect(created.status, text).toBe(201)
+    const { document } = JSON.parse(text) as {
+      document: { id: string; header: { authors: string[] } }
+    }
+    expect(document.header.authors).toEqual(['alice'])
+    const content = await app.request(`/v1/documents/${document.id}/content`, {
+      headers: asAlice(),
+    })
+    // The line stays as its author wrote it.
+    expect(await content.text()).toContain('authors: []')
+  })
+
   test('warns about a document the header refers to that does not exist, and stops warning once it does', async () => {
     const referring = `related:\n  - /applications/checkout/prd/late.md`
     const first = await documents.create(

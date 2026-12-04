@@ -46,12 +46,16 @@ and `bun run compose:down` removes the containers and keeps their volumes.
 - [The developer guide](docs/guide/index.md) is for those who build on the API
   or on MCP. It starts with the [quick start](docs/guide/quick-start.md), from
   an empty checkout to the first calls, and has pages on
+  [credentials and scopes](docs/guide/credentials.md),
   [collections](docs/guide/collections.md), [documents](docs/guide/documents.md),
+  [the header](docs/guide/header.md),
   [versions](docs/guide/versions.md), [listing](docs/guide/listing.md),
   [search](docs/guide/search.md), [links](docs/guide/links.md),
   [assets](docs/guide/assets.md), [lifecycle](docs/guide/lifecycle.md),
-  [jobs](docs/guide/jobs.md), [templates](docs/guide/templates.md) and
-  [the audit log](docs/guide/audit.md).
+  [jobs](docs/guide/jobs.md), [templates](docs/guide/templates.md),
+  [the audit log](docs/guide/audit.md), [errors](docs/guide/errors.md) and
+  [a typed client](docs/guide/client.md), with the smallest application that
+  works with the API, in `examples/publish`.
 - [The user manual](docs/manual/index.md) is for the people who use the portal.
   It is written with the portal, screen by screen.
 - The API reference describes every operation with an example of a request and
@@ -65,7 +69,8 @@ and `bun run compose:down` removes the containers and keeps their volumes.
 </picture>
 
 The guide's examples are checked with the code: a test sends every request of
-the guide to the service and runs every command whose output is shown.
+the guide to the service, runs every command whose output is shown, and holds
+every file the guide shows whole equal to the file in the repository.
 
 ## Check it
 
@@ -88,12 +93,15 @@ src/
   domain/          types, errors; auth/ with scopes, password hashes and tokens
   services/        auth/ (service clients and tokens), collection/ (collections),
                    document/ (documents), asset/ (assets), job/ (jobs),
-                   search/ (search); templates and audit follow
+                   search/ (search), audit/ (the audit log)
+  markdown/        the Markdown file: header, outline, links and rewriting
+  indexing/        what is derived from a file for the index, and the worker that does it
   search/          keyword search (semantic and fusion follow in R2)
-  indexing/        the Markdown pipeline, and the worker that indexes documents
   storage/         database, blob store, readiness
   obs/             logging
-scripts/           bootstrap (bucket), migrate, hash-password, create-client, worker
+packages/schemas/  the header of a document found, validated and written (a workspace package)
+scripts/           bootstrap (bucket), migrate, hash-password, create-client, worker, seed, measure
+examples/publish/  the sample application of the guide (a typed client)
 drizzle/           migrations
 test/              unit, contract, integration
 docs/              requirements, architecture, portal design, plan and task list;

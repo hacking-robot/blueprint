@@ -7,7 +7,14 @@
   },
   "files": {
     "ignoreUnknown": false,
-    "includes": ["**", "!**/*.md", "!**/drizzle", "!**/coverage", "!test/contract/snapshots"]
+    "includes": [
+      "**",
+      "!**/*.md",
+      "!**/drizzle",
+      "!**/coverage",
+      "!test/contract/snapshots",
+      "!examples/**/api.d.ts"
+    ]
   },
   "formatter": {
     "enabled": true,

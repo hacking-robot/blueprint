@@ -17,6 +17,7 @@ dist
 # Not needed at run time.
 docs
 test
+examples
 Dockerfile
 compose.yaml
 drizzle.config.ts

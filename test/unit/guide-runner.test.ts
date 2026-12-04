@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import {
   checkGuidePage,
+  filesShown,
   type GuideAnswer,
   type GuideCommand,
   type GuideHandlers,
@@ -155,6 +156,19 @@ describe('the examples of the guide', () => {
     ])
   })
 
+  test('name a header shown without a colon, in a request and in an answer', async () => {
+    const { handlers } = fake()
+    const values = new Map<string, string>([['token', TOKEN]])
+    const inRequest = `${block('http', 'GET /v1/whoami\nAuthorization Bearer <token>')}${block('http', OK)}`
+    expect(await checkGuidePage('p.md', inRequest, handlers, values)).toEqual([
+      'p.md:1: a header without a colon: "Authorization Bearer <token>"',
+    ])
+    const inAnswer = `${block('http', WHOAMI)}${block('http', '200 OK\nContent-Type application/json\n\n{}')}`
+    expect(await checkGuidePage('p.md', inAnswer, handlers, values)).toEqual([
+      'p.md:5: a header without a colon: "Content-Type application/json"',
+    ])
+  })
+
   test('fail on an output without its command, and on several commands with one output', async () => {
     const { handlers, commands } = fake()
     expect(await checkGuidePage('p.md', block('output', 'x'), handlers)).toEqual([
@@ -199,6 +213,11 @@ describe('the examples of the guide', () => {
     const { handlers, requests } = fake()
     const page = `${block('http', WHOAMI)}${block('http', OK)}`
     expect(await checkGuidePage('p.md', page, handlers)).toEqual([
+      'p.md:1: a value is asked for that no answer gave yet',
+    ])
+    // In the body of a request, as in its path and in its headers.
+    const inBody = `${block('http', 'POST /v1/clients\nContent-Type: application/json\n\n{\n  "name": "<nobody>"\n}')}${block('http', '201 Created\nContent-Type: application/json\n\n{}')}`
+    expect(await checkGuidePage('p.md', inBody, handlers)).toEqual([
       'p.md:1: a value is asked for that no answer gave yet',
     ])
     expect(requests).toEqual([])
@@ -438,5 +457,142 @@ describe('the examples of the guide', () => {
     const quiet = `<!-- check: { "note": "nothing typed" } -->\n<!-- check: 7 -->\n\n${block('sh', 'bun run make-token')}${block('output', 'token: <token>')}`
     expect(await checkGuidePage('p.md', quiet, handlers)).toEqual([])
     expect(commands).toEqual([{ command: 'bun run make-token' }])
+  })
+
+  test('run a command where the page says, in a project of its own inside the repository', async () => {
+    const { handlers, commands } = fake()
+    const directive = '<!-- check: { "cwd": "examples/publish" } -->'
+    const page = [
+      directive,
+      '',
+      block('sh', 'bunx openapi-typescript openapi.json -o src/api.d.ts'),
+      block('output', 'token: <token>'),
+    ].join('\n')
+    expect(await checkGuidePage('p.md', page, handlers)).toEqual([])
+    expect(commands).toEqual([
+      { command: 'bunx openapi-typescript openapi.json -o src/api.d.ts', cwd: 'examples/publish' },
+    ])
+  })
+
+  test('let a page say that a command fails, and hold it to the code it ends with', async () => {
+    const failed = fake({}, 'no such document', 1)
+    const page = `<!-- check: { "exitCode": 1 } -->\n\n${block('sh', 'bun show nope.md')}${block('output', 'no such document')}`
+    expect(await checkGuidePage('p.md', page, failed.handlers)).toEqual([])
+    // A command that ends with another code than the page says is a fault, both ways round.
+    const passed = fake({}, 'no such document', 0)
+    expect(await checkGuidePage('p.md', page, passed.handlers)).toEqual([
+      'p.md:3: the command ends with 0, not 1: no such document',
+    ])
+  })
+
+  test('let a value an answer gave stand inside a longer string of a JSON answer', async () => {
+    // The detail of a 412 names the ETag of the document, whose identifier an earlier answer gave.
+    const page = [
+      block('http', 'GET /v1/documents/<doc>'),
+      block('http', '200 OK\n\n{ "id": "<doc>", "revision": 1 }'),
+      block('http', 'PUT /v1/documents/<doc>/content\nIf-Match: "<doc>-r9"'),
+      block(
+        'http',
+        '412 Precondition Failed\n\n{ "detail": "The document is at revision 2, whose ETag is \\"<doc>-r2\\". Read it again" }',
+      ),
+    ].join('\n')
+    // The document was created before the page: its identifier is known to the requests, and the answer says it again.
+    const values = new Map([['doc', '0193x']])
+    const same = fake({ body: '{"id":"0193x","revision":1}' })
+    const late = fake({
+      status: 412,
+      body: JSON.stringify({
+        detail: 'The document is at revision 2, whose ETag is "0193x-r2". Read it again',
+      }),
+    })
+    let step = 0
+    const handlers: GuideHandlers = {
+      command: async () => ({ output: '', exitCode: 0 }),
+      request: async (request) =>
+        step++ === 0 ? same.handlers.request(request) : late.handlers.request(request),
+    }
+    expect(await checkGuidePage('p.md', page, handlers, new Map(values))).toEqual([])
+    // Another revision in the detail is a fault that shows the text of the page.
+    const other = fake({
+      status: 412,
+      body: JSON.stringify({
+        detail: 'The document is at revision 3, whose ETag is "0193x-r3". Read it again',
+      }),
+    })
+    step = 0
+    const next: GuideHandlers = {
+      command: async () => ({ output: '', exitCode: 0 }),
+      request: async (request) =>
+        step++ === 0 ? same.handlers.request(request) : other.handlers.request(request),
+    }
+    expect(await checkGuidePage('p.md', page, next, new Map(values))).toEqual([
+      expect.stringContaining('the answer differs: $.detail: "The document is at revision 3'),
+    ])
+    // Another identifier in the detail than the one the page remembers.
+    const stranger = fake({
+      status: 412,
+      body: JSON.stringify({
+        detail: 'The document is at revision 2, whose ETag is "0193y-r2". Read it again',
+      }),
+    })
+    step = 0
+    const third: GuideHandlers = {
+      command: async () => ({ output: '', exitCode: 0 }),
+      request: async (request) =>
+        step++ === 0 ? same.handlers.request(request) : stranger.handlers.request(request),
+    }
+    expect(await checkGuidePage('p.md', page, third, new Map(values))).toEqual([
+      expect.stringContaining(
+        'the answer differs: $.detail: "The document is at revision 2, whose ETag is "0193y-r2"',
+      ),
+    ])
+  })
+
+  test('keep a name that no answer gave as text inside a JSON string, as <mark> is in a snippet', async () => {
+    const page = [
+      block('http', 'GET /v1/search?q=pipeline'),
+      block('http', '200 OK\n\n{ "text": "Run the <mark>pipeline</mark>, then read the report." }'),
+    ].join('\n')
+    const mark = fake({ body: '{"text":"Run the <mark>pipeline</mark>, then read the report."}' })
+    expect(await checkGuidePage('p.md', page, mark.handlers)).toEqual([])
+    // It is not a wildcard: another tag or another word is a fault.
+    const bold = fake({ body: '{"text":"Run the <b>pipeline</b>, then read the report."}' })
+    expect(await checkGuidePage('p.md', page, bold.handlers)).toEqual([
+      'p.md:5: the answer differs: $.text: "Run the <b>pipeline</b>, then read the report.", not "Run the <mark>pipeline</mark>, then read the report."',
+    ])
+  })
+
+  test('name the files a page shows whole, with the line they start on', () => {
+    const page = [
+      '# A page',
+      '',
+      '```ts path=src/client.ts',
+      "export const client = 'x'",
+      '```',
+      '',
+      '```ts',
+      'not a file: no path is named',
+      '```',
+      '',
+      'A request is not a file:',
+      '',
+      block('http', WHOAMI),
+      block('http', OK),
+      '',
+      '```markdown path=notes/one.md',
+      '---',
+      'title: One',
+      '---',
+      '```',
+    ].join('\n')
+    const notes = page.split('\n').findIndex((line) => line.startsWith('```markdown')) + 1
+    expect(filesShown(page)).toEqual([
+      { path: 'src/client.ts', code: "export const client = 'x'\n", line: 3 },
+      { path: 'notes/one.md', code: '---\ntitle: One\n---\n', line: notes },
+    ])
+    // A block that is never closed runs to the end of the page, as for the reader: here its last line is the empty one the page ends with.
+    expect(filesShown('```ts path=a.ts\nx\n')).toEqual([{ path: 'a.ts', code: 'x\n\n', line: 1 }])
+    // A block inside a blockquote is not a file the page shows: the check of a page names it, and this reads past it.
+    expect(filesShown('> ```ts path=quoted.ts\nx\n```')).toEqual([])
   })
 })

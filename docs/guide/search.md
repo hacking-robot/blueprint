@@ -226,7 +226,7 @@ bun run worker
 
 ## 3. Ranking, snippets and web search syntax
 
-A match in a document's title (weight A) ranks above a match in its summary or headings (weight B), which ranks above a match in the body (weight C). Matching terms are wrapped in `<mark>` and `</mark>`; literal `&`, `<` and `>` from the document are HTML-escaped so `<mark>` tags are unambiguous.
+A match in a document's title (weight A) ranks above a match in its summary or headings (weight B), which ranks above a match in the body (weight C). The `score` of a result is the relevance of the best matching passage of that document to the query: higher is closer. Scores are compared within one query and one mode, and with nothing else: the score of one query does not compare with the score of another, and a score is not a probability. Matching terms are wrapped in `<mark>` and `</mark>`; literal `&`, `<` and `>` from the document are HTML-escaped so `<mark>` tags are unambiguous.
 
 ```http
 GET /v1/search?q=reconciliation

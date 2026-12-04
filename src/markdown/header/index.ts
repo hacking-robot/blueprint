@@ -251,7 +251,9 @@ function stampedValues(header: EffectiveHeader): FieldValue[] {
  * that was meant. The fields the service fills in from elsewhere when the file
  * does not carry them, such as the classification, the authors and the summary,
  * are taken from that header here; so are the aliases, which are never written
- * into the file.
+ * into the file. A list of authors that is empty is read as one that names no
+ * author, as the validator reads it (D-05): the line stays in the file as its
+ * author wrote it, and the header keeps the authors of the document.
  */
 function assertReadsBack(text: string, expected: EffectiveHeader): void {
   const source = readHeaderSource(text, 2)
@@ -262,6 +264,9 @@ function assertReadsBack(text: string, expected: EffectiveHeader): void {
   const filled: Record<string, unknown> = { ...value }
   for (const [key, field] of Object.entries(expected)) {
     if (!(key in filled)) filled[key] = field
+  }
+  if (Array.isArray(filled.authors) && filled.authors.length === 0) {
+    filled.authors = expected.authors
   }
   const reread = submittedHeaderSchemas[value.type].safeParse(filled)
   if (!reread.success) throw unreadableWrite()

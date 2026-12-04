@@ -21,5 +21,5 @@
     "noUncheckedIndexedAccess": true,
     "noImplicitOverride": true
   },
-  "include": ["src", "packages", "scripts", "test", "drizzle.config.ts"]
+  "include": ["src", "packages", "scripts", "test", "examples", "drizzle.config.ts"]
 }
