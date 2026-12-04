@@ -194,6 +194,30 @@ describe('the documentation routes', () => {
     expect(html).toContain('"showDeveloperTools": "never"')
   })
 
+  test('the page of the reference stands under the request timeout, as its 503 says', () => {
+    // The page is drawn in the browser from a script a CDN serves: its request is answered at
+    // once, so the timeout cannot be seen on it. What can be held is the order of the handlers:
+    // a middleware guards the routes registered after it, and the page is registered early,
+    // before the general security headers, since it has a policy of its own.
+    const { app } = createTestApp()
+    const guardsOf = (path: string) => {
+      const route = app.routes.findIndex((r) => r.method === 'GET' && r.path === path)
+      if (route === -1) throw new Error(`No route ${path}`)
+      return app.routes
+        .slice(0, route)
+        .filter((r) => r.method === 'ALL' && r.path === '/*')
+        .map((r) => r.handler)
+    }
+    const ofThePage = guardsOf('/docs')
+    const ofLiveness = guardsOf('/healthz')
+    // Liveness is a route like any other. The one middleware it has and the page has not is the general security headers.
+    expect(ofLiveness.filter((handler) => !ofThePage.includes(handler)).map((h) => h.name)).toEqual(
+      ['secureHeaders'],
+    )
+    // And the page is guarded by more than the request ID and the request log: by the timeout too.
+    expect(ofThePage.length).toBeGreaterThan(2)
+  })
+
   test('the document names the public address of the service as its server', async () => {
     const { app } = createTestApp({ publicBaseUrl: 'https://blueprint.example' })
     const document = (await (await app.request('/v1/openapi.json')).json()) as { servers: unknown }

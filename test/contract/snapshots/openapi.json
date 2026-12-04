@@ -5974,7 +5974,7 @@
             }
           },
           "400": {
-            "description": "The path, the query or the body does not match the schema.",
+            "description": "The body does not match the schema.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5988,8 +5988,8 @@
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
                   "errors": [
                     {
-                      "path": "query.limit",
-                      "message": "Invalid input: expected number, received NaN"
+                      "path": "body.scopes",
+                      "message": "at least one scope is needed"
                     }
                   ]
                 }
@@ -6160,8 +6160,8 @@
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
                   "errors": [
                     {
-                      "path": "query.limit",
-                      "message": "Invalid input: expected number, received NaN"
+                      "path": "param.id",
+                      "message": "must be a UUID"
                     }
                   ]
                 }
@@ -6343,8 +6343,8 @@
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
                   "errors": [
                     {
-                      "path": "query.limit",
-                      "message": "Invalid input: expected number, received NaN"
+                      "path": "query.kind",
+                      "message": "Invalid option: expected one of \"initiatives\"|\"applications\"|\"infrastructure\""
                     }
                   ]
                 }
@@ -6505,7 +6505,7 @@
             }
           },
           "400": {
-            "description": "The path, the query or the body does not match the schema.",
+            "description": "The body does not match the schema.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6519,8 +6519,8 @@
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
                   "errors": [
                     {
-                      "path": "query.limit",
-                      "message": "Invalid input: expected number, received NaN"
+                      "path": "body.kind",
+                      "message": "Invalid option: expected one of \"initiative\"|\"application\"|\"infrastructure\""
                     }
                   ]
                 }
@@ -6580,7 +6580,7 @@
                   "type": "https://blueprint.example/problems/conflict",
                   "title": "Conflict",
                   "status": 409,
-                  "detail": "A client named \"my-pipeline\" already exists. Revoke it first, or choose another name.",
+                  "detail": "A collection with this slug exists already: applications/checkout. Choose another slug",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -6719,8 +6719,8 @@
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
                   "errors": [
                     {
-                      "path": "query.limit",
-                      "message": "Invalid input: expected number, received NaN"
+                      "path": "param.kind",
+                      "message": "Invalid option: expected one of \"initiatives\"|\"applications\"|\"infrastructure\""
                     }
                   ]
                 }
@@ -6912,7 +6912,7 @@
             }
           },
           "400": {
-            "description": "The path, the query or the body does not match the schema.",
+            "description": "The path or the body does not match the schema.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6926,8 +6926,8 @@
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
                   "errors": [
                     {
-                      "path": "query.limit",
-                      "message": "Invalid input: expected number, received NaN"
+                      "path": "param.kind",
+                      "message": "Invalid option: expected one of \"initiatives\"|\"applications\"|\"infrastructure\""
                     }
                   ]
                 }
@@ -7127,8 +7127,8 @@
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
                   "errors": [
                     {
-                      "path": "query.limit",
-                      "message": "Invalid input: expected number, received NaN"
+                      "path": "param.kind",
+                      "message": "Invalid option: expected one of \"initiatives\"|\"applications\"|\"infrastructure\""
                     }
                   ]
                 }
@@ -7304,8 +7304,8 @@
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
                   "errors": [
                     {
-                      "path": "query.limit",
-                      "message": "Invalid input: expected number, received NaN"
+                      "path": "param.type",
+                      "message": "Invalid option: expected one of \"prd\"|\"architecture\"|\"adr\"|\"rfc\"|\"runbook\"|\"guide\""
                     }
                   ]
                 }
@@ -7552,7 +7552,7 @@
             }
           },
           "400": {
-            "description": "The path, the query or the body does not match the schema.",
+            "description": "The body does not match the schema.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7566,8 +7566,8 @@
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
                   "errors": [
                     {
-                      "path": "query.limit",
-                      "message": "Invalid input: expected number, received NaN"
+                      "path": "body.path",
+                      "message": "names no file inside a collection. A path is the address of a collection, then the file: applications/checkout/architecture.md"
                     }
                   ]
                 }
@@ -7600,7 +7600,7 @@
             }
           },
           "403": {
-            "description": "The caller is a service client without the `docs:write` scope, or tried to set the status to `approved`, which only a person can do.",
+            "description": "The caller is a service client without the `docs:write` scope, or tried to set the status to `approved`, which only a person can do. For a Markdown document the issue names the place of `status` in the file.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7648,7 +7648,7 @@
                   "type": "https://blueprint.example/problems/conflict",
                   "title": "Conflict",
                   "status": 409,
-                  "detail": "A client named \"my-pipeline\" already exists. Revoke it first, or choose another name.",
+                  "detail": "A document that is not deleted has this path already: applications/checkout/prd/checkout-v2.md. Choose another path",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -7682,32 +7682,54 @@
                   "type": "https://blueprint.example/problems/unsupported-media-type",
                   "title": "Unsupported media type",
                   "status": 415,
-                  "detail": "Send the body as JSON, with a Content-Type of application/json.",
+                  "detail": "Send the document as JSON, with a Content-Type of application/json, or as multipart/form-data.",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
             }
           },
           "422": {
-            "description": "The header is refused, with one issue per field and its place in the file when it is in a file; or the bytes of the file are not those of its type.",
+            "description": "The header is refused, with one issue per field and its place in the file when it is in a file: a header whose collection does not exist, or is archived, is refused so on `collection`. Or the bytes of the file are not those of its type. An example per reason of the header.",
             "content": {
               "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/validation",
-                  "title": "Header validation failed",
-                  "status": 422,
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
-                  "errors": [
-                    {
-                      "path": "status",
-                      "message": "must be one of: draft, in-review, approved, rejected, withdrawn, superseded, deprecated",
-                      "line": 7,
-                      "column": 1
+                "examples": {
+                  "inTheFile": {
+                    "summary": "A field of the header is refused.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/validation",
+                      "title": "Header validation failed",
+                      "status": 422,
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
+                      "errors": [
+                        {
+                          "path": "status",
+                          "message": "must be one of: draft, in-review, approved, rejected, withdrawn, superseded, deprecated",
+                          "line": 7,
+                          "column": 1
+                        }
+                      ]
                     }
-                  ]
+                  },
+                  "noSuchCollection": {
+                    "summary": "The header names a collection that does not exist.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/validation",
+                      "title": "Header validation failed",
+                      "status": 422,
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
+                      "errors": [
+                        {
+                          "path": "collection",
+                          "message": "names a collection that does not exist: applications/ledger",
+                          "line": 7,
+                          "column": 1
+                        }
+                      ]
+                    }
+                  }
                 }
               }
             }
@@ -7898,12 +7920,27 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/forbidden",
-                  "title": "Forbidden",
-                  "status": 403,
-                  "detail": "This route needs the scope \"docs:read\". The caller has: docs:write.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "withoutReadScope": {
+                    "summary": "A service client without the docs:read scope.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/forbidden",
+                      "title": "Forbidden",
+                      "status": 403,
+                      "detail": "This route needs the scope \"docs:read\". The caller has: docs:write.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "withoutDeleteScope": {
+                    "summary": "A service client with docs:read that asks for deleted records without the docs:delete scope.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/forbidden",
+                      "title": "Forbidden",
+                      "status": 403,
+                      "detail": "This route needs the scope \"docs:delete\". The caller has: docs:read.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -8435,8 +8472,8 @@
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
                   "errors": [
                     {
-                      "path": "query.limit",
-                      "message": "Invalid input: expected number, received NaN"
+                      "path": "query",
+                      "message": "names no folder. Send collection for the folders of a collection, or path for those of a folder"
                     }
                   ]
                 }
@@ -8475,12 +8512,27 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/forbidden",
-                  "title": "Forbidden",
-                  "status": 403,
-                  "detail": "This route needs the scope \"docs:read\". The caller has: docs:write.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "withoutReadScope": {
+                    "summary": "A service client without the docs:read scope.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/forbidden",
+                      "title": "Forbidden",
+                      "status": 403,
+                      "detail": "This route needs the scope \"docs:read\". The caller has: docs:write.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "withoutDeleteScope": {
+                    "summary": "A service client with docs:read that asks for deleted records without the docs:delete scope.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/forbidden",
+                      "title": "Forbidden",
+                      "status": 403,
+                      "detail": "This route needs the scope \"docs:delete\". The caller has: docs:read.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -9003,8 +9055,8 @@
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
                   "errors": [
                     {
-                      "path": "query.limit",
-                      "message": "Invalid input: expected number, received NaN"
+                      "path": "param.id",
+                      "message": "must be a UUID"
                     }
                   ]
                 }
@@ -9252,7 +9304,7 @@
             }
           },
           "400": {
-            "description": "The path, the query or the body does not match the schema.",
+            "description": "The path or the body does not match the schema.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9266,8 +9318,8 @@
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
                   "errors": [
                     {
-                      "path": "query.limit",
-                      "message": "Invalid input: expected number, received NaN"
+                      "path": "param.id",
+                      "message": "must be a UUID"
                     }
                   ]
                 }
@@ -9365,7 +9417,7 @@
                   "type": "https://blueprint.example/problems/conflict",
                   "title": "Conflict",
                   "status": 409,
-                  "detail": "A client named \"my-pipeline\" already exists. Revoke it first, or choose another name.",
+                  "detail": "A document that is not deleted has this path already: applications/checkout/prd/checkout-v2.md. Choose another path",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -9423,23 +9475,43 @@
             }
           },
           "422": {
-            "description": "The header is refused, with one issue per field and no position, since the header came as JSON; the change sets the collection of the header to one the path does not name, which cannot be done without a path; or the path places the document in a collection that does not exist or is archived, as a creation there is refused.",
+            "description": "The header is refused, with one issue per field and no position, since the header came as JSON; or the change sets the collection of the header to one the path does not name, which cannot be done without a path. Or the header as it is stored cannot take the change on its own, as one written as a single collection in braces may not: the answer then asks for the whole file. Or the document is moved to a path in a collection that does not exist or is archived, which takes no document.",
             "content": {
               "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/validation",
-                  "title": "Header validation failed",
-                  "status": 422,
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
-                  "errors": [
-                    {
-                      "path": "collection",
-                      "message": "names applications/ledger, but the path of the document places it in applications/checkout. To move the document to another collection, send path instead"
+                "examples": {
+                  "refusedHeader": {
+                    "summary": "The header sent is refused.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/validation",
+                      "title": "Header validation failed",
+                      "status": 422,
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
+                      "errors": [
+                        {
+                          "path": "collection",
+                          "message": "names applications/ledger, but the path of the document places it in applications/checkout. To move the document to another collection, send path instead"
+                        }
+                      ]
                     }
-                  ]
+                  },
+                  "noSuchCollection": {
+                    "summary": "The document is moved to a collection that does not exist.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/validation",
+                      "title": "Validation failed",
+                      "status": 422,
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
+                      "errors": [
+                        {
+                          "path": "body.path",
+                          "message": "places the document in applications/ledger, which is not a collection"
+                        }
+                      ]
+                    }
+                  }
                 }
               }
             }
@@ -9540,8 +9612,8 @@
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
                   "errors": [
                     {
-                      "path": "query.limit",
-                      "message": "Invalid input: expected number, received NaN"
+                      "path": "param.id",
+                      "message": "must be a UUID"
                     }
                   ]
                 }
@@ -9791,7 +9863,7 @@
             }
           },
           "400": {
-            "description": "The path, the query or the body does not match the schema.",
+            "description": "The path or the body does not match the schema.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9805,8 +9877,8 @@
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
                   "errors": [
                     {
-                      "path": "query.limit",
-                      "message": "Invalid input: expected number, received NaN"
+                      "path": "param.id",
+                      "message": "must be a UUID"
                     }
                   ]
                 }
@@ -9883,7 +9955,7 @@
                   "type": "https://blueprint.example/problems/conflict",
                   "title": "Conflict",
                   "status": 409,
-                  "detail": "A client named \"my-pipeline\" already exists. Revoke it first, or choose another name.",
+                  "detail": "A document that is not deleted has the path applications/checkout/prd/checkout-v2.md since this one was deleted: 01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a. Restore this one at another path in applications/checkout, or move that one first",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -10019,8 +10091,8 @@
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
                   "errors": [
                     {
-                      "path": "query.limit",
-                      "message": "Invalid input: expected number, received NaN"
+                      "path": "param.id",
+                      "message": "must be a UUID"
                     }
                   ]
                 }
@@ -10317,7 +10389,7 @@
             }
           },
           "400": {
-            "description": "The path, the query or the body does not match the schema.",
+            "description": "The path or the body does not match the schema.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10331,8 +10403,8 @@
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
                   "errors": [
                     {
-                      "path": "query.limit",
-                      "message": "Invalid input: expected number, received NaN"
+                      "path": "param.id",
+                      "message": "must be a UUID"
                     }
                   ]
                 }
@@ -10365,7 +10437,7 @@
             }
           },
           "403": {
-            "description": "The caller is a service client without the `docs:write` scope, or tried to set the status to `approved`, which only a person can do.",
+            "description": "The caller is a service client without the `docs:write` scope, or tried to set the status to `approved`, which only a person can do. For a Markdown document the issue names the place of `status` in the file.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10464,14 +10536,14 @@
                   "type": "https://blueprint.example/problems/unsupported-media-type",
                   "title": "Unsupported media type",
                   "status": 415,
-                  "detail": "Send the body as JSON, with a Content-Type of application/json.",
+                  "detail": "Send the document as JSON, with a Content-Type of application/json, or as multipart/form-data.",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
             }
           },
           "422": {
-            "description": "The header is refused, with one issue per field and its place in the file when it is in a file; or the bytes of the file are not those of its type.",
+            "description": "The header is refused, with one issue per field and its place in the file when it is in a file; or the bytes of the file are not those of its type. A header that names another collection than the one the document is in is refused so, since a replacement cannot move it.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10598,8 +10670,8 @@
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
                   "errors": [
                     {
-                      "path": "query.limit",
-                      "message": "Invalid input: expected number, received NaN"
+                      "path": "param.id",
+                      "message": "must be a UUID"
                     }
                   ]
                 }
@@ -11027,8 +11099,8 @@
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
                   "errors": [
                     {
-                      "path": "query.limit",
-                      "message": "Invalid input: expected number, received NaN"
+                      "path": "param.id",
+                      "message": "must be a UUID"
                     }
                   ]
                 }
@@ -11201,8 +11273,8 @@
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
                   "errors": [
                     {
-                      "path": "query.limit",
-                      "message": "Invalid input: expected number, received NaN"
+                      "path": "param.id",
+                      "message": "must be a UUID"
                     }
                   ]
                 }
@@ -11471,7 +11543,7 @@
             }
           },
           "400": {
-            "description": "The path, the query or the body does not match the schema.",
+            "description": "The path or the body does not match the schema.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11485,8 +11557,8 @@
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
                   "errors": [
                     {
-                      "path": "query.limit",
-                      "message": "Invalid input: expected number, received NaN"
+                      "path": "param.id",
+                      "message": "must be a UUID"
                     }
                   ]
                 }
@@ -11519,7 +11591,7 @@
             }
           },
           "403": {
-            "description": "The caller is a service client without the `docs:write` scope, or tried to set the status to `approved`, which only a person can do.",
+            "description": "The caller is a service client without the `docs:write` scope, or tried to set the status to `approved`, which only a person can do. For a Markdown document the issue names the place of `status` in the file.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11625,7 +11697,7 @@
             }
           },
           "422": {
-            "description": "The header is refused, with one issue per field and its place in the file when it is in a file; or the bytes of the file are not those of its type.",
+            "description": "The version cannot be written again as it is. Its header is written as one collection in braces, `{ … }`, so the fields the service owns cannot be set anew in it, or its collection cannot be changed where it stands in the file. The answer says how to send the file of that version instead.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11638,10 +11710,8 @@
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
                   "errors": [
                     {
-                      "path": "status",
-                      "message": "must be one of: draft, in-review, approved, rejected, withdrawn, superseded, deprecated",
-                      "line": 7,
-                      "column": 1
+                      "path": "header",
+                      "message": "is written as one collection in braces, { … }, so the fields the service stamps cannot be taken out of it and set anew. To make the document as it was at version 2, read that version, and send its file with PUT /v1/documents/01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a/content, with the fields the service owns as the document holds them now"
                     }
                   ]
                 }
@@ -11792,8 +11862,8 @@
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
                   "errors": [
                     {
-                      "path": "query.limit",
-                      "message": "Invalid input: expected number, received NaN"
+                      "path": "query.reference",
+                      "message": "is empty"
                     }
                   ]
                 }
@@ -11971,8 +12041,8 @@
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
                   "errors": [
                     {
-                      "path": "query.limit",
-                      "message": "Invalid input: expected number, received NaN"
+                      "path": "param.id",
+                      "message": "must be a UUID"
                     }
                   ]
                 }
@@ -12011,12 +12081,27 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/forbidden",
-                  "title": "Forbidden",
-                  "status": 403,
-                  "detail": "This route needs the scope \"docs:read\". The caller has: docs:write.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "withoutReadScope": {
+                    "summary": "A service client without the docs:read scope.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/forbidden",
+                      "title": "Forbidden",
+                      "status": 403,
+                      "detail": "This route needs the scope \"docs:read\". The caller has: docs:write.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "withoutDeleteScope": {
+                    "summary": "A service client with docs:read that asks for deleted records without the docs:delete scope.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/forbidden",
+                      "title": "Forbidden",
+                      "status": 403,
+                      "detail": "This route needs the scope \"docs:delete\". The caller has: docs:read.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -12194,7 +12279,7 @@
             }
           },
           "400": {
-            "description": "The path, the query or the body does not match the schema.",
+            "description": "The identifier in the path is not a UUID, or the multipart form is not one the route reads: no file part, a part of a name the route does not read, text where a file is expected, a file name that is not a valid asset name, a file name sent twice, or more than 20 files.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12208,8 +12293,8 @@
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
                   "errors": [
                     {
-                      "path": "query.limit",
-                      "message": "Invalid input: expected number, received NaN"
+                      "path": "param.id",
+                      "message": "must be a UUID"
                     }
                   ]
                 }
@@ -12286,7 +12371,7 @@
                   "type": "https://blueprint.example/problems/conflict",
                   "title": "Conflict",
                   "status": 409,
-                  "detail": "A client named \"my-pipeline\" already exists. Revoke it first, or choose another name.",
+                  "detail": "An asset with this name exists: checkout-flow.svg. Use PATCH /v1/documents/01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a/assets/checkout-flow.svg to replace it",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -12320,7 +12405,7 @@
                   "type": "https://blueprint.example/problems/unsupported-media-type",
                   "title": "Unsupported media type",
                   "status": 415,
-                  "detail": "Send the body as JSON, with a Content-Type of application/json.",
+                  "detail": "Upload assets as multipart/form-data with one or more file parts named file or files.",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -12442,8 +12527,8 @@
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
                   "errors": [
                     {
-                      "path": "query.limit",
-                      "message": "Invalid input: expected number, received NaN"
+                      "path": "param.id",
+                      "message": "must be a UUID"
                     }
                   ]
                 }
@@ -12688,7 +12773,7 @@
             }
           },
           "400": {
-            "description": "The path, the query or the body does not match the schema.",
+            "description": "The path or the body does not match the schema: the identifier is not a UUID, the name is not one an asset may have, the multipart form is not one the route reads (no file part, a part of another name, text where a file is expected, a file sent twice), or the JSON is not a new name.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12702,8 +12787,8 @@
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
                   "errors": [
                     {
-                      "path": "query.limit",
-                      "message": "Invalid input: expected number, received NaN"
+                      "path": "param.id",
+                      "message": "must be a UUID"
                     }
                   ]
                 }
@@ -12780,7 +12865,7 @@
                   "type": "https://blueprint.example/problems/conflict",
                   "title": "Conflict",
                   "status": 409,
-                  "detail": "A client named \"my-pipeline\" already exists. Revoke it first, or choose another name.",
+                  "detail": "An asset with this name exists: checkout-flow.svg. Use PATCH /v1/documents/01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a/assets/checkout-flow.svg to replace it",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -12831,7 +12916,7 @@
                   "type": "https://blueprint.example/problems/unsupported-media-type",
                   "title": "Unsupported media type",
                   "status": 415,
-                  "detail": "Send the body as JSON, with a Content-Type of application/json.",
+                  "detail": "Send multipart/form-data with a file part to replace the asset, or application/json with { \"name\": \"...\" } to rename it.",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -12855,7 +12940,7 @@
                       "errors": [
                         {
                           "path": "body.file",
-                          "message": "\"deploy.sh\" has a disallowed file extension \".sh\". Executables, scripts and HTML files are not allowed"
+                          "message": "\"checkout-flow.svg\" contains an executable script (#!), which is not allowed"
                         }
                       ]
                     }
@@ -12989,8 +13074,8 @@
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
                   "errors": [
                     {
-                      "path": "query.limit",
-                      "message": "Invalid input: expected number, received NaN"
+                      "path": "param.id",
+                      "message": "must be a UUID"
                     }
                   ]
                 }
@@ -13377,8 +13462,8 @@
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
                   "errors": [
                     {
-                      "path": "query.limit",
-                      "message": "Invalid input: expected number, received NaN"
+                      "path": "param.id",
+                      "message": "must be a UUID"
                     }
                   ]
                 }
@@ -13603,7 +13688,7 @@
             }
           },
           "400": {
-            "description": "The path, the query or the body does not match the schema.",
+            "description": "The path or the body does not match the schema.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13617,8 +13702,8 @@
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
                   "errors": [
                     {
-                      "path": "query.limit",
-                      "message": "Invalid input: expected number, received NaN"
+                      "path": "param.id",
+                      "message": "must be a UUID"
                     }
                   ]
                 }
@@ -13695,7 +13780,7 @@
                   "type": "https://blueprint.example/problems/conflict",
                   "title": "Conflict",
                   "status": 409,
-                  "detail": "A client named \"my-pipeline\" already exists. Revoke it first, or choose another name.",
+                  "detail": "An asset with this name exists: checkout-flow.svg (01a228c5-7100-7e41-9a6b-3c4d5e6f7a8b). Restore this asset under another name, or delete or rename that one first",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }
@@ -14073,8 +14158,8 @@
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
                   "errors": [
                     {
-                      "path": "query.limit",
-                      "message": "Invalid input: expected number, received NaN"
+                      "path": "param.id",
+                      "message": "must be a UUID"
                     }
                   ]
                 }
@@ -14248,8 +14333,8 @@
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
                   "errors": [
                     {
-                      "path": "query.limit",
-                      "message": "Invalid input: expected number, received NaN"
+                      "path": "param.id",
+                      "message": "must be a UUID"
                     }
                   ]
                 }
@@ -14326,7 +14411,7 @@
                   "type": "https://blueprint.example/problems/conflict",
                   "title": "Conflict",
                   "status": 409,
-                  "detail": "A client named \"my-pipeline\" already exists. Revoke it first, or choose another name.",
+                  "detail": "The job is not dead. Only a dead job is put back on the queue: one that waits is taken by a worker, one that runs is being worked on, and one that is done has nothing left to do",
                   "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
                 }
               }

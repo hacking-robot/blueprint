@@ -5,7 +5,7 @@ import type { Scope } from '../domain/auth/scopes'
 import { cursorOf } from '../domain/cursor'
 import { DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE } from '../domain/documents'
 import { MAX_JOB_ATTEMPTS } from '../domain/jobs'
-import { type Problem, problemBody, problems } from '../domain/problems'
+import { type Problem, type ProblemIssue, problemBody, problems } from '../domain/problems'
 import { checkedAgainst, requestExample } from '../domain/reference'
 import { DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT } from '../domain/search'
 import { PROBLEM_TYPE_BASE, SERVICE_NAME } from '../domain/service'
@@ -1075,10 +1075,47 @@ const DEFAULT_PROBLEM_EXAMPLES: Record<ProblemStatus, Record<string, unknown>> =
  * The examples of the routes whose error says other words than the common
  * example of its status: an asset where the common one speaks of a document,
  * a header that came as JSON where the common one gives a place in a file,
- * or a refusal that has the status of a missing scope and is not one.
- * Each is held to the answer of the service as the common examples are.
+ * a conflict or media type of another route, or a refusal that has the status
+ * of a missing scope and is not one. Each is held to the answer of the service
+ * as the common examples are.
  */
 export const problemExamples = {
+  /** A collection created with a slug that already exists. */
+  collectionExists: shown(
+    problems.conflict(
+      'A collection with this slug exists already: applications/checkout. Choose another slug',
+    ),
+  ),
+  /** A document created or moved onto a path another live document already holds. */
+  documentPathTaken: shown(
+    problems.conflict(
+      'A document that is not deleted has this path already: applications/checkout/prd/checkout-v2.md. Choose another path',
+    ),
+  ),
+  /** A deleted document restored while another live document holds its path. */
+  restoreDocumentPathTaken: shown(
+    problems.conflict(
+      `A document that is not deleted has the path applications/checkout/prd/checkout-v2.md since this one was deleted: ${DOCUMENT_ID}. Restore this one at another path in applications/checkout, or move that one first`,
+    ),
+  ),
+  /** An asset uploaded or renamed to a name another live asset of the document already holds. */
+  assetNameTaken: shown(
+    problems.conflict(
+      `An asset with this name exists: ${ASSET_FIRST.name}. Use PATCH /v1/documents/${DOCUMENT_ID}/assets/${ASSET_FIRST.name} to replace it`,
+    ),
+  ),
+  /** A deleted asset restored while another live asset of the document holds its name. */
+  restoreAssetNameTaken: shown(
+    problems.conflict(
+      `An asset with this name exists: ${ASSET_FIRST.name} (${ASSET_ID}). Restore this asset under another name, or delete or rename that one first`,
+    ),
+  ),
+  /** A job retried while it is not in the dead state. */
+  jobNotDead: shown(
+    problems.conflict(
+      'The job is not dead. Only a dead job is put back on the queue: one that waits is taken by a worker, one that runs is being worked on, and one that is done has nothing left to do',
+    ),
+  ),
   /** An If-Match that names another version than the first of the asset of the examples. */
   staleAsset: shown(
     problems.preconditionFailed(
@@ -1092,6 +1129,15 @@ export const problemExamples = {
         path: 'body.file',
         message:
           '"deploy.sh" has a disallowed file extension ".sh". Executables, scripts and HTML files are not allowed',
+      },
+    ]),
+  ),
+  /** A replacement of an existing asset whose bytes begin with a script shebang. */
+  refusedAssetBytes: shown(
+    problems.validation([
+      {
+        path: 'body.file',
+        message: `"${ASSET_FIRST.name}" contains an executable script (#!), which is not allowed`,
       },
     ]),
   ),
@@ -1115,6 +1161,42 @@ export const problemExamples = {
       },
     ]),
   ),
+  /** A revert to a version whose Markdown header is written as one collection in braces, `{ … }`. */
+  refusedRevert: shown(
+    problems.headerValidation([
+      {
+        path: 'header',
+        message: `is written as one collection in braces, { … }, so the fields the service stamps cannot be taken out of it and set anew. To make the document as it was at version 2, read that version, and send its file with PUT /v1/documents/${DOCUMENT_ID}/content, with the fields the service owns as the document holds them now`,
+      },
+    ]),
+  ),
+  /** The header of a file whose status is written as blessed, on the seventh line of the file. */
+  refusedHeaderInFile: DEFAULT_PROBLEM_EXAMPLES[422],
+  /**
+   * The header of a file that names a collection that does not exist, on the
+   * seventh line of the file: how a creation there is refused (FR-C2), by the
+   * header module. A document moved there is refused on its path instead,
+   * which is the example after this one.
+   */
+  noSuchCollectionOfTheHeader: shown(
+    problems.headerValidation([
+      {
+        path: 'collection',
+        message: 'names a collection that does not exist: applications/ledger',
+        line: 7,
+        column: 1,
+      },
+    ]),
+  ),
+  /** A document moved to a path in a collection that does not exist (FR-C2). */
+  noSuchCollection: shown(
+    problems.validation([
+      {
+        path: 'body.path',
+        message: 'places the document in applications/ledger, which is not a collection',
+      },
+    ]),
+  ),
   /** A service client that sets the status of a document to approved, which only a person may do (FR-U7). */
   approvalRefused: shown(
     problems.approvalRefused({
@@ -1124,6 +1206,9 @@ export const problemExamples = {
     }),
   ),
 } as const
+
+/** The 400 issue emitted whenever a `:id` path parameter is not a UUID. */
+export const BAD_UUID_ISSUE: ProblemIssue = { path: 'param.id', message: 'must be a UUID' }
 
 /** An example with its name, as OpenAPI writes one of a set. */
 export interface NamedExample {
@@ -1149,6 +1234,9 @@ export function problemContent(examples: {
   example?: Record<string, unknown>
   examples?: Record<string, NamedExample>
 }) {
+  if (examples.example !== undefined && examples.examples !== undefined) {
+    throw new Error('OpenAPI problemContent cannot set both example and examples')
+  }
   for (const example of examples.example === undefined ? [] : [examples.example])
     checkedAgainst(problemSchema, example)
   for (const example of Object.values(examples.examples ?? {}))
@@ -1277,6 +1365,22 @@ export function forbiddenForScope(scope: Scope, description?: string, mayApprove
   )
 }
 
+/** A 403 response for a listing route that needs `docs:read`, and `docs:delete` when deleted records are requested. */
+export function forbiddenForDeletedListing(description: string) {
+  return problemResponseDocument(403, description, {
+    examples: {
+      withoutReadScope: namedExample(
+        'A service client without the docs:read scope.',
+        shown(problems.forbidden('docs:read', HELD_BESIDE('docs:read'))),
+      ),
+      withoutDeleteScope: namedExample(
+        'A service client with docs:read that asks for deleted records without the docs:delete scope.',
+        shown(problems.forbidden('docs:delete', ['docs:read'])),
+      ),
+    },
+  })
+}
+
 /** The 401 and 403 responses of an authenticated route guarded by a scope. */
 export function authenticationProblemsFor(scope: Scope, forbiddenDescription?: string) {
   return {
@@ -1292,9 +1396,39 @@ export function notFoundProblem(what: string, description: string) {
   })
 }
 
-/** The 400, 413 and 415 responses of a route that reads a JSON body. */
-export const bodyProblems = {
-  400: problemResponseDocument(400, 'The path, the query or the body does not match the schema.'),
-  413: problemResponseDocument(413, 'The request body is larger than the limit the service reads.'),
-  415: problemResponseDocument(415, 'The body was not sent as JSON.'),
+/** A 400 request-validation response whose example names an actual parameter or body field of the route. */
+export function requestValidationProblem(description: string, issue: ProblemIssue) {
+  return problemResponseDocument(400, description, {
+    example: shown(problems.requestValidation([issue])),
+  })
+}
+
+/** A 400 response for a route whose `:id` path parameter must be a UUID. */
+export function badUuidProblem(description = 'The identifier is not a UUID.') {
+  return requestValidationProblem(description, BAD_UUID_ISSUE)
+}
+
+/** A 415 response whose example carries the route's own accepted-media-type message. */
+export function unsupportedMediaTypeProblem(detail: string, description = detail) {
+  return problemResponseDocument(415, description, {
+    example: shown(problems.unsupportedMediaType(detail)),
+  })
+}
+
+/**
+ * The 400, 413 and 415 responses of a route that reads a JSON body, with a
+ * 400 example of its own. None of these routes reads a query.
+ */
+export function bodyProblemsFor(
+  issue: ProblemIssue,
+  description = 'The body does not match the schema.',
+) {
+  return {
+    400: requestValidationProblem(description, issue),
+    413: problemResponseDocument(
+      413,
+      'The request body is larger than the limit the service reads.',
+    ),
+    415: problemResponseDocument(415, 'The body was not sent as JSON.'),
+  }
 }

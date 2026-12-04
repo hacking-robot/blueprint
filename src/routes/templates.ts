@@ -10,8 +10,8 @@ import {
   anyCredentials,
   authenticationProblemsFor,
   EXAMPLES,
-  problemResponseDocument,
   requestExample,
+  requestValidationProblem,
   serverProblems,
 } from './openapi'
 import { onInvalid } from './validation'
@@ -61,7 +61,11 @@ export function templateRoutes(deps: TemplateDeps = {}): Hono<AppEnv> {
             'text/markdown': { schema: { type: 'string' }, example: EXAMPLES.templates.prd },
           },
         },
-        400: problemResponseDocument(400, 'The type is not one of the six document types.'),
+        400: requestValidationProblem('The type is not one of the six document types.', {
+          path: 'param.type',
+          message:
+            'Invalid option: expected one of "prd"|"architecture"|"adr"|"rfc"|"runbook"|"guide"',
+        }),
         ...authenticationProblemsFor('docs:read'),
         ...serverProblems,
       },

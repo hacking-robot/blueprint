@@ -29,15 +29,21 @@ import {
   anyCredentials,
   assetServerProblems,
   authenticationProblemsFor,
-  bodyProblems,
+  BAD_UUID_ISSUE,
+  badUuidProblem,
+  bodyProblemsFor,
   EXAMPLES,
+  forbiddenForDeletedListing,
   jsonContent,
   namedExample,
   notFoundProblem,
   problemExamples,
   problemResponseDocument,
   requestExample,
+  requestValidationProblem,
   serverProblems,
+  unauthenticatedProblem,
+  unsupportedMediaTypeProblem,
 } from './openapi'
 import {
   bodyWithin,
@@ -162,7 +168,7 @@ const refusedAssetChange = problemResponseDocument(
   {
     examples: {
       refusedBytes: namedExample('The replacement bytes are refused.', {
-        ...problemExamples.refusedAssetFile,
+        ...problemExamples.refusedAssetBytes,
       }),
       refusedName: namedExample('The new name is refused.', {
         ...problemExamples.refusedAssetName,
@@ -175,6 +181,15 @@ const refusedRestoredName = problemResponseDocument(
   422,
   'The replacement name is incompatible with the asset type.',
   { example: { ...problemExamples.refusedAssetName } },
+)
+const assetBodyProblems = bodyProblemsFor(
+  BAD_UUID_ISSUE,
+  'The path or the body does not match the schema.',
+)
+/** The 400 of a change of an asset, which reads a file or a new name. */
+const assetChange400 = requestValidationProblem(
+  'The path or the body does not match the schema: the identifier is not a UUID, the name is not one an asset may have, the multipart form is not one the route reads (no file part, a part of another name, text where a file is expected, a file sent twice), or the JSON is not a new name.',
+  BAD_UUID_ISSUE,
 )
 
 const maySeeDeletedAssets: MiddlewareHandler<AppEnv> = async (c, next) => {
@@ -364,13 +379,12 @@ export function assetRoutes(deps: { assets: AssetService; assetBytes: number }):
           description: 'Assets of the document, ordered by name.',
           content: jsonContent(assetListSchema, EXAMPLES.assetsList.answer),
         },
-        400: problemResponseDocument(
-          400,
+        400: badUuidProblem(
           'The document identifier is not a UUID, a query parameter is invalid, unknown or repeated, or only_deleted=true was sent without include_deleted=true.',
         ),
         404: noDocument,
-        ...authenticationProblemsFor(
-          'docs:read',
+        401: unauthenticatedProblem,
+        403: forbiddenForDeletedListing(
           'The caller is a service client without the `docs:read` scope, or requested deleted assets (`include_deleted=true` / `only_deleted=true`) without the `docs:delete` scope.',
         ),
         ...serverProblems,
@@ -405,17 +419,20 @@ export function assetRoutes(deps: { assets: AssetService; assetBytes: number }):
           description: 'The newly created assets at version 1.',
           content: jsonContent(uploadedAssetsSchema, EXAMPLES.uploadAssets.answer),
         },
-        400: bodyProblems[400],
+        400: badUuidProblem(
+          `The identifier in the path is not a UUID, or the multipart form is not one the route reads: no file part, a part of a name the route does not read, text where a file is expected, a file name that is not a valid asset name, a file name sent twice, or more than ${MAX_ASSETS_PER_UPLOAD} files.`,
+        ),
         404: noDocument,
         409: problemResponseDocument(
           409,
           'A live asset on this document already has one of the uploaded names.',
+          { example: { ...problemExamples.assetNameTaken } },
         ),
         413: problemResponseDocument(
           413,
           'An uploaded file exceeds MAX_ASSET_BYTES, or the multipart request body exceeds the upload body limit.',
         ),
-        415: problemResponseDocument(415, ASSET_UPLOAD_MEDIA_TYPE),
+        415: unsupportedMediaTypeProblem(ASSET_UPLOAD_MEDIA_TYPE),
         422: refusedUpload,
         ...authenticationProblemsFor('assets:write'),
         ...assetServerProblems,
@@ -465,10 +482,7 @@ export function assetRoutes(deps: { assets: AssetService; assetBytes: number }):
             'image/svg+xml': { schema: { type: 'string' }, example: EXAMPLES.assetContent },
           },
         },
-        400: problemResponseDocument(
-          400,
-          'The document identifier is not a UUID, or the asset name is invalid.',
-        ),
+        400: badUuidProblem('The document identifier is not a UUID, or the asset name is invalid.'),
         404: noAsset,
         ...authenticationProblemsFor('docs:read'),
         ...serverProblems,
@@ -506,18 +520,19 @@ export function assetRoutes(deps: { assets: AssetService; assetBytes: number }):
           description: 'The updated or renamed asset.',
           content: jsonContent(singleAssetSchema, { asset: EXAMPLES.renameAsset.after }),
         },
-        400: bodyProblems[400],
+        400: assetChange400,
         404: noAsset,
         409: problemResponseDocument(
           409,
           'Another live asset on this document already has the target name.',
+          { example: { ...problemExamples.assetNameTaken } },
         ),
         412: staleAssetVersion,
         413: problemResponseDocument(
           413,
           'The replacement file or request body exceeds its limit.',
         ),
-        415: problemResponseDocument(415, ASSET_PATCH_MEDIA_TYPES),
+        415: unsupportedMediaTypeProblem(ASSET_PATCH_MEDIA_TYPES),
         422: refusedAssetChange,
         ...authenticationProblemsFor('assets:write'),
         ...assetServerProblems,
@@ -574,10 +589,7 @@ export function assetRoutes(deps: { assets: AssetService; assetBytes: number }):
       parameters: [ifMatchAsset(EXAMPLES.deleteAsset.ifMatch)],
       responses: {
         204: { description: 'The asset is deleted. There is no body.' },
-        400: problemResponseDocument(
-          400,
-          'The document identifier is not a UUID, or the asset name is invalid.',
-        ),
+        400: badUuidProblem('The document identifier is not a UUID, or the asset name is invalid.'),
         404: noAsset,
         412: staleAssetVersion,
         ...authenticationProblemsFor('docs:delete'),
@@ -653,8 +665,7 @@ export function assetRoutes(deps: { assets: AssetService; assetBytes: number }):
             'image/svg+xml': { schema: { type: 'string' }, example: EXAMPLES.assetContent },
           },
         },
-        400: problemResponseDocument(
-          400,
+        400: badUuidProblem(
           'The document identifier is not a UUID, the asset name is invalid, or the version number is not a positive integer.',
         ),
         404: noAssetVersion,
@@ -691,11 +702,12 @@ export function assetRoutes(deps: { assets: AssetService; assetBytes: number }):
           description: 'The restored asset.',
           content: jsonContent(singleAssetSchema, { asset: EXAMPLES.restoreAsset.after }),
         },
-        ...bodyProblems,
+        ...assetBodyProblems,
         404: notFoundProblem('asset', 'No asset has this identifier.'),
         409: problemResponseDocument(
           409,
           'Retention has passed, the owning document is deleted, or a live asset already has this name.',
+          { example: { ...problemExamples.restoreAssetNameTaken } },
         ),
         412: staleAssetVersion,
         422: refusedRestoredName,

@@ -10,7 +10,8 @@ import { requireScope } from './auth'
 import {
   anyCredentials,
   authenticationProblemsFor,
-  bodyProblems,
+  badUuidProblem,
+  bodyProblemsFor,
   EXAMPLES,
   jsonContent,
   notFoundProblem,
@@ -108,7 +109,7 @@ export function clientRoutes(deps: { auth: AuthService }): Hono<AppEnv> {
             token: EXAMPLES.token,
           }),
         },
-        ...bodyProblems,
+        ...bodyProblemsFor({ path: 'body.scopes', message: 'at least one scope is needed' }),
         ...authenticationProblemsFor('admin'),
         409: problemResponseDocument(409, 'A live client of that name already exists.'),
         ...serverProblems,
@@ -137,7 +138,7 @@ export function clientRoutes(deps: { auth: AuthService }): Hono<AppEnv> {
       security: anyCredentials,
       responses: {
         204: { description: 'The client is revoked, or was already. There is no body.' },
-        400: problemResponseDocument(400, 'The identifier is not a UUID.'),
+        400: badUuidProblem(),
         404: notFoundProblem('client', 'No client has this identifier.'),
         ...authenticationProblemsFor('admin'),
         ...serverProblems,

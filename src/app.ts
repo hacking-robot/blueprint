@@ -108,6 +108,13 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
   app.use(requestId())
   app.use(requestLogging(deps.logger))
 
+  const timedOut = () => new HTTPException(503, { cause: problems.timeout() })
+  const requestTimeout = timeout(deps.requestTimeoutMs ?? REQUEST_TIMEOUT_MS, timedOut)
+  const assetBodyTimeout = timeout(deps.assetBodyTimeoutMs ?? ASSET_BODY_TIMEOUT_MS, timedOut)
+  app.use(async (c, next) =>
+    readsAnAssetBody(c) ? assetBodyTimeout(c, next) : requestTimeout(c, next),
+  )
+
   // The documentation page loads its script from a CDN, so it has a content
   // security policy of its own. It is registered before the general one, which
   // therefore does not apply to it. Scalar's developer tools are switched off:
@@ -144,12 +151,6 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
   )
 
   app.use(secureHeaders())
-  const timedOut = () => new HTTPException(503, { cause: problems.timeout() })
-  const requestTimeout = timeout(deps.requestTimeoutMs ?? REQUEST_TIMEOUT_MS, timedOut)
-  const assetBodyTimeout = timeout(deps.assetBodyTimeoutMs ?? ASSET_BODY_TIMEOUT_MS, timedOut)
-  app.use(async (c, next) =>
-    readsAnAssetBody(c) ? assetBodyTimeout(c, next) : requestTimeout(c, next),
-  )
 
   app.route('/', metaRoutes(deps))
 

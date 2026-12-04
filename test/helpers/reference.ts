@@ -60,10 +60,23 @@ export function faultsOfReference(document: Json): string[] {
       }
       const requestMedia = Object.values(operation.requestBody?.content ?? {})
       for (const media of requestMedia) {
+        if (media.example !== undefined && media.examples !== undefined) {
+          faults.push(`${name}: request sets both example and examples`)
+        }
         if (exampleOf(media, document) === undefined)
           faults.push(`${name}: no example of its request`)
       }
       const parameters = parametersOf(operation, document)
+      const pathParams = new Set(
+        parameters
+          .filter((p) => p.in === 'path' && typeof p.name === 'string')
+          .map((p) => p.name as string),
+      )
+      const queryParams = new Set(
+        parameters
+          .filter((p) => p.in === 'query' && typeof p.name === 'string')
+          .map((p) => p.name as string),
+      )
       for (const parameter of parameters) {
         if (exampleOf(parameter, document) === undefined) {
           // A parameter that names a component which is not there is named by that reference.
@@ -79,6 +92,9 @@ export function faultsOfReference(document: Json): string[] {
       for (const [status, response] of successes) {
         // An answer without content, such as a 204, is its own example.
         for (const media of Object.values(response.content ?? {})) {
+          if (media.example !== undefined && media.examples !== undefined) {
+            faults.push(`${name}: ${status} answer sets both example and examples`)
+          }
           if (exampleOf(media, document) === undefined)
             faults.push(`${name}: no example of its ${status} answer`)
         }
@@ -105,6 +121,9 @@ export function faultsOfReference(document: Json): string[] {
           continue
         }
         for (const [mediaType, media] of mediaEntries) {
+          if (media.example !== undefined && media.examples !== undefined) {
+            faults.push(`${name}: ${status} error sets both example and examples`)
+          }
           // A status with more than one reason has an example per reason: each is read.
           const examples = allExamplesOf(media, document)
           if (examples.length === 0) {
@@ -116,8 +135,56 @@ export function faultsOfReference(document: Json): string[] {
             if (isRecord(example) && example.status !== Number(status)) {
               faults.push(`${name}: ${status} problem example has status ${String(example.status)}`)
             }
+            if (status === '400' && isRecord(example) && Array.isArray(example.errors)) {
+              for (const fault of requestIssueTargetFaults(
+                name,
+                example.errors,
+                pathParams,
+                queryParams,
+                requestMedia.length > 0,
+              )) {
+                faults.push(fault)
+              }
+            }
           }
         }
+      }
+    }
+  }
+  return faults
+}
+
+/** Checks that every `errors[].path` in a 400 example names a parameter or body that the operation actually declares. */
+function requestIssueTargetFaults(
+  name: string,
+  issues: readonly Json[],
+  pathParams: ReadonlySet<string>,
+  queryParams: ReadonlySet<string>,
+  hasBody: boolean,
+): string[] {
+  const faults: string[] = []
+  for (const issue of issues) {
+    if (!isRecord(issue) || typeof issue.path !== 'string') continue
+    const path = issue.path
+    if (path.startsWith('param.')) {
+      const target = path.slice('param.'.length).split('.')[0] ?? ''
+      if (!pathParams.has(target)) {
+        faults.push(`${name}: 400 problem example names absent path parameter "${target}"`)
+      }
+    } else if (path === 'query') {
+      if (queryParams.size === 0) {
+        faults.push(
+          `${name}: 400 problem example names query on an operation with no query parameters`,
+        )
+      }
+    } else if (path.startsWith('query.')) {
+      const target = path.slice('query.'.length).split('.')[0] ?? ''
+      if (!queryParams.has(target)) {
+        faults.push(`${name}: 400 problem example names absent query parameter "${target}"`)
+      }
+    } else if (path === 'body' || path.startsWith('body.')) {
+      if (!hasBody) {
+        faults.push(`${name}: 400 problem example names body on an operation with no request body`)
       }
     }
   }
@@ -185,7 +252,7 @@ export function allExamplesOf(holder: WithExample, document: Json): Json[] {
     } else if (isRecord(one.examples)) {
       for (const named of Object.values(one.examples)) {
         // A named example of OpenAPI is `{ summary, value }`.
-        const value = isRecord(named) && 'value' in named ? named.value : named
+        const value = isRecord(named) && 'value' in named ? named.value : undefined
         if (value !== null && value !== undefined) found.push(value)
       }
     }

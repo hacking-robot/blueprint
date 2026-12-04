@@ -10,7 +10,7 @@ import {
 } from '../../src/domain/documents'
 import { problemTypes, problemTypeUri } from '../../src/domain/problems'
 import { DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT } from '../../src/domain/search'
-import { EXAMPLES, jsonContent, requestExample } from '../../src/routes/openapi'
+import { EXAMPLES, jsonContent, problemContent, requestExample } from '../../src/routes/openapi'
 import { createTestApp, HUMANS } from '../helpers/app'
 import { anAsset } from '../helpers/asset'
 import { basicCredentials } from '../helpers/auth'
@@ -339,6 +339,132 @@ describe('the reference', () => {
       'GET /bad-error-shape: 500 problem example has status 404',
       'GET /named-errors: 403 problem example has status 404',
       'GET /listed-errors: 403 problem example has status 404',
+    ])
+  })
+
+  test('names 400 problem examples whose issue paths do not belong to the operation, and media types setting both example and examples', () => {
+    const ok204 = { description: 'No body.' }
+    const bad400 = (path: string): Json => ({
+      description: 'Bad request.',
+      content: {
+        'application/problem+json': {
+          example: {
+            type: 'https://blueprint.example/problems/request-validation',
+            title: 'Request validation failed',
+            status: 400,
+            request_id: 'req-1',
+            errors: [{ path, message: 'invalid' }],
+          },
+        },
+      },
+    })
+    expect(
+      faultsOfReference({
+        tags: [{ name: 'Meta', description: 'Meta.' }],
+        paths: {
+          '/wrong-param/{id}': {
+            get: {
+              summary: 'Wrong param',
+              description: 'Names an absent path parameter.',
+              tags: ['Meta'],
+              parameters: [{ name: 'id', in: 'path', example: '1' }],
+              responses: { '204': ok204, '400': bad400('param.slug'), ...baseErrors },
+            },
+          },
+          '/wrong-query': {
+            get: {
+              summary: 'Wrong query',
+              description: 'Names an absent query parameter.',
+              tags: ['Meta'],
+              parameters: [{ name: 'kind', in: 'query', example: 'applications' }],
+              responses: { '204': ok204, '400': bad400('query.limit'), ...baseErrors },
+            },
+          },
+          '/no-query': {
+            get: {
+              summary: 'No query',
+              description: 'Names query with no query parameters.',
+              tags: ['Meta'],
+              responses: { '204': ok204, '400': bad400('query'), ...baseErrors },
+            },
+          },
+          '/no-body': {
+            get: {
+              summary: 'No body',
+              description: 'Names body with no request body.',
+              tags: ['Meta'],
+              responses: { '204': ok204, '400': bad400('body.name'), ...baseErrors },
+            },
+          },
+          '/both-examples': {
+            post: {
+              summary: 'Both examples',
+              description: 'Sets both example and examples on request, 200 and 500.',
+              tags: ['Meta'],
+              requestBody: {
+                content: {
+                  'application/json': {
+                    example: { a: 1 },
+                    examples: { one: { summary: 'One', value: { a: 1 } } },
+                  },
+                },
+              },
+              responses: {
+                '200': {
+                  description: 'OK.',
+                  content: {
+                    'application/json': {
+                      example: { ok: true },
+                      examples: { one: { summary: 'One', value: { ok: true } } },
+                    },
+                  },
+                },
+                '400': bad400('body.a'),
+                '413': problem(413, 'payload-too-large'),
+                '415': problem(415, 'unsupported-media-type'),
+                '500': {
+                  description: 'Internal.',
+                  content: {
+                    'application/problem+json': {
+                      example: problemExample(500, 'internal'),
+                      examples: { one: { summary: 'One', value: problemExample(500, 'internal') } },
+                    },
+                  },
+                },
+                '503': problem(503, 'request-timeout'),
+              },
+            },
+          },
+          '/named-without-value': {
+            get: {
+              summary: 'Named without value',
+              description: 'A named example without a value is none.',
+              tags: ['Meta'],
+              responses: {
+                '204': ok204,
+                '403': {
+                  description: 'Forbidden.',
+                  content: {
+                    'application/problem+json': {
+                      examples: { empty: { summary: 'Missing value' } },
+                    },
+                  },
+                },
+                ...baseErrors,
+              },
+            },
+          },
+        },
+      }),
+    ).toEqual([
+      'GET /wrong-param/{id}: 400 problem example names absent path parameter "slug"',
+      'GET /wrong-query: 400 problem example names absent query parameter "limit"',
+      'GET /no-query: 400 problem example names query on an operation with no query parameters',
+      'GET /no-body: 400 problem example names body on an operation with no request body',
+      'POST /both-examples: request sets both example and examples',
+      'POST /both-examples: 200 answer sets both example and examples',
+      'POST /both-examples: 500 error sets both example and examples',
+      'GET /named-without-value: no example of its 403 error',
     ])
   })
 
@@ -1036,6 +1162,14 @@ describe('the reference', () => {
       'An example in the reference does not match its schema',
     )
     expect(() => jsonContent(z.object({ name: z.string() }), { name: 'a' })).not.toThrow()
+    expect(() =>
+      problemContent({
+        example: { type: 't', title: 'T', status: 500, request_id: 'r' },
+        examples: {
+          one: { summary: 'One', value: { type: 't', title: 'T', status: 500, request_id: 'r' } },
+        },
+      }),
+    ).toThrow('OpenAPI problemContent cannot set both example and examples')
   })
 
   test('finds where an example and an answer part ways', () => {

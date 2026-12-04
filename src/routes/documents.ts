@@ -40,17 +40,30 @@ import { requireScope } from './auth'
 import {
   anyCredentials,
   authenticationProblemsFor,
-  bodyProblems,
+  BAD_UUID_ISSUE,
+  badUuidProblem,
+  bodyProblemsFor,
   EXAMPLES,
+  forbiddenForDeletedListing,
   forbiddenForScope,
   jsonContent,
+  namedExample,
   notFoundProblem,
   problemExamples,
   problemResponseDocument,
   requestExample,
+  requestValidationProblem,
   serverProblems,
+  unsupportedMediaTypeProblem,
 } from './openapi'
-import { isMultipart, jsonOnly, jsonOrMultipart, onInvalid, sentOnce } from './validation'
+import {
+  DOCUMENT_MEDIA_TYPES,
+  isMultipart,
+  jsonOnly,
+  jsonOrMultipart,
+  onInvalid,
+  sentOnce,
+} from './validation'
 
 const singleDocumentSchema = z.object({ document: documentSchema }).meta({ ref: 'SingleDocument' })
 const singleVersionSchema = z.object({ version: versionSchema }).meta({ ref: 'SingleVersion' })
@@ -143,14 +156,24 @@ const CACHE_CONTROL = 'private, no-cache'
 /** User content is served with a sandboxing policy, whatever its type (architecture.md, section 10). */
 const SANDBOX = "sandbox; default-src 'none'"
 
-/** What a write answers when the caller may not do it: for its scopes, or because it is a service client and the header says approved. Only a person can approve (FR-U7). */
+/**
+ * What a write answers when the caller may not do it: for its scopes, or
+ * because it is a service client and the header says approved. Only a person
+ * can approve (FR-U7). The header of a change comes as JSON, so its issue has
+ * no place in a file.
+ */
 const forbiddenWrite = forbiddenForScope(
   'docs:write',
   'The caller is a service client without the `docs:write` scope, or tried to set the status to `approved`, which only a person can do.',
   true,
 )
-const forbiddenList = forbiddenForScope(
-  'docs:read',
+/** The same where the file is sent: for a Markdown document, the issue of a refused approval names the place of `status` in the file. */
+const forbiddenWriteOfFile = forbiddenForScope(
+  'docs:write',
+  'The caller is a service client without the `docs:write` scope, or tried to set the status to `approved`, which only a person can do. For a Markdown document the issue names the place of `status` in the file.',
+  true,
+)
+const forbiddenList = forbiddenForDeletedListing(
   'The caller is a service client without the `docs:read` scope, or requested deleted documents (`include_deleted=true`) without the `docs:delete` scope.',
 )
 const noDocument = notFoundProblem(
@@ -161,18 +184,65 @@ const staleRevision = problemResponseDocument(
   412,
   'If-Match does not hold the ETag of the current revision: another write landed after the client read the document. The detail names the current revision.',
 )
+/**
+ * The 422 of a creation: the header is refused with the place of each issue
+ * in the file, among them a header whose collection does not exist or is
+ * archived. An example per reason of the header.
+ */
+const refusedHeaderOfCreate = problemResponseDocument(
+  422,
+  'The header is refused, with one issue per field and its place in the file when it is in a file: a header whose collection does not exist, or is archived, is refused so on `collection`. Or the bytes of the file are not those of its type. An example per reason of the header.',
+  {
+    examples: {
+      inTheFile: namedExample('A field of the header is refused.', {
+        ...problemExamples.refusedHeaderInFile,
+      }),
+      noSuchCollection: namedExample('The header names a collection that does not exist.', {
+        ...problemExamples.noSuchCollectionOfTheHeader,
+      }),
+    },
+  },
+)
+/**
+ * The 422 of a replacement. The document stays where it is, so its header
+ * must name the collection it is in: one that names another is refused as a
+ * field of the header is.
+ */
 const refusedHeader = problemResponseDocument(
   422,
-  'The header is refused, with one issue per field and its place in the file when it is in a file; or the bytes of the file are not those of its type.',
+  'The header is refused, with one issue per field and its place in the file when it is in a file; or the bytes of the file are not those of its type. A header that names another collection than the one the document is in is refused so, since a replacement cannot move it.',
 )
+/**
+ * The 422 of a change whose file is not sent: the header came as JSON, so an
+ * issue of it has no place in a file. An example per reason that has words of
+ * its own.
+ */
 const refusedChange = problemResponseDocument(
   422,
-  'The header is refused, with one issue per field and no position, since the header came as JSON; the change sets the collection of the header to one the path does not name, which cannot be done without a path; or the path places the document in a collection that does not exist or is archived, as a creation there is refused.',
-  { example: { ...problemExamples.refusedHeaderChange } },
+  'The header is refused, with one issue per field and no position, since the header came as JSON; or the change sets the collection of the header to one the path does not name, which cannot be done without a path. Or the header as it is stored cannot take the change on its own, as one written as a single collection in braces may not: the answer then asks for the whole file. Or the document is moved to a path in a collection that does not exist or is archived, which takes no document.',
+  {
+    examples: {
+      refusedHeader: namedExample('The header sent is refused.', {
+        ...problemExamples.refusedHeaderChange,
+      }),
+      noSuchCollection: namedExample('The document is moved to a collection that does not exist.', {
+        ...problemExamples.noSuchCollection,
+      }),
+    },
+  },
+)
+const refusedRevert = problemResponseDocument(
+  422,
+  'The version cannot be written again as it is. Its header is written as one collection in braces, `{ … }`, so the fields the service owns cannot be set anew in it, or its collection cannot be changed where it stands in the file. The answer says how to send the file of that version instead.',
+  { example: { ...problemExamples.refusedRevert } },
 )
 const documentTooLarge = problemResponseDocument(
   413,
   'The document, or the request body, is over its limit.',
+)
+const documentBodyProblems = bodyProblemsFor(
+  BAD_UUID_ISSUE,
+  'The path or the body does not match the schema.',
 )
 
 const encode = (text: string): Uint8Array => new TextEncoder().encode(text)
@@ -432,20 +502,25 @@ export function documentRoutes(deps: { documents: DocumentService }): Hono<AppEn
             warnings: [EXAMPLES.createDocument.warning],
           }),
         },
-        400: bodyProblems[400],
-        415: problemResponseDocument(
-          415,
+        400: requestValidationProblem('The body does not match the schema.', {
+          path: 'body.path',
+          message:
+            'names no file inside a collection. A path is the address of a collection, then the file: applications/checkout/architecture.md',
+        }),
+        415: unsupportedMediaTypeProblem(
+          DOCUMENT_MEDIA_TYPES,
           'The body was sent in a media type the route does not read. A document is sent as JSON, or as multipart/form-data.',
         ),
         ...authenticationProblemsFor('docs:write'),
         // The same status as a caller without the scope, and one more reason: only a person can approve.
-        403: forbiddenWrite,
+        403: forbiddenWriteOfFile,
         409: problemResponseDocument(
           409,
           'A document that is not deleted has the path, or a document has the id the header chose.',
+          { example: { ...problemExamples.documentPathTaken } },
         ),
         413: documentTooLarge,
-        422: refusedHeader,
+        422: refusedHeaderOfCreate,
         ...serverProblems,
       },
     }),
@@ -528,9 +603,13 @@ export function documentRoutes(deps: { documents: DocumentService }): Hono<AppEn
             'The folders under the path asked for, or under the collection. The example holds the one folder of the collection of the examples that the filters leave a document in.',
           content: jsonContent(folderListSchema, EXAMPLES.folders.answer),
         },
-        400: problemResponseDocument(
-          400,
+        400: requestValidationProblem(
           'A query parameter does not match the schema, two filters disagree, or neither a collection nor a path is sent, or the path is not inside the collection.',
+          {
+            path: 'query',
+            message:
+              'names no folder. Send collection for the folders of a collection, or path for those of a folder',
+          },
         ),
         ...authenticationProblemsFor('docs:read'),
         403: forbiddenList,
@@ -557,7 +636,7 @@ export function documentRoutes(deps: { documents: DocumentService }): Hono<AppEn
           description: 'The document. Its ETag is `"<id>-r<revision>"`.',
           content: jsonContent(singleDocumentSchema, { document: EXAMPLES.document }),
         },
-        400: problemResponseDocument(400, 'The identifier is not a UUID.'),
+        400: badUuidProblem(),
         404: noDocument,
         ...authenticationProblemsFor('docs:read'),
         ...serverProblems,
@@ -594,7 +673,7 @@ export function documentRoutes(deps: { documents: DocumentService }): Hono<AppEn
             warnings: [],
           }),
         },
-        ...bodyProblems,
+        ...documentBodyProblems,
         404: noDocument,
         ...authenticationProblemsFor('docs:write'),
         // After the credentials, which describe a 403 without the reason that is approval.
@@ -602,6 +681,7 @@ export function documentRoutes(deps: { documents: DocumentService }): Hono<AppEn
         409: problemResponseDocument(
           409,
           'A document that is not deleted has the path the document is moved to.',
+          { example: { ...problemExamples.documentPathTaken } },
         ),
         412: staleRevision,
         413: documentTooLarge,
@@ -640,7 +720,7 @@ export function documentRoutes(deps: { documents: DocumentService }): Hono<AppEn
       parameters: [ifMatch(EXAMPLES.delete.ifMatch)],
       responses: {
         204: { description: 'The document is deleted, or was already. There is no body.' },
-        400: problemResponseDocument(400, 'The identifier is not a UUID.'),
+        400: badUuidProblem(),
         404: notFoundProblem('document', 'No document has this identifier, deleted or not.'),
         ...authenticationProblemsFor('docs:delete'),
         412: staleRevision,
@@ -680,12 +760,13 @@ export function documentRoutes(deps: { documents: DocumentService }): Hono<AppEn
             'The document, not deleted any more, at the revision it had when it was deleted. The example brings it back at another path. Its ETag names the revision.',
           content: jsonContent(singleDocumentSchema, { document: EXAMPLES.restore.after }),
         },
-        ...bodyProblems,
+        ...documentBodyProblems,
         404: notFoundProblem('document', 'No document has this identifier, deleted or not.'),
         ...authenticationProblemsFor('docs:delete'),
         409: problemResponseDocument(
           409,
           'The retention is over, or a document that is not deleted has the path.',
+          { example: { ...problemExamples.restoreDocumentPathTaken } },
         ),
         412: staleRevision,
         ...serverProblems,
@@ -735,8 +816,7 @@ export function documentRoutes(deps: { documents: DocumentService }): Hono<AppEn
             'text/markdown': { schema: { type: 'string' }, example: EXAMPLES.documentContent },
           },
         },
-        400: problemResponseDocument(
-          400,
+        400: badUuidProblem(
           'The identifier is not a UUID, `links` is neither `original` nor `resolved`, or a query parameter is unknown or repeated.',
         ),
         404: noDocument,
@@ -770,7 +850,7 @@ export function documentRoutes(deps: { documents: DocumentService }): Hono<AppEn
             'The outgoing links of the current revision, with the document indexing state and ETag.',
           content: jsonContent(documentLinksSchema, EXAMPLES.documentLinks),
         },
-        400: problemResponseDocument(400, 'The identifier is not a UUID.'),
+        400: badUuidProblem(),
         404: noDocument,
         ...authenticationProblemsFor('docs:read'),
         ...serverProblems,
@@ -815,14 +895,14 @@ export function documentRoutes(deps: { documents: DocumentService }): Hono<AppEn
             warnings: [EXAMPLES.createDocument.warning],
           }),
         },
-        ...bodyProblems,
+        ...documentBodyProblems,
         404: noDocument,
         ...authenticationProblemsFor('docs:write'),
-        403: forbiddenWrite,
+        403: forbiddenWriteOfFile,
         412: staleRevision,
         413: documentTooLarge,
-        415: problemResponseDocument(
-          415,
+        415: unsupportedMediaTypeProblem(
+          DOCUMENT_MEDIA_TYPES,
           'The body was sent in a media type the route does not read. A file is sent as JSON, or as multipart/form-data.',
         ),
         422: refusedHeader,
@@ -924,8 +1004,7 @@ export function documentRoutes(deps: { documents: DocumentService }): Hono<AppEn
             'The version. The example is the first revision of the document of the examples.',
           content: jsonContent(singleVersionSchema, { version: EXAMPLES.version }),
         },
-        400: problemResponseDocument(
-          400,
+        400: badUuidProblem(
           'The identifier is not a UUID, or the number of the version is not a whole number of 1 or more.',
         ),
         404: notFoundProblem(
@@ -964,8 +1043,7 @@ export function documentRoutes(deps: { documents: DocumentService }): Hono<AppEn
             'text/markdown': { schema: { type: 'string' }, example: EXAMPLES.documentContent },
           },
         },
-        400: problemResponseDocument(
-          400,
+        400: badUuidProblem(
           'The identifier is not a UUID, or the number of the version is not a whole number of 1 or more.',
         ),
         404: notFoundProblem(
@@ -1008,16 +1086,16 @@ export function documentRoutes(deps: { documents: DocumentService }): Hono<AppEn
             warnings: [EXAMPLES.createDocument.warning],
           }),
         },
-        ...bodyProblems,
+        ...documentBodyProblems,
         404: notFoundProblem(
           'version',
           'No document that is not deleted has this identifier, or it has no version with this number.',
         ),
         ...authenticationProblemsFor('docs:write'),
-        403: forbiddenWrite,
+        403: forbiddenWriteOfFile,
         412: staleRevision,
         413: documentTooLarge,
-        422: refusedHeader,
+        422: refusedRevert,
         ...serverProblems,
       },
     }),
@@ -1054,9 +1132,9 @@ export function documentRoutes(deps: { documents: DocumentService }): Hono<AppEn
             resolved_by: 'path',
           }),
         },
-        400: problemResponseDocument(
-          400,
+        400: requestValidationProblem(
           'The reference is empty, holds a null character or half of a surrogate pair, or a parameter is not one the route reads.',
+          { path: 'query.reference', message: 'is empty' },
         ),
         404: notFoundProblem(
           'document',
