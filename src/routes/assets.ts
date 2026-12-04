@@ -37,6 +37,7 @@ import {
   jsonContent,
   namedExample,
   notFoundProblem,
+  notFoundProblems,
   problemExamples,
   problemResponseDocument,
   requestExample,
@@ -146,20 +147,34 @@ const noDocument = notFoundProblem(
   'document',
   'No document that is not deleted has this identifier.',
 )
-const noAsset = notFoundProblem(
-  'asset',
-  'No document that is not deleted has this identifier, or it has no live asset with this name.',
-)
-const noAssetVersion = notFoundProblem(
-  'version',
+const noLiveAsset =
+  'No document that is not deleted has this identifier, or it has no live asset with this name.'
+const noAsset = notFoundProblems(noLiveAsset, 'document', 'asset')
+const noAssetVersion = notFoundProblems(
   'No document that is not deleted has this identifier, it has no live asset with this name, or the asset has no version with this number.',
+  'document',
+  'asset',
+  'version',
 )
 
-/** The 422 of an upload: a file the service refuses. */
+/** The 422 of an upload: files the service refuses. An example per reason. */
 const refusedUpload = problemResponseDocument(
   422,
-  'One or more files have a disallowed type (executable, script, HTML) or unrecognised bytes.',
-  { example: { ...problemExamples.refusedAssetFile } },
+  'One or more files have a disallowed type, by their extension or by their bytes (an executable, a script, HTML), or bytes of no type the service recognises.',
+  {
+    examples: {
+      disallowedExtension: namedExample('A file has a disallowed extension.', {
+        ...problemExamples.refusedAssetFile,
+      }),
+      refusedScript: namedExample('The bytes of a file are an executable script.', {
+        ...problemExamples.refusedScript,
+      }),
+      unrecognisedBytes: namedExample(
+        'The bytes of a file are of no type the service recognises.',
+        { ...problemExamples.unrecognisedBytes },
+      ),
+    },
+  },
 )
 /** The 422 of a change of an asset: its bytes, or its new name. An example per reason. */
 const refusedAssetChange = problemResponseDocument(
@@ -707,7 +722,19 @@ export function assetRoutes(deps: { assets: AssetService; assetBytes: number }):
         409: problemResponseDocument(
           409,
           'Retention has passed, the owning document is deleted, or a live asset already has this name.',
-          { example: { ...problemExamples.restoreAssetNameTaken } },
+          {
+            examples: {
+              nameTaken: namedExample('A live asset already has this name.', {
+                ...problemExamples.restoreAssetNameTaken,
+              }),
+              retentionOver: namedExample('The retention has passed.', {
+                ...problemExamples.assetRetentionOver,
+              }),
+              documentDeleted: namedExample('The document that owns the asset is deleted.', {
+                ...problemExamples.assetOfDeletedDocument,
+              }),
+            },
+          },
         ),
         412: staleAssetVersion,
         422: refusedRestoredName,

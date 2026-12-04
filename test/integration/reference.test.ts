@@ -3,7 +3,7 @@ import { PostgreSqlContainer, type StartedPostgreSqlContainer } from '@testconta
 import { pino } from 'pino'
 import { type AppDeps, createApp } from '../../src/app'
 import { newId } from '../../src/domain/ids'
-import { EXAMPLES } from '../../src/routes/openapi'
+import { ARCHIVED_COLLECTION, DELETED_LONG_AGO, EXAMPLES } from '../../src/routes/openapi'
 import { createAssetService } from '../../src/services/asset/service'
 import { createAuditService } from '../../src/services/audit/service'
 import { createAuthService } from '../../src/services/auth/service'
@@ -27,6 +27,7 @@ import {
   RETENTION_DELETED_DAYS,
 } from '../helpers/app'
 import { basicCredentials } from '../helpers/auth'
+import { hostileFiles, pdfFile } from '../helpers/binary-files'
 import {
   LOCAL_S3_CREDENTIALS,
   LOCAL_S3_REGION,
@@ -96,6 +97,68 @@ const IN_A_COLLECTION_THAT_IS_NOT = EXAMPLES.createDocument.request.content.repl
   'collection: applications/checkout',
   'collection: applications/ledger',
 )
+/** The file of the examples, naming the collection that is archived. */
+const IN_THE_ARCHIVED_COLLECTION = EXAMPLES.createDocument.request.content.replace(
+  'collection: applications/checkout',
+  `collection: ${ARCHIVED_COLLECTION}`,
+)
+/** The collection that is archived in the examples: the generation before the collection of the examples. */
+const RETIRED_COLLECTION = {
+  kind: 'application',
+  slug: 'checkout-v1',
+  name: 'Checkout v1',
+  description: 'The first generation of the checkout service, replaced by Checkout.',
+  owners: ['payments-platform'],
+  default_classification: 'confidential',
+  labels: { team: 'payments' },
+}
+/** A collection that is active in the examples, beside the one of the examples: a document moves from one to the other. */
+const PAYMENTS_COLLECTION = {
+  kind: 'application',
+  slug: 'payments',
+  name: 'Payments',
+  description: 'The payments platform.',
+  owners: ['payments-platform'],
+  default_classification: 'confidential',
+  labels: { team: 'payments' },
+}
+/** The time the examples name, as the rows of the test are set to it. */
+const LONG_AGO = new Date(DELETED_LONG_AGO)
+/** A service token of the shape the service reads, which no client has: the credentials are not recognised. */
+const NO_SUCH_TOKEN = `bp_${'0'.repeat(43)}`
+/**
+ * The file of a document as a header is written in one collection in braces.
+ * No line can be added to a header written this way, so it is accepted only with the fields the service owns in it: a replacement may send them.
+ */
+const inBraces = (id: string, created: string, updated: string, title = 'Flow'): string =>
+  `---\n{ schema_version: 1, title: ${title}, type: prd, collection: applications/checkout, owners: [payments-platform], prd: { priority: P1 }, id: ${id}, created: ${created}, updated: ${updated}, revision: 1 }\n---\n\n# ${title}\n`
+/** A file that names its collection through an anchor that another field uses: the collection cannot be changed where it stands. */
+const ANCHORED_HEADER = [
+  '---',
+  'schema_version: 1',
+  'title: Reconcile payments',
+  'type: prd',
+  'collection: &home applications/checkout',
+  'owners: [payments-platform]',
+  'prd:',
+  '  priority: P1',
+  '  applications: [*home]',
+  '---',
+  '',
+  '# Reconcile payments',
+  '',
+].join('\n')
+/** A document whose file is read from its bytes: a PDF deck of the collection of the examples, with its header as JSON. */
+const DECK = {
+  path: 'applications/checkout/slides/checkout-flow.pdf',
+  header: JSON.stringify({
+    title: 'The flow of the checkout',
+    type: 'guide',
+    collection: 'applications/checkout',
+    owners: ['payments-platform'],
+    guide: { applies_to: ['applications/checkout'] },
+  }),
+}
 
 /** An error the reference documents, on the operation that gives it. */
 interface Keyed {
@@ -128,9 +191,21 @@ describe('the error examples of the reference, against the service', () => {
   const human = basicCredentials('alice', HUMANS.alice)
   /** An asset of the document of the examples that is deleted, as the example of a restoring needs one. */
   let deletedAssetId = ''
+  /** An asset deleted past the retention, and one whose document is deleted. */
+  let expiredAssetId = ''
+  let orphanAssetId = ''
   let deletedDocId = ''
+  /** A document deleted past the retention, and one that is deleted with an asset of its own. */
+  let expiredDocId = ''
+  let nightlyDocId = ''
   let movedDocId = ''
   let flowDocId = ''
+  /** A document whose header is written in one collection in braces. */
+  let bracedDocId = ''
+  /** A document that changed collection since its first version, whose file cannot take the change. */
+  let anchoredDocId = ''
+  /** A document whose file is read from its bytes. */
+  let deckId = ''
   let pendingJobId = ''
   let reader = ''
   let writer = ''
@@ -247,6 +322,33 @@ describe('the error examples of the reference, against the service', () => {
       body: JSON.stringify(body),
     })
 
+  /** A request in multipart, as a person makes it: each part a text or a file. */
+  const multipartOf = (
+    method: string,
+    path: string,
+    parts: Record<string, string | File>,
+    headers: Record<string, string> = {},
+  ) => {
+    const form = new FormData()
+    for (const [name, value] of Object.entries(parts)) form.append(name, value)
+    return app.request(path, {
+      method,
+      headers: { Authorization: human, ...headers },
+      body: form,
+    })
+  }
+
+  /** A request without a body, as a person makes it. */
+  const bare = (method: string, path: string) =>
+    app.request(path, { method, headers: { Authorization: human } })
+
+  /** The identifier of the document a creation answers. */
+  const idOf = async (res: Response) => {
+    const text = await res.text()
+    expect(res.status, text).toBe(201)
+    return (JSON.parse(text) as { document: { id: string } }).document.id
+  }
+
   beforeAll(async () => {
     ;[container, store] = await Promise.all([
       new PostgreSqlContainer('pgvector/pgvector:0.8.7-pg18-trixie').start(),
@@ -350,25 +452,108 @@ describe('the error examples of the reference, against the service', () => {
     writer = (JSON.parse(asWriterText) as { token: string }).token
     tokens.set('docs:read', Promise.resolve(reader))
     tokens.set('docs:write', Promise.resolve(writer))
+    // A collection that is archived: its slug stays taken, and it takes no document. And one that is active, beside the collection of the examples, for a document that changes collection.
+    expect((await json('POST', '/v1/collections', RETIRED_COLLECTION)).status).toBe(201)
+    expect((await bare('DELETE', `/v1/collections/${ARCHIVED_COLLECTION}`)).status).toBe(204)
+    expect((await json('POST', '/v1/collections', PAYMENTS_COLLECTION)).status).toBe(201)
+    /** The file of the examples under another title. */
+    const story = (title: string) =>
+      EXAMPLES.createDocument.request.content.replace(
+        'title: Checkout v2: asynchronous payment reconciliation',
+        `title: ${title}`,
+      )
+    // A document deleted long enough ago that it can no longer be brought back: at the time the examples name.
+    expiredDocId = await idOf(
+      await json('POST', '/v1/documents', {
+        path: 'applications/checkout/prd/sunset-legacy-checkout.md',
+        content: story('Sunset the legacy checkout'),
+      }),
+    )
+    expect((await bare('DELETE', `/v1/documents/${expiredDocId}`)).status).toBe(204)
+    await database.pool.query('update documents set deleted_at = $1::timestamptz where id = $2', [
+      DELETED_LONG_AGO,
+      expiredDocId,
+    ])
+    // A document that is deleted with an asset of its own, which cannot come back before it does.
+    nightlyDocId = await idOf(
+      await json('POST', '/v1/documents', {
+        path: 'applications/checkout/runbooks/nightly-reconciliation.md',
+        content: story('Nightly reconciliation'),
+      }),
+    )
+    // A document whose header is written in one collection in braces: a change cannot add a field to it.
+    bracedDocId = await idOf(
+      await json('POST', '/v1/documents', {
+        path: 'applications/checkout/prd/reconcile.md',
+        content: BLOCK_HEADER_V1,
+      }),
+    )
+    const braced = (await (await bare('GET', `/v1/documents/${bracedDocId}`)).json()) as {
+      document: { header: { created: string; updated: string } }
+    }
+    expect(
+      (
+        await json('PUT', `/v1/documents/${bracedDocId}/content`, {
+          content: inBraces(
+            bracedDocId,
+            braced.document.header.created,
+            braced.document.header.updated,
+          ),
+        })
+      ).status,
+    ).toBe(200)
+    // A document whose first version names its collection through an anchor that another field uses, and which has changed collection since: the anchor stops a revert.
+    anchoredDocId = await idOf(
+      await json('POST', '/v1/documents', {
+        path: 'applications/checkout/prd/reconcile-payments.md',
+        content: ANCHORED_HEADER,
+      }),
+    )
+    expect(
+      (
+        await json('PUT', `/v1/documents/${anchoredDocId}/content`, {
+          content: BLOCK_HEADER_V1,
+        })
+      ).status,
+    ).toBe(200)
+    expect(
+      (
+        await json('PATCH', `/v1/documents/${anchoredDocId}`, {
+          path: 'applications/payments/prd/reconcile-payments.md',
+        })
+      ).status,
+    ).toBe(200)
+    // A document whose file is read from its bytes.
+    deckId = await idOf(
+      await multipartOf('POST', '/v1/documents', {
+        path: DECK.path,
+        header: DECK.header,
+        file: new File([pdfFile()], 'checkout-flow.pdf', { type: 'application/pdf' }),
+      }),
+    )
     // The asset of the examples under the id and the name the examples name, a second live asset for
     // rename 409, and a deleted asset with the same name so restoring it collides with `EXAMPLES.asset.id`.
     const bytes = new TextEncoder().encode(EXAMPLES.assetContent)
     const sha256 = sha256Hex(bytes)
     deletedAssetId = newId()
+    expiredAssetId = newId()
+    orphanAssetId = newId()
     const otherAssetId = newId()
     const now = new Date()
     await database.db.transaction(async (tx) => {
-      const seedAsset = async (id: string, name: string) => {
+      /** An asset at its first version, deleted where a time of deletion is given. */
+      const seedAsset = async (id: string, documentId: string, name: string, deletedAt?: Date) => {
+        const at = deletedAt ?? now
         await insertAsset(tx, {
           id,
-          documentId: EXAMPLES.document.id,
+          documentId,
           name,
           contentType: 'image/svg+xml',
           currentVersion: 1,
           sha256,
           sizeBytes: bytes.byteLength,
-          createdAt: now,
-          updatedAt: now,
+          createdAt: at,
+          updatedAt: at,
         })
         await insertAssetVersion(tx, {
           assetId: id,
@@ -378,15 +563,19 @@ describe('the error examples of the reference, against the service', () => {
           contentType: 'image/svg+xml',
           author: 'alice',
           authorClientId: null,
-          createdAt: now,
+          createdAt: at,
         })
+        if (deletedAt !== undefined) expect(await softDeleteAsset(tx, id, deletedAt)).toBe(true)
       }
       // Seed and soft-delete the deleted asset first so the live asset can reuse `EXAMPLES.asset.name`.
-      await seedAsset(deletedAssetId, EXAMPLES.asset.name)
-      expect(await softDeleteAsset(tx, deletedAssetId, now)).toBe(true)
-      await seedAsset(EXAMPLES.asset.id, EXAMPLES.asset.name)
-      await seedAsset(otherAssetId, 'other.svg')
+      await seedAsset(deletedAssetId, EXAMPLES.document.id, EXAMPLES.asset.name, now)
+      await seedAsset(EXAMPLES.asset.id, EXAMPLES.document.id, EXAMPLES.asset.name)
+      await seedAsset(otherAssetId, EXAMPLES.document.id, 'other.svg')
+      // An asset deleted past the retention, and one whose document is deleted.
+      await seedAsset(expiredAssetId, EXAMPLES.document.id, 'checkout-flow-v0.svg', LONG_AGO)
+      await seedAsset(orphanAssetId, nightlyDocId, 'nightly-flow.svg', now)
     })
+    expect((await bare('DELETE', `/v1/documents/${nightlyDocId}`)).status).toBe(204)
   }, 120_000)
 
   afterAll(async () => {
@@ -396,8 +585,8 @@ describe('the error examples of the reference, against the service', () => {
 
   /**
    * The request that gets the error an example shows, where it follows from
-   * the operation and from the example alone: the 401 of a request without
-   * credentials; the 400 for the parameter or the body its issue names; the
+   * the operation and from the example alone: the 401 for the reason its
+   * detail shows; the 400 for the parameter or the body its issue names; the
    * 403 for the scope its detail says the caller lacks; and the 404 for what
    * its detail says is missing. `undefined` where getting the error takes a
    * state the service was put in: those are written out in the test.
@@ -416,9 +605,16 @@ describe('the error examples of the reference, against the service', () => {
     let body: unknown
     let credentials: string | undefined = human
     switch (error.status) {
-      case 401:
+      case 401: {
+        // Which of the three reasons, the example says: no credentials; credentials that are not recognised, as a token that no client has gets; or a scheme the API does not take, which the detail names.
+        const detail = example.detail ?? ''
+        const scheme = /carries "([a-z]+)"/.exec(detail)?.[1]
         credentials = undefined
+        if (detail === 'The credentials are not recognised.')
+          credentials = `Bearer ${NO_SUCH_TOKEN}`
+        else if (scheme !== undefined) credentials = `${scheme} not-a-token`
         break
+      }
       case 400: {
         const [root, field] = (example.errors?.[0]?.path ?? '').split('.')
         if (root === 'param') standIns[field ?? ''] = BAD_PATH_VALUE[field ?? ''] ?? ''
@@ -654,14 +850,40 @@ describe('the error examples of the reference, against the service', () => {
         path: '/v1/collections',
         method: 'post',
         status: 409,
+        named: 'slugTaken',
         request: () => json('POST', '/v1/collections', EXAMPLES.createCollection),
+      },
+      {
+        name: '409 for a collection created under the slug of an archived one',
+        path: '/v1/collections',
+        method: 'post',
+        status: 409,
+        named: 'archivedSlug',
+        request: () => json('POST', '/v1/collections', RETIRED_COLLECTION),
       },
       {
         name: '409 for a document created at a taken path',
         path: '/v1/documents',
         method: 'post',
         status: 409,
+        named: 'pathTaken',
         request: () => json('POST', '/v1/documents', EXAMPLES.createDocument.request),
+      },
+      {
+        name: '409 for a document created under the id of a document',
+        path: '/v1/documents',
+        method: 'post',
+        status: 409,
+        named: 'idTaken',
+        normalize: namedFor(movedDocId, EXAMPLES.document.id),
+        request: () =>
+          json('POST', '/v1/documents', {
+            path: 'applications/checkout/prd/twin.md',
+            content: EXAMPLES.createDocument.request.content.replace(
+              'schema_version: 1\n',
+              `schema_version: 1\nid: ${movedDocId}\n`,
+            ),
+          }),
       },
       {
         name: '409 for a document moved onto a taken path',
@@ -678,11 +900,20 @@ describe('the error examples of the reference, against the service', () => {
         path: '/v1/documents/{id}/restore',
         method: 'post',
         status: 409,
+        named: 'pathTaken',
         request: () =>
           app.request(`/v1/documents/${deletedDocId}/restore`, {
             method: 'POST',
             headers: { Authorization: human },
           }),
+      },
+      {
+        name: '409 for a document restored past the retention',
+        path: '/v1/documents/{id}/restore',
+        method: 'post',
+        status: 409,
+        named: 'retentionOver',
+        request: () => bare('POST', `/v1/documents/${expiredDocId}/restore`),
       },
       {
         name: '409 for uploading an asset with a taken name',
@@ -709,11 +940,29 @@ describe('the error examples of the reference, against the service', () => {
         path: '/v1/assets/{id}/restore',
         method: 'post',
         status: 409,
+        named: 'nameTaken',
         request: () =>
           app.request(`/v1/assets/${deletedAssetId}/restore`, {
             method: 'POST',
             headers: { Authorization: human },
           }),
+      },
+      {
+        name: '409 for an asset restored past the retention',
+        path: '/v1/assets/{id}/restore',
+        method: 'post',
+        status: 409,
+        named: 'retentionOver',
+        request: () => bare('POST', `/v1/assets/${expiredAssetId}/restore`),
+      },
+      {
+        name: '409 for an asset whose document is deleted',
+        path: '/v1/assets/{id}/restore',
+        method: 'post',
+        status: 409,
+        named: 'documentDeleted',
+        normalize: namedFor(nightlyDocId, EXAMPLES.document.id),
+        request: () => bare('POST', `/v1/assets/${orphanAssetId}/restore`),
       },
       {
         name: '409 for retrying a job that is not dead',
@@ -973,11 +1222,11 @@ describe('the error examples of the reference, against the service', () => {
         request: () => plain('POST', `/v1/assets/${EXAMPLES.asset.id}/restore`),
       },
       {
-        name: '422 for a header refused in a file',
+        name: '422 for a field of the header refused in a file',
         path: '/v1/documents',
         method: 'post',
         status: 422,
-        named: 'inTheFile',
+        named: 'refusedField',
         request: () =>
           json('POST', '/v1/documents', {
             path: 'applications/checkout/prd/refused.md',
@@ -997,12 +1246,53 @@ describe('the error examples of the reference, against the service', () => {
           }),
       },
       {
+        name: '422 for a document created in a collection that is archived',
+        path: '/v1/documents',
+        method: 'post',
+        status: 422,
+        named: 'archivedCollection',
+        request: () =>
+          json('POST', '/v1/documents', {
+            path: `${ARCHIVED_COLLECTION}/prd/checkout.md`,
+            content: IN_THE_ARCHIVED_COLLECTION,
+          }),
+      },
+      {
+        name: '422 for a creation whose file is of another type than its path names',
+        path: '/v1/documents',
+        method: 'post',
+        status: 422,
+        named: 'fileOfAnotherType',
+        request: () =>
+          multipartOf('POST', '/v1/documents', {
+            ...DECK,
+            file: new File([hostileFiles.png()], 'checkout-flow.pdf', { type: 'application/pdf' }),
+          }),
+      },
+      {
+        name: '422 for a field of the header sent as JSON that is refused',
+        path: '/v1/documents/{id}',
+        method: 'patch',
+        status: 422,
+        named: 'refusedField',
+        request: () => json('PATCH', document, { header: { status: 'blessed' } }),
+      },
+      {
         name: '422 for a change of the header that names another collection',
         path: '/v1/documents/{id}',
         method: 'patch',
         status: 422,
-        named: 'refusedHeader',
+        named: 'collectionWithoutPath',
         request: () => json('PATCH', document, { header: { collection: 'applications/ledger' } }),
+      },
+      {
+        name: '422 for a change a header in braces cannot take',
+        path: '/v1/documents/{id}',
+        method: 'patch',
+        status: 422,
+        named: 'cannotChangeInPlace',
+        request: () =>
+          json('PATCH', `/v1/documents/${bracedDocId}`, { header: { status: 'in-review' } }),
       },
       {
         name: '422 for a document moved to a collection that is not there',
@@ -1016,31 +1306,103 @@ describe('the error examples of the reference, against the service', () => {
           }),
       },
       {
-        name: '422 for a header refused in a file that replaces another',
+        name: '422 for a document moved into a collection that is archived',
+        path: '/v1/documents/{id}',
+        method: 'patch',
+        status: 422,
+        named: 'archivedCollection',
+        request: () =>
+          json('PATCH', `/v1/documents/${movedDocId}`, {
+            path: `${ARCHIVED_COLLECTION}/prd/other.md`,
+          }),
+      },
+      {
+        name: '422 for a field of the header refused in a file that replaces another',
         path: '/v1/documents/{id}/content',
         method: 'put',
         status: 422,
+        named: 'refusedField',
         request: () => json('PUT', `${document}/content`, { content: REFUSED_HEADER_FILE }),
+      },
+      {
+        name: '422 for a replacement whose header names another collection',
+        path: '/v1/documents/{id}/content',
+        method: 'put',
+        status: 422,
+        named: 'anotherCollection',
+        request: () => json('PUT', `${document}/content`, { content: IN_A_COLLECTION_THAT_IS_NOT }),
+      },
+      {
+        name: '422 for a replacement whose file is of another type than its path names',
+        path: '/v1/documents/{id}/content',
+        method: 'put',
+        status: 422,
+        named: 'fileOfAnotherType',
+        request: () =>
+          multipartOf('PUT', `/v1/documents/${deckId}/content`, {
+            header: DECK.header,
+            file: new File([hostileFiles.png()], 'checkout-flow.pdf', { type: 'application/pdf' }),
+          }),
       },
       {
         name: '422 for reverting to a version whose header is in braces',
         path: '/v1/documents/{id}/revert',
         method: 'post',
         status: 422,
+        named: 'inBraces',
         normalize: namedFor(flowDocId, EXAMPLES.document.id),
         request: () => json('POST', `/v1/documents/${flowDocId}/revert`, { revision: 2 }),
       },
       {
-        name: '422 for an uploaded file that is refused',
+        name: '422 for reverting to a version whose collection cannot be changed where it stands',
+        path: '/v1/documents/{id}/revert',
+        method: 'post',
+        status: 422,
+        named: 'collectionCannotChange',
+        request: () => json('POST', `/v1/documents/${anchoredDocId}/revert`, { revision: 1 }),
+      },
+      {
+        name: '422 for an uploaded file with a disallowed extension',
         path: '/v1/documents/{id}/assets',
         method: 'post',
         status: 422,
+        named: 'disallowedExtension',
         request: () =>
           multipart(
             'POST',
             `${document}/assets`,
             'files',
             new File(['#!/bin/sh\necho hi\n'], 'deploy.sh'),
+          ),
+      },
+      {
+        name: '422 for an uploaded script under an extension that is allowed',
+        path: '/v1/documents/{id}/assets',
+        method: 'post',
+        status: 422,
+        named: 'refusedScript',
+        request: () =>
+          multipart(
+            'POST',
+            `${document}/assets`,
+            'files',
+            new File(['#!/bin/sh\necho hi\n'], 'deploy.txt'),
+          ),
+      },
+      {
+        name: '422 for an upload of bytes of no type the service recognises',
+        path: '/v1/documents/{id}/assets',
+        method: 'post',
+        status: 422,
+        named: 'unrecognisedBytes',
+        request: () =>
+          multipart(
+            'POST',
+            `${document}/assets`,
+            'files',
+            new File([new Uint8Array([0xde, 0xad, 0xbe, 0xef, 0, 1, 2])], 'checkout-flow.png', {
+              type: 'image/png',
+            }),
           ),
       },
       {

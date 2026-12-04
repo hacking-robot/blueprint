@@ -20,6 +20,7 @@ import {
   bodyProblemsFor,
   EXAMPLES,
   jsonContent,
+  namedExample,
   notFoundProblem,
   problemExamples,
   problemResponseDocument,
@@ -115,7 +116,16 @@ export function collectionRoutes(deps: { collections: CollectionService }): Hono
         409: problemResponseDocument(
           409,
           'A collection of this kind has the slug, or had it before it was archived.',
-          { example: { ...problemExamples.collectionExists } },
+          {
+            examples: {
+              slugTaken: namedExample('A collection of this kind has the slug.', {
+                ...problemExamples.collectionExists,
+              }),
+              archivedSlug: namedExample('An archived collection of this kind had the slug.', {
+                ...problemExamples.archivedSlug,
+              }),
+            },
+          },
         ),
         ...serverProblems,
       },

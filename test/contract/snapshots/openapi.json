@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Blueprint API",
-    "description": "Stores, versions, indexes and searches R&D documents and their files for applications, agents and people.\n\n## Credentials\n\n`GET /healthz`, `GET /readyz`, `GET /v1/openapi.json` and `GET /docs` require no credentials. Every other route under `/v1/` requires an `Authorization` header (unknown paths under `/v1/` also answer `401` before `404` so routes are not enumerated):\n\n- **Service clients:** `Authorization: Bearer <token>`. Tokens start with `bp_` and are shown once when the client is created; the service stores only a hash and records `last_used_at`.\n- **Human accounts:** `Authorization: Basic <base64(name:password)>` against the configured account list, as the portal sends it.\n\nMissing or unrecognised credentials return `401` (`application/problem+json`) with `WWW-Authenticate: Bearer realm=\"blueprint\"` — never a `Basic` challenge, so browsers do not open a native sign-in prompt. Call `GET /v1/whoami` to inspect the authenticated principal (`kind`, `name`, `scopes`).\n\n## Scopes\n\nHuman accounts hold every scope. A service token holds only the scopes granted when its client was created. Scopes are **literal** — no scope implies another (for example, `admin` does not include `docs:read` or `collections:admin`):\n\n| Scope | Allows |\n|---|---|\n| `docs:read` | Read documents, versions, outgoing links, assets, collections and templates; resolve references |\n| `docs:write` | Create documents, replace content, patch headers, move or rename documents, and revert versions |\n| `docs:delete` | Soft-delete and restore documents and assets; list deleted records (`include_deleted=true`, `only_deleted=true`) |\n| `assets:write` | Upload, replace and rename document assets |\n| `search` | Query `GET /v1/search` |\n| `collections:admin` | Create, update and archive collections |\n| `admin` | List, create and revoke service clients; list, read and retry jobs; query the audit log |\n\nCalling a route without its required scope returns `403` naming the required scope and the scopes held by the caller. **Approvals:** only a human account can set `status: approved` on a document; a service client is always refused with `403` regardless of its scopes, and the attempt is recorded in the audit log as `document.approval_refused`.\n\n## Errors\n\nEvery error the API answers — except `GET /readyz` reporting an unavailable dependency as `503 application/json` — is an **RFC 9457** problem details document with `Content-Type: application/problem+json` and an `X-Request-Id` header matching `request_id` in the body. Two faults of a request body never reach the API, and get no document: a body over the server's own limit, which stands above every limit the API applies (64 MiB at the least), is refused with an empty `413`; and on the two routes that read an asset, a body that stops arriving for 30 seconds makes the server close the connection with no answer, since their 5 minutes are longer than the server waits for the next bytes. On every other route a request that is not complete in 30 seconds is answered `503`. Validation errors include an `errors` array (`path`, `message`, and 1-based `line` / `column` in UTF-16 code units for Markdown headers). Request-schema paths are prefixed with `body.`, `query.` or `param.`.\n\n| Status | `type` URI | Meaning |\n|---|---|---|\n| `400` | `https://blueprint.example/problems/request-validation` | Malformed JSON/multipart, invalid path/query/body field, repeated single-valued parameter, or invalid cursor |\n| `401` | `https://blueprint.example/problems/unauthorized` | Missing, malformed or unrecognised credentials |\n| `403` | `https://blueprint.example/problems/forbidden` | Missing required scope, or a service client tried to set `status: approved` |\n| `404` | `https://blueprint.example/problems/not-found` | Unknown route, or no live record exists at this identifier, path or name |\n| `409` | `https://blueprint.example/problems/conflict` | Unique name/path/id already taken, past deletion retention, or job not in `dead` state |\n| `412` | `https://blueprint.example/problems/precondition-failed` | `If-Match` does not match the current `ETag` |\n| `413` | `https://blueprint.example/problems/payload-too-large` | Document, asset or request body exceeds the service limit |\n| `415` | `https://blueprint.example/problems/unsupported-media-type` | `Content-Type` is not one the route accepts (case-insensitive) |\n| `422` | `https://blueprint.example/problems/validation` | Well-formed request breaks a domain rule: invalid header, disallowed asset bytes, or incompatible name |\n| `500` | `https://blueprint.example/problems/internal` | Unexpected server or storage error (details stay in the server log) |\n| `503` | `https://blueprint.example/problems/request-timeout` | The request was not answered within its time limit: 30 seconds on every route but the two that read an asset, the upload and the replacement, which have 5 minutes since their time is mostly the arrival of the body |\n\n## Concurrency\n\nOptimistic concurrency control uses `ETag` and `If-Match`. Document reads and writes return `ETag: \"<document_id>-r<revision>\"` and `Cache-Control: private, no-cache`; asset downloads, version lists and writes return `ETag: \"<asset_id>-v<version>\"` and `Cache-Control: private, no-cache`.\n\nDocument writes (`PUT /v1/documents/{id}/content`, `PATCH /v1/documents/{id}`, `POST /v1/documents/{id}/revert`, `DELETE /v1/documents/{id}`, `POST /v1/documents/{id}/restore`) and asset writes (`PATCH /v1/documents/{id}/assets/{name}`, `DELETE /v1/documents/{id}/assets/{name}`, `POST /v1/assets/{id}/restore`) honour `If-Match`. Its value is the `ETag` of the current revision or version, in quotes or without, a comma-separated list of them, or `*` for any: a client that read a document sends back what it read, and a write that landed in between makes the next one a `412` that names the current revision or version. A weak validator (`W/\"…\"`) never matches, whatever the revision. Omitting `If-Match` makes the write unconditional. Replacing a document or asset with identical content, or patching without effective changes, creates no new version. `If-None-Match` (`304`) is not supported in this version.\n\n## Pagination\n\nPaginated routes use **opaque keyset cursors** (`limit` and `cursor`), never offset pagination:\n\n- **Default / max `limit`:** `50` / `200` on `GET /v1/documents`, `GET /v1/documents/{id}/versions`, `GET /v1/documents/{id}/assets/{name}/versions`, `GET /v1/jobs` and `GET /v1/audit`; `20` / `100` on `GET /v1/search`.\n- **Walking pages:** When more items follow, the response carries a non-null `next_cursor`. Pass it verbatim as `cursor` on the next request together with the same filters and `sort` (or `q` and `mode` for search). When no more items follow, `next_cursor` is `null`. A malformed cursor, or one whose order or query binding disagrees with the request, returns `400`.\n- **Counts:** `GET /v1/documents` and `GET /v1/search` accept `count=true` to include the total matching count. Other paginated routes omit total counts.\n- **Unpaginated lists:** `GET /v1/collections`, `GET /v1/clients`, `GET /v1/documents/folders`, `GET /v1/documents/{id}/links` and `GET /v1/documents/{id}/assets` return all matching items in one response.",
+    "description": "Stores, versions, indexes and searches R&D documents and their files for applications, agents and people.\n\n## Credentials\n\n`GET /healthz`, `GET /readyz`, `GET /v1/openapi.json` and `GET /docs` require no credentials. Every other route under `/v1/` requires an `Authorization` header (unknown paths under `/v1/` also answer `401` before `404` so routes are not enumerated):\n\n- **Service clients:** `Authorization: Bearer <token>`. Tokens start with `bp_` and are shown once when the client is created; the service stores only a hash and records `last_used_at`.\n- **Human accounts:** `Authorization: Basic <base64(name:password)>` against the configured account list, as the portal sends it.\n\nMissing or unrecognised credentials, or a scheme other than Basic and Bearer, return `401` (`application/problem+json`) with `WWW-Authenticate: Bearer realm=\"blueprint\"` — never a `Basic` challenge, so browsers do not open a native sign-in prompt. Call `GET /v1/whoami` to inspect the authenticated principal (`kind`, `name`, `scopes`).\n\n## Scopes\n\nHuman accounts hold every scope. A service token holds only the scopes granted when its client was created. Scopes are **literal** — no scope implies another (for example, `admin` does not include `docs:read` or `collections:admin`):\n\n| Scope | Allows |\n|---|---|\n| `docs:read` | Read documents, versions, outgoing links, assets, collections and templates; resolve references |\n| `docs:write` | Create documents, replace content, patch headers, move or rename documents, and revert versions |\n| `docs:delete` | Soft-delete and restore documents and assets; list deleted records (`include_deleted=true`, `only_deleted=true`) |\n| `assets:write` | Upload, replace and rename document assets |\n| `search` | Query `GET /v1/search` |\n| `collections:admin` | Create, update and archive collections |\n| `admin` | List, create and revoke service clients; list, read and retry jobs; query the audit log |\n\nCalling a route without its required scope returns `403` naming the required scope and the scopes held by the caller. **Approvals:** only a human account can set `status: approved` on a document; a service client is always refused with `403` regardless of its scopes, and the attempt is recorded in the audit log as `document.approval_refused`.\n\n## Errors\n\nEvery error the API answers — except `GET /readyz` reporting an unavailable dependency as `503 application/json` — is an **RFC 9457** problem details document with `Content-Type: application/problem+json` and an `X-Request-Id` header matching `request_id` in the body. Two faults of a request body never reach the API, and get no document: a body over the server's own limit, which stands above every limit the API applies (64 MiB at the least), is refused with an empty `413`; and on the two routes that read an asset, a body that stops arriving for 30 seconds makes the server close the connection with no answer, since their 5 minutes are longer than the server waits for the next bytes. On every other route a request that is not complete in 30 seconds is answered `503`. Validation errors include an `errors` array (`path`, `message`, and 1-based `line` / `column` in UTF-16 code units for Markdown headers). Request-schema paths are prefixed with `body.`, `query.` or `param.`.\n\n| Status | `type` URI | Meaning |\n|---|---|---|\n| `400` | `https://blueprint.example/problems/request-validation` | Malformed JSON/multipart, invalid path/query/body field, repeated single-valued parameter, or invalid cursor |\n| `401` | `https://blueprint.example/problems/unauthorized` | Missing or unrecognised credentials, or another scheme than Basic and Bearer |\n| `403` | `https://blueprint.example/problems/forbidden` | Missing required scope, or a service client tried to set `status: approved` |\n| `404` | `https://blueprint.example/problems/not-found` | Unknown route, or no live record exists at this identifier, path or name |\n| `409` | `https://blueprint.example/problems/conflict` | Unique name/path/id already taken, past deletion retention, or job not in `dead` state |\n| `412` | `https://blueprint.example/problems/precondition-failed` | `If-Match` does not match the current `ETag` |\n| `413` | `https://blueprint.example/problems/payload-too-large` | Document, asset or request body exceeds the service limit |\n| `415` | `https://blueprint.example/problems/unsupported-media-type` | `Content-Type` is not one the route accepts (case-insensitive) |\n| `422` | `https://blueprint.example/problems/validation` | Well-formed request breaks a domain rule: invalid header, disallowed asset bytes, or incompatible name |\n| `500` | `https://blueprint.example/problems/internal` | Unexpected server or storage error (details stay in the server log) |\n| `503` | `https://blueprint.example/problems/request-timeout` | The request was not answered within its time limit: 30 seconds on every route but the two that read an asset, the upload and the replacement, which have 5 minutes since their time is mostly the arrival of the body |\n\n## Concurrency\n\nOptimistic concurrency control uses `ETag` and `If-Match`. Every answer that is a document — a read of it or of one of its versions, a change of its header, a replacement, a revert, a restoring — carries `ETag: \"<document_id>-r<revision>\"` and `Cache-Control: private, no-cache`, and so do the lists of its links and of its versions and the answer of `GET /v1/resolve`. A creation carries the ETag alone; a list of documents carries `Cache-Control` alone; a deletion, whose body is empty, carries neither. Every answer that is an asset — a download of its current version or of one version, a replacement, a rename, a restoring — carries `ETag: \"<asset_id>-v<version>\"` and `Cache-Control: private, no-cache`, and so does the list of its versions. An upload carries the ETag alone, and only for one file; a list of assets carries `Cache-Control` alone; a deletion carries neither.\n\nDocument writes (`PUT /v1/documents/{id}/content`, `PATCH /v1/documents/{id}`, `POST /v1/documents/{id}/revert`, `DELETE /v1/documents/{id}`, `POST /v1/documents/{id}/restore`) and asset writes (`PATCH /v1/documents/{id}/assets/{name}`, `DELETE /v1/documents/{id}/assets/{name}`, `POST /v1/assets/{id}/restore`) honour `If-Match`. Its value is the `ETag` of the current revision or version, in quotes or without, a comma-separated list of them, or `*` for any: a client that read a document sends back what it read, and a write that landed in between makes the next one a `412` that names the current revision or version. A weak validator (`W/\"…\"`) never matches, whatever the revision. Omitting `If-Match` makes the write unconditional. Replacing a document or asset with identical content, or patching without effective changes, creates no new version. `If-None-Match` (`304`) is not supported in this version.\n\n## Pagination\n\nPaginated routes use **opaque keyset cursors** (`limit` and `cursor`), never offset pagination:\n\n- **Default / max `limit`:** `50` / `200` on `GET /v1/documents`, `GET /v1/documents/{id}/versions`, `GET /v1/documents/{id}/assets/{name}/versions`, `GET /v1/jobs` and `GET /v1/audit`; `20` / `100` on `GET /v1/search`.\n- **Walking pages:** When more items follow, the response carries a non-null `next_cursor`. Pass it verbatim as `cursor` on the next request together with the same filters and `sort` (or `q` and `mode` for search). When no more items follow, `next_cursor` is `null`. A malformed cursor, or one whose order or query binding disagrees with the request, returns `400`.\n- **Counts:** `GET /v1/documents` and `GET /v1/search` accept `count=true` to include the total matching count. Other paginated routes omit total counts.\n- **Unpaginated lists:** `GET /v1/collections`, `GET /v1/clients`, `GET /v1/documents/folders`, `GET /v1/documents/{id}/links` and `GET /v1/documents/{id}/assets` return all matching items in one response.",
     "version": "0.0.0"
   },
   "servers": [
@@ -5743,7 +5743,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials that are not recognised.",
+            "description": "No credentials, credentials that are not recognised, or a scheme other than Basic and Bearer.",
             "headers": {
               "WWW-Authenticate": {
                 "description": "Bearer challenge (`Bearer realm=\"blueprint\"`). Never a Basic challenge.",
@@ -5757,12 +5757,37 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/unauthorized",
-                  "title": "Unauthorized",
-                  "status": 401,
-                  "detail": "This route needs the credentials of an account, or a service token.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "noCredentials": {
+                    "summary": "No credentials.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "This route needs the credentials of an account, or a service token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "notRecognised": {
+                    "summary": "Credentials that are not recognised.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The credentials are not recognised.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "anotherScheme": {
+                    "summary": "A scheme other than Basic or Bearer.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The Authorization header carries \"digest\". This API takes Basic credentials or a Bearer token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -5846,7 +5871,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials that are not recognised.",
+            "description": "No credentials, credentials that are not recognised, or a scheme other than Basic and Bearer.",
             "headers": {
               "WWW-Authenticate": {
                 "description": "Bearer challenge (`Bearer realm=\"blueprint\"`). Never a Basic challenge.",
@@ -5860,12 +5885,37 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/unauthorized",
-                  "title": "Unauthorized",
-                  "status": 401,
-                  "detail": "This route needs the credentials of an account, or a service token.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "noCredentials": {
+                    "summary": "No credentials.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "This route needs the credentials of an account, or a service token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "notRecognised": {
+                    "summary": "Credentials that are not recognised.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The credentials are not recognised.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "anotherScheme": {
+                    "summary": "A scheme other than Basic or Bearer.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The Authorization header carries \"digest\". This API takes Basic credentials or a Bearer token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -5997,7 +6047,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials that are not recognised.",
+            "description": "No credentials, credentials that are not recognised, or a scheme other than Basic and Bearer.",
             "headers": {
               "WWW-Authenticate": {
                 "description": "Bearer challenge (`Bearer realm=\"blueprint\"`). Never a Basic challenge.",
@@ -6011,12 +6061,37 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/unauthorized",
-                  "title": "Unauthorized",
-                  "status": 401,
-                  "detail": "This route needs the credentials of an account, or a service token.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "noCredentials": {
+                    "summary": "No credentials.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "This route needs the credentials of an account, or a service token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "notRecognised": {
+                    "summary": "Credentials that are not recognised.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The credentials are not recognised.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "anotherScheme": {
+                    "summary": "A scheme other than Basic or Bearer.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The Authorization header carries \"digest\". This API takes Basic credentials or a Bearer token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -6169,7 +6244,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials that are not recognised.",
+            "description": "No credentials, credentials that are not recognised, or a scheme other than Basic and Bearer.",
             "headers": {
               "WWW-Authenticate": {
                 "description": "Bearer challenge (`Bearer realm=\"blueprint\"`). Never a Basic challenge.",
@@ -6183,12 +6258,37 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/unauthorized",
-                  "title": "Unauthorized",
-                  "status": 401,
-                  "detail": "This route needs the credentials of an account, or a service token.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "noCredentials": {
+                    "summary": "No credentials.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "This route needs the credentials of an account, or a service token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "notRecognised": {
+                    "summary": "Credentials that are not recognised.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The credentials are not recognised.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "anotherScheme": {
+                    "summary": "A scheme other than Basic or Bearer.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The Authorization header carries \"digest\". This API takes Basic credentials or a Bearer token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -6352,7 +6452,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials that are not recognised.",
+            "description": "No credentials, credentials that are not recognised, or a scheme other than Basic and Bearer.",
             "headers": {
               "WWW-Authenticate": {
                 "description": "Bearer challenge (`Bearer realm=\"blueprint\"`). Never a Basic challenge.",
@@ -6366,12 +6466,37 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/unauthorized",
-                  "title": "Unauthorized",
-                  "status": 401,
-                  "detail": "This route needs the credentials of an account, or a service token.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "noCredentials": {
+                    "summary": "No credentials.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "This route needs the credentials of an account, or a service token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "notRecognised": {
+                    "summary": "Credentials that are not recognised.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The credentials are not recognised.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "anotherScheme": {
+                    "summary": "A scheme other than Basic or Bearer.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The Authorization header carries \"digest\". This API takes Basic credentials or a Bearer token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -6528,7 +6653,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials that are not recognised.",
+            "description": "No credentials, credentials that are not recognised, or a scheme other than Basic and Bearer.",
             "headers": {
               "WWW-Authenticate": {
                 "description": "Bearer challenge (`Bearer realm=\"blueprint\"`). Never a Basic challenge.",
@@ -6542,12 +6667,37 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/unauthorized",
-                  "title": "Unauthorized",
-                  "status": 401,
-                  "detail": "This route needs the credentials of an account, or a service token.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "noCredentials": {
+                    "summary": "No credentials.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "This route needs the credentials of an account, or a service token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "notRecognised": {
+                    "summary": "Credentials that are not recognised.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The credentials are not recognised.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "anotherScheme": {
+                    "summary": "A scheme other than Basic or Bearer.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The Authorization header carries \"digest\". This API takes Basic credentials or a Bearer token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -6576,12 +6726,27 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/conflict",
-                  "title": "Conflict",
-                  "status": 409,
-                  "detail": "A collection with this slug exists already: applications/checkout. Choose another slug",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "slugTaken": {
+                    "summary": "A collection of this kind has the slug.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/conflict",
+                      "title": "Conflict",
+                      "status": 409,
+                      "detail": "A collection with this slug exists already: applications/checkout. Choose another slug",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "archivedSlug": {
+                    "summary": "An archived collection of this kind had the slug.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/conflict",
+                      "title": "Conflict",
+                      "status": 409,
+                      "detail": "The collection applications/checkout-v1 is archived, and the slug of a collection is never reused. Choose another slug",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -6728,7 +6893,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials that are not recognised.",
+            "description": "No credentials, credentials that are not recognised, or a scheme other than Basic and Bearer.",
             "headers": {
               "WWW-Authenticate": {
                 "description": "Bearer challenge (`Bearer realm=\"blueprint\"`). Never a Basic challenge.",
@@ -6742,12 +6907,37 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/unauthorized",
-                  "title": "Unauthorized",
-                  "status": 401,
-                  "detail": "This route needs the credentials of an account, or a service token.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "noCredentials": {
+                    "summary": "No credentials.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "This route needs the credentials of an account, or a service token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "notRecognised": {
+                    "summary": "Credentials that are not recognised.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The credentials are not recognised.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "anotherScheme": {
+                    "summary": "A scheme other than Basic or Bearer.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The Authorization header carries \"digest\". This API takes Basic credentials or a Bearer token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -6935,7 +7125,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials that are not recognised.",
+            "description": "No credentials, credentials that are not recognised, or a scheme other than Basic and Bearer.",
             "headers": {
               "WWW-Authenticate": {
                 "description": "Bearer challenge (`Bearer realm=\"blueprint\"`). Never a Basic challenge.",
@@ -6949,12 +7139,37 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/unauthorized",
-                  "title": "Unauthorized",
-                  "status": 401,
-                  "detail": "This route needs the credentials of an account, or a service token.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "noCredentials": {
+                    "summary": "No credentials.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "This route needs the credentials of an account, or a service token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "notRecognised": {
+                    "summary": "Credentials that are not recognised.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The credentials are not recognised.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "anotherScheme": {
+                    "summary": "A scheme other than Basic or Bearer.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The Authorization header carries \"digest\". This API takes Basic credentials or a Bearer token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -7136,7 +7351,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials that are not recognised.",
+            "description": "No credentials, credentials that are not recognised, or a scheme other than Basic and Bearer.",
             "headers": {
               "WWW-Authenticate": {
                 "description": "Bearer challenge (`Bearer realm=\"blueprint\"`). Never a Basic challenge.",
@@ -7150,12 +7365,37 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/unauthorized",
-                  "title": "Unauthorized",
-                  "status": 401,
-                  "detail": "This route needs the credentials of an account, or a service token.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "noCredentials": {
+                    "summary": "No credentials.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "This route needs the credentials of an account, or a service token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "notRecognised": {
+                    "summary": "Credentials that are not recognised.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The credentials are not recognised.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "anotherScheme": {
+                    "summary": "A scheme other than Basic or Bearer.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The Authorization header carries \"digest\". This API takes Basic credentials or a Bearer token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -7313,7 +7553,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials that are not recognised.",
+            "description": "No credentials, credentials that are not recognised, or a scheme other than Basic and Bearer.",
             "headers": {
               "WWW-Authenticate": {
                 "description": "Bearer challenge (`Bearer realm=\"blueprint\"`). Never a Basic challenge.",
@@ -7327,12 +7567,37 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/unauthorized",
-                  "title": "Unauthorized",
-                  "status": 401,
-                  "detail": "This route needs the credentials of an account, or a service token.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "noCredentials": {
+                    "summary": "No credentials.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "This route needs the credentials of an account, or a service token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "notRecognised": {
+                    "summary": "Credentials that are not recognised.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The credentials are not recognised.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "anotherScheme": {
+                    "summary": "A scheme other than Basic or Bearer.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The Authorization header carries \"digest\". This API takes Basic credentials or a Bearer token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -7575,7 +7840,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials that are not recognised.",
+            "description": "No credentials, credentials that are not recognised, or a scheme other than Basic and Bearer.",
             "headers": {
               "WWW-Authenticate": {
                 "description": "Bearer challenge (`Bearer realm=\"blueprint\"`). Never a Basic challenge.",
@@ -7589,12 +7854,37 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/unauthorized",
-                  "title": "Unauthorized",
-                  "status": 401,
-                  "detail": "This route needs the credentials of an account, or a service token.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "noCredentials": {
+                    "summary": "No credentials.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "This route needs the credentials of an account, or a service token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "notRecognised": {
+                    "summary": "Credentials that are not recognised.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The credentials are not recognised.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "anotherScheme": {
+                    "summary": "A scheme other than Basic or Bearer.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The Authorization header carries \"digest\". This API takes Basic credentials or a Bearer token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -7644,12 +7934,27 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/conflict",
-                  "title": "Conflict",
-                  "status": 409,
-                  "detail": "A document that is not deleted has this path already: applications/checkout/prd/checkout-v2.md. Choose another path",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "pathTaken": {
+                    "summary": "The path is taken by a document that is not deleted.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/conflict",
+                      "title": "Conflict",
+                      "status": 409,
+                      "detail": "A document that is not deleted has this path already: applications/checkout/prd/checkout-v2.md. Choose another path",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "idTaken": {
+                    "summary": "The id the header chose is the one of a document.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/conflict",
+                      "title": "Conflict",
+                      "status": 409,
+                      "detail": "A document has the id 01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a already. Leave the id out of the header, and the service gives the document one",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -7689,14 +7994,14 @@
             }
           },
           "422": {
-            "description": "The header is refused, with one issue per field and its place in the file when it is in a file: a header whose collection does not exist, or is archived, is refused so on `collection`. Or the bytes of the file are not those of its type. An example per reason of the header.",
+            "description": "The header is refused, with one issue per field and its place in the file when it is in a file: a header whose collection does not exist, or is archived, is refused so on `collection`. Or the bytes of the file are not those of its type. An example per reason.",
             "content": {
               "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
                 "examples": {
-                  "inTheFile": {
+                  "refusedField": {
                     "summary": "A field of the header is refused.",
                     "value": {
                       "type": "https://blueprint.example/problems/validation",
@@ -7726,6 +8031,38 @@
                           "message": "names a collection that does not exist: applications/ledger",
                           "line": 7,
                           "column": 1
+                        }
+                      ]
+                    }
+                  },
+                  "archivedCollection": {
+                    "summary": "The header names a collection that is archived.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/validation",
+                      "title": "Header validation failed",
+                      "status": 422,
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
+                      "errors": [
+                        {
+                          "path": "collection",
+                          "message": "is archived, and an archived collection takes no new documents. Create the document in a collection that is active",
+                          "line": 7,
+                          "column": 1
+                        }
+                      ]
+                    }
+                  },
+                  "fileOfAnotherType": {
+                    "summary": "The bytes of the file are not those of the type its path names.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/validation",
+                      "title": "Validation failed",
+                      "status": 422,
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
+                      "errors": [
+                        {
+                          "path": "body.file",
+                          "message": "is not a .pdf file: its bytes are those of a .png file"
                         }
                       ]
                     }
@@ -7889,7 +8226,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials that are not recognised.",
+            "description": "No credentials, credentials that are not recognised, or a scheme other than Basic and Bearer.",
             "headers": {
               "WWW-Authenticate": {
                 "description": "Bearer challenge (`Bearer realm=\"blueprint\"`). Never a Basic challenge.",
@@ -7903,12 +8240,37 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/unauthorized",
-                  "title": "Unauthorized",
-                  "status": 401,
-                  "detail": "This route needs the credentials of an account, or a service token.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "noCredentials": {
+                    "summary": "No credentials.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "This route needs the credentials of an account, or a service token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "notRecognised": {
+                    "summary": "Credentials that are not recognised.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The credentials are not recognised.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "anotherScheme": {
+                    "summary": "A scheme other than Basic or Bearer.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The Authorization header carries \"digest\". This API takes Basic credentials or a Bearer token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -8481,7 +8843,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials that are not recognised.",
+            "description": "No credentials, credentials that are not recognised, or a scheme other than Basic and Bearer.",
             "headers": {
               "WWW-Authenticate": {
                 "description": "Bearer challenge (`Bearer realm=\"blueprint\"`). Never a Basic challenge.",
@@ -8495,12 +8857,37 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/unauthorized",
-                  "title": "Unauthorized",
-                  "status": 401,
-                  "detail": "This route needs the credentials of an account, or a service token.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "noCredentials": {
+                    "summary": "No credentials.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "This route needs the credentials of an account, or a service token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "notRecognised": {
+                    "summary": "Credentials that are not recognised.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The credentials are not recognised.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "anotherScheme": {
+                    "summary": "A scheme other than Basic or Bearer.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The Authorization header carries \"digest\". This API takes Basic credentials or a Bearer token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -9064,7 +9451,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials that are not recognised.",
+            "description": "No credentials, credentials that are not recognised, or a scheme other than Basic and Bearer.",
             "headers": {
               "WWW-Authenticate": {
                 "description": "Bearer challenge (`Bearer realm=\"blueprint\"`). Never a Basic challenge.",
@@ -9078,12 +9465,37 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/unauthorized",
-                  "title": "Unauthorized",
-                  "status": 401,
-                  "detail": "This route needs the credentials of an account, or a service token.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "noCredentials": {
+                    "summary": "No credentials.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "This route needs the credentials of an account, or a service token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "notRecognised": {
+                    "summary": "Credentials that are not recognised.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The credentials are not recognised.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "anotherScheme": {
+                    "summary": "A scheme other than Basic or Bearer.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The Authorization header carries \"digest\". This API takes Basic credentials or a Bearer token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -9327,7 +9739,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials that are not recognised.",
+            "description": "No credentials, credentials that are not recognised, or a scheme other than Basic and Bearer.",
             "headers": {
               "WWW-Authenticate": {
                 "description": "Bearer challenge (`Bearer realm=\"blueprint\"`). Never a Basic challenge.",
@@ -9341,12 +9753,37 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/unauthorized",
-                  "title": "Unauthorized",
-                  "status": 401,
-                  "detail": "This route needs the credentials of an account, or a service token.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "noCredentials": {
+                    "summary": "No credentials.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "This route needs the credentials of an account, or a service token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "notRecognised": {
+                    "summary": "Credentials that are not recognised.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The credentials are not recognised.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "anotherScheme": {
+                    "summary": "A scheme other than Basic or Bearer.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The Authorization header carries \"digest\". This API takes Basic credentials or a Bearer token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -9475,15 +9912,30 @@
             }
           },
           "422": {
-            "description": "The header is refused, with one issue per field and no position, since the header came as JSON; or the change sets the collection of the header to one the path does not name, which cannot be done without a path. Or the header as it is stored cannot take the change on its own, as one written as a single collection in braces may not: the answer then asks for the whole file. Or the document is moved to a path in a collection that does not exist or is archived, which takes no document.",
+            "description": "The header is refused, with one issue per field and no position, since the header came as JSON; or the change sets the collection of the header to one the path does not name, which cannot be done without a path. Or the header as it is stored cannot take the change on its own, as one written as a single collection in braces may not: the answer then asks for the whole file. Or the document is moved to a path in a collection that does not exist, or in one that is archived, which takes no document.",
             "content": {
               "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
                 "examples": {
-                  "refusedHeader": {
-                    "summary": "The header sent is refused.",
+                  "refusedField": {
+                    "summary": "A field of the header sent is refused.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/validation",
+                      "title": "Header validation failed",
+                      "status": 422,
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
+                      "errors": [
+                        {
+                          "path": "status",
+                          "message": "must be one of: draft, in-review, approved, rejected, withdrawn, superseded, deprecated"
+                        }
+                      ]
+                    }
+                  },
+                  "collectionWithoutPath": {
+                    "summary": "The header sets the collection to one the path of the document does not name.",
                     "value": {
                       "type": "https://blueprint.example/problems/validation",
                       "title": "Header validation failed",
@@ -9493,6 +9945,21 @@
                         {
                           "path": "collection",
                           "message": "names applications/ledger, but the path of the document places it in applications/checkout. To move the document to another collection, send path instead"
+                        }
+                      ]
+                    }
+                  },
+                  "cannotChangeInPlace": {
+                    "summary": "The header as it is stored cannot take the change on its own.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/validation",
+                      "title": "Header validation failed",
+                      "status": 422,
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
+                      "errors": [
+                        {
+                          "path": "header",
+                          "message": "is written as one collection in braces, { … }, or not as plain `key: value` lines, so a field of it cannot be changed on its own. Send the whole file with PUT /v1/documents/{id}/content"
                         }
                       ]
                     }
@@ -9508,6 +9975,21 @@
                         {
                           "path": "body.path",
                           "message": "places the document in applications/ledger, which is not a collection"
+                        }
+                      ]
+                    }
+                  },
+                  "archivedCollection": {
+                    "summary": "The document is moved into a collection that is archived.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/validation",
+                      "title": "Validation failed",
+                      "status": 422,
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
+                      "errors": [
+                        {
+                          "path": "body.path",
+                          "message": "places the document in applications/checkout-v1, which is archived, and an archived collection takes no document, new or moved. Move the document to a collection that is active"
                         }
                       ]
                     }
@@ -9621,7 +10103,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials that are not recognised.",
+            "description": "No credentials, credentials that are not recognised, or a scheme other than Basic and Bearer.",
             "headers": {
               "WWW-Authenticate": {
                 "description": "Bearer challenge (`Bearer realm=\"blueprint\"`). Never a Basic challenge.",
@@ -9635,12 +10117,37 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/unauthorized",
-                  "title": "Unauthorized",
-                  "status": 401,
-                  "detail": "This route needs the credentials of an account, or a service token.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "noCredentials": {
+                    "summary": "No credentials.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "This route needs the credentials of an account, or a service token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "notRecognised": {
+                    "summary": "Credentials that are not recognised.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The credentials are not recognised.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "anotherScheme": {
+                    "summary": "A scheme other than Basic or Bearer.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The Authorization header carries \"digest\". This API takes Basic credentials or a Bearer token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -9886,7 +10393,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials that are not recognised.",
+            "description": "No credentials, credentials that are not recognised, or a scheme other than Basic and Bearer.",
             "headers": {
               "WWW-Authenticate": {
                 "description": "Bearer challenge (`Bearer realm=\"blueprint\"`). Never a Basic challenge.",
@@ -9900,12 +10407,37 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/unauthorized",
-                  "title": "Unauthorized",
-                  "status": 401,
-                  "detail": "This route needs the credentials of an account, or a service token.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "noCredentials": {
+                    "summary": "No credentials.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "This route needs the credentials of an account, or a service token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "notRecognised": {
+                    "summary": "Credentials that are not recognised.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The credentials are not recognised.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "anotherScheme": {
+                    "summary": "A scheme other than Basic or Bearer.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The Authorization header carries \"digest\". This API takes Basic credentials or a Bearer token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -9951,12 +10483,27 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/conflict",
-                  "title": "Conflict",
-                  "status": 409,
-                  "detail": "A document that is not deleted has the path applications/checkout/prd/checkout-v2.md since this one was deleted: 01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a. Restore this one at another path in applications/checkout, or move that one first",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "pathTaken": {
+                    "summary": "The path is taken by a document that is not deleted.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/conflict",
+                      "title": "Conflict",
+                      "status": 409,
+                      "detail": "A document that is not deleted has the path applications/checkout/prd/checkout-v2.md since this one was deleted: 01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a. Restore this one at another path in applications/checkout, or move that one first",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "retentionOver": {
+                    "summary": "The retention is over.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/conflict",
+                      "title": "Conflict",
+                      "status": 409,
+                      "detail": "The document was deleted on 2026-10-29T19:58:03.000Z, more than 30 days ago, and can no longer be restored",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -10100,7 +10647,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials that are not recognised.",
+            "description": "No credentials, credentials that are not recognised, or a scheme other than Basic and Bearer.",
             "headers": {
               "WWW-Authenticate": {
                 "description": "Bearer challenge (`Bearer realm=\"blueprint\"`). Never a Basic challenge.",
@@ -10114,12 +10661,37 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/unauthorized",
-                  "title": "Unauthorized",
-                  "status": 401,
-                  "detail": "This route needs the credentials of an account, or a service token.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "noCredentials": {
+                    "summary": "No credentials.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "This route needs the credentials of an account, or a service token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "notRecognised": {
+                    "summary": "Credentials that are not recognised.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The credentials are not recognised.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "anotherScheme": {
+                    "summary": "A scheme other than Basic or Bearer.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The Authorization header carries \"digest\". This API takes Basic credentials or a Bearer token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -10412,7 +10984,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials that are not recognised.",
+            "description": "No credentials, credentials that are not recognised, or a scheme other than Basic and Bearer.",
             "headers": {
               "WWW-Authenticate": {
                 "description": "Bearer challenge (`Bearer realm=\"blueprint\"`). Never a Basic challenge.",
@@ -10426,12 +10998,37 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/unauthorized",
-                  "title": "Unauthorized",
-                  "status": 401,
-                  "detail": "This route needs the credentials of an account, or a service token.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "noCredentials": {
+                    "summary": "No credentials.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "This route needs the credentials of an account, or a service token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "notRecognised": {
+                    "summary": "Credentials that are not recognised.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The credentials are not recognised.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "anotherScheme": {
+                    "summary": "A scheme other than Basic or Bearer.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The Authorization header carries \"digest\". This API takes Basic credentials or a Bearer token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -10549,19 +11146,56 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/validation",
-                  "title": "Header validation failed",
-                  "status": 422,
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
-                  "errors": [
-                    {
-                      "path": "status",
-                      "message": "must be one of: draft, in-review, approved, rejected, withdrawn, superseded, deprecated",
-                      "line": 7,
-                      "column": 1
+                "examples": {
+                  "refusedField": {
+                    "summary": "A field of the header is refused.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/validation",
+                      "title": "Header validation failed",
+                      "status": 422,
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
+                      "errors": [
+                        {
+                          "path": "status",
+                          "message": "must be one of: draft, in-review, approved, rejected, withdrawn, superseded, deprecated",
+                          "line": 7,
+                          "column": 1
+                        }
+                      ]
                     }
-                  ]
+                  },
+                  "anotherCollection": {
+                    "summary": "The header names another collection than the one the document is in.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/validation",
+                      "title": "Header validation failed",
+                      "status": 422,
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
+                      "errors": [
+                        {
+                          "path": "collection",
+                          "message": "names applications/ledger, but the path of the document places it in applications/checkout",
+                          "line": 7,
+                          "column": 1
+                        }
+                      ]
+                    }
+                  },
+                  "fileOfAnotherType": {
+                    "summary": "The bytes of the file are not those of the type its path names.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/validation",
+                      "title": "Validation failed",
+                      "status": 422,
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
+                      "errors": [
+                        {
+                          "path": "body.file",
+                          "message": "is not a .pdf file: its bytes are those of a .png file"
+                        }
+                      ]
+                    }
+                  }
                 }
               }
             }
@@ -10679,7 +11313,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials that are not recognised.",
+            "description": "No credentials, credentials that are not recognised, or a scheme other than Basic and Bearer.",
             "headers": {
               "WWW-Authenticate": {
                 "description": "Bearer challenge (`Bearer realm=\"blueprint\"`). Never a Basic challenge.",
@@ -10693,12 +11327,37 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/unauthorized",
-                  "title": "Unauthorized",
-                  "status": 401,
-                  "detail": "This route needs the credentials of an account, or a service token.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "noCredentials": {
+                    "summary": "No credentials.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "This route needs the credentials of an account, or a service token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "notRecognised": {
+                    "summary": "Credentials that are not recognised.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The credentials are not recognised.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "anotherScheme": {
+                    "summary": "A scheme other than Basic or Bearer.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The Authorization header carries \"digest\". This API takes Basic credentials or a Bearer token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -10863,7 +11522,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials that are not recognised.",
+            "description": "No credentials, credentials that are not recognised, or a scheme other than Basic and Bearer.",
             "headers": {
               "WWW-Authenticate": {
                 "description": "Bearer challenge (`Bearer realm=\"blueprint\"`). Never a Basic challenge.",
@@ -10877,12 +11536,37 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/unauthorized",
-                  "title": "Unauthorized",
-                  "status": 401,
-                  "detail": "This route needs the credentials of an account, or a service token.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "noCredentials": {
+                    "summary": "No credentials.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "This route needs the credentials of an account, or a service token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "notRecognised": {
+                    "summary": "Credentials that are not recognised.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The credentials are not recognised.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "anotherScheme": {
+                    "summary": "A scheme other than Basic or Bearer.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The Authorization header carries \"digest\". This API takes Basic credentials or a Bearer token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -11108,7 +11792,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials that are not recognised.",
+            "description": "No credentials, credentials that are not recognised, or a scheme other than Basic and Bearer.",
             "headers": {
               "WWW-Authenticate": {
                 "description": "Bearer challenge (`Bearer realm=\"blueprint\"`). Never a Basic challenge.",
@@ -11122,12 +11806,37 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/unauthorized",
-                  "title": "Unauthorized",
-                  "status": 401,
-                  "detail": "This route needs the credentials of an account, or a service token.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "noCredentials": {
+                    "summary": "No credentials.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "This route needs the credentials of an account, or a service token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "notRecognised": {
+                    "summary": "Credentials that are not recognised.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The credentials are not recognised.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "anotherScheme": {
+                    "summary": "A scheme other than Basic or Bearer.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The Authorization header carries \"digest\". This API takes Basic credentials or a Bearer token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -11156,12 +11865,27 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/not-found",
-                  "title": "Not found",
-                  "status": 404,
-                  "detail": "No version exists at this path or identifier.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "noDocument": {
+                    "summary": "No document that is not deleted has this identifier.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/not-found",
+                      "title": "Not found",
+                      "status": 404,
+                      "detail": "No document exists at this path or identifier.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "noVersion": {
+                    "summary": "The document has no version with this number.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/not-found",
+                      "title": "Not found",
+                      "status": 404,
+                      "detail": "No version exists at this path or identifier.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -11282,7 +12006,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials that are not recognised.",
+            "description": "No credentials, credentials that are not recognised, or a scheme other than Basic and Bearer.",
             "headers": {
               "WWW-Authenticate": {
                 "description": "Bearer challenge (`Bearer realm=\"blueprint\"`). Never a Basic challenge.",
@@ -11296,12 +12020,37 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/unauthorized",
-                  "title": "Unauthorized",
-                  "status": 401,
-                  "detail": "This route needs the credentials of an account, or a service token.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "noCredentials": {
+                    "summary": "No credentials.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "This route needs the credentials of an account, or a service token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "notRecognised": {
+                    "summary": "Credentials that are not recognised.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The credentials are not recognised.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "anotherScheme": {
+                    "summary": "A scheme other than Basic or Bearer.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The Authorization header carries \"digest\". This API takes Basic credentials or a Bearer token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -11330,12 +12079,27 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/not-found",
-                  "title": "Not found",
-                  "status": 404,
-                  "detail": "No version exists at this path or identifier.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "noDocument": {
+                    "summary": "No document that is not deleted has this identifier.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/not-found",
+                      "title": "Not found",
+                      "status": 404,
+                      "detail": "No document exists at this path or identifier.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "noVersion": {
+                    "summary": "The document has no version with this number.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/not-found",
+                      "title": "Not found",
+                      "status": 404,
+                      "detail": "No version exists at this path or identifier.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -11566,7 +12330,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials that are not recognised.",
+            "description": "No credentials, credentials that are not recognised, or a scheme other than Basic and Bearer.",
             "headers": {
               "WWW-Authenticate": {
                 "description": "Bearer challenge (`Bearer realm=\"blueprint\"`). Never a Basic challenge.",
@@ -11580,12 +12344,37 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/unauthorized",
-                  "title": "Unauthorized",
-                  "status": 401,
-                  "detail": "This route needs the credentials of an account, or a service token.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "noCredentials": {
+                    "summary": "No credentials.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "This route needs the credentials of an account, or a service token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "notRecognised": {
+                    "summary": "Credentials that are not recognised.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The credentials are not recognised.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "anotherScheme": {
+                    "summary": "A scheme other than Basic or Bearer.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The Authorization header carries \"digest\". This API takes Basic credentials or a Bearer token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -11635,12 +12424,27 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/not-found",
-                  "title": "Not found",
-                  "status": 404,
-                  "detail": "No version exists at this path or identifier.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "noDocument": {
+                    "summary": "No document that is not deleted has this identifier.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/not-found",
+                      "title": "Not found",
+                      "status": 404,
+                      "detail": "No document exists at this path or identifier.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "noVersion": {
+                    "summary": "The document has no version with this number.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/not-found",
+                      "title": "Not found",
+                      "status": 404,
+                      "detail": "No version exists at this path or identifier.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -11697,23 +12501,43 @@
             }
           },
           "422": {
-            "description": "The version cannot be written again as it is. Its header is written as one collection in braces, `{ … }`, so the fields the service owns cannot be set anew in it, or its collection cannot be changed where it stands in the file. The answer says how to send the file of that version instead.",
+            "description": "The version cannot be written again as it is. Its header is written as one collection in braces, `{ … }`, so the fields the service owns cannot be set anew in it; or the document has changed collection since that version, and the collection of its file cannot be changed where it stands in it. The answer says how to send the file of that version instead.",
             "content": {
               "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/validation",
-                  "title": "Header validation failed",
-                  "status": 422,
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
-                  "errors": [
-                    {
-                      "path": "header",
-                      "message": "is written as one collection in braces, { … }, so the fields the service stamps cannot be taken out of it and set anew. To make the document as it was at version 2, read that version, and send its file with PUT /v1/documents/01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a/content, with the fields the service owns as the document holds them now"
+                "examples": {
+                  "inBraces": {
+                    "summary": "The header of the version is written as one collection in braces.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/validation",
+                      "title": "Header validation failed",
+                      "status": 422,
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
+                      "errors": [
+                        {
+                          "path": "header",
+                          "message": "is written as one collection in braces, { … }, so the fields the service stamps cannot be taken out of it and set anew. To make the document as it was at version 2, read that version, and send its file with PUT /v1/documents/01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a/content, with the fields the service owns as the document holds them now"
+                        }
+                      ]
                     }
-                  ]
+                  },
+                  "collectionCannotChange": {
+                    "summary": "The collection of the version cannot be changed where it stands in its file.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/validation",
+                      "title": "Header validation failed",
+                      "status": 422,
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
+                      "errors": [
+                        {
+                          "path": "header",
+                          "message": "uses a YAML anchor that a field to change defines, and another field stands for it. That field cannot be changed on its own. Send the whole file with PUT /v1/documents/{id}/content"
+                        }
+                      ]
+                    }
+                  }
                 }
               }
             }
@@ -11871,7 +12695,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials that are not recognised.",
+            "description": "No credentials, credentials that are not recognised, or a scheme other than Basic and Bearer.",
             "headers": {
               "WWW-Authenticate": {
                 "description": "Bearer challenge (`Bearer realm=\"blueprint\"`). Never a Basic challenge.",
@@ -11885,12 +12709,37 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/unauthorized",
-                  "title": "Unauthorized",
-                  "status": 401,
-                  "detail": "This route needs the credentials of an account, or a service token.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "noCredentials": {
+                    "summary": "No credentials.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "This route needs the credentials of an account, or a service token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "notRecognised": {
+                    "summary": "Credentials that are not recognised.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The credentials are not recognised.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "anotherScheme": {
+                    "summary": "A scheme other than Basic or Bearer.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The Authorization header carries \"digest\". This API takes Basic credentials or a Bearer token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -12050,7 +12899,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials that are not recognised.",
+            "description": "No credentials, credentials that are not recognised, or a scheme other than Basic and Bearer.",
             "headers": {
               "WWW-Authenticate": {
                 "description": "Bearer challenge (`Bearer realm=\"blueprint\"`). Never a Basic challenge.",
@@ -12064,12 +12913,37 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/unauthorized",
-                  "title": "Unauthorized",
-                  "status": 401,
-                  "detail": "This route needs the credentials of an account, or a service token.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "noCredentials": {
+                    "summary": "No credentials.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "This route needs the credentials of an account, or a service token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "notRecognised": {
+                    "summary": "Credentials that are not recognised.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The credentials are not recognised.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "anotherScheme": {
+                    "summary": "A scheme other than Basic or Bearer.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The Authorization header carries \"digest\". This API takes Basic credentials or a Bearer token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -12302,7 +13176,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials that are not recognised.",
+            "description": "No credentials, credentials that are not recognised, or a scheme other than Basic and Bearer.",
             "headers": {
               "WWW-Authenticate": {
                 "description": "Bearer challenge (`Bearer realm=\"blueprint\"`). Never a Basic challenge.",
@@ -12316,12 +13190,37 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/unauthorized",
-                  "title": "Unauthorized",
-                  "status": 401,
-                  "detail": "This route needs the credentials of an account, or a service token.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "noCredentials": {
+                    "summary": "No credentials.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "This route needs the credentials of an account, or a service token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "notRecognised": {
+                    "summary": "Credentials that are not recognised.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The credentials are not recognised.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "anotherScheme": {
+                    "summary": "A scheme other than Basic or Bearer.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The Authorization header carries \"digest\". This API takes Basic credentials or a Bearer token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -12412,23 +13311,58 @@
             }
           },
           "422": {
-            "description": "One or more files have a disallowed type (executable, script, HTML) or unrecognised bytes.",
+            "description": "One or more files have a disallowed type, by their extension or by their bytes (an executable, a script, HTML), or bytes of no type the service recognises.",
             "content": {
               "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/validation",
-                  "title": "Validation failed",
-                  "status": 422,
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
-                  "errors": [
-                    {
-                      "path": "body.file",
-                      "message": "\"deploy.sh\" has a disallowed file extension \".sh\". Executables, scripts and HTML files are not allowed"
+                "examples": {
+                  "disallowedExtension": {
+                    "summary": "A file has a disallowed extension.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/validation",
+                      "title": "Validation failed",
+                      "status": 422,
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
+                      "errors": [
+                        {
+                          "path": "body.file",
+                          "message": "\"deploy.sh\" has a disallowed file extension \".sh\". Executables, scripts and HTML files are not allowed"
+                        }
+                      ]
                     }
-                  ]
+                  },
+                  "refusedScript": {
+                    "summary": "The bytes of a file are an executable script.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/validation",
+                      "title": "Validation failed",
+                      "status": 422,
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
+                      "errors": [
+                        {
+                          "path": "body.file",
+                          "message": "\"deploy.txt\" contains an executable script (#!), which is not allowed"
+                        }
+                      ]
+                    }
+                  },
+                  "unrecognisedBytes": {
+                    "summary": "The bytes of a file are of no type the service recognises.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/validation",
+                      "title": "Validation failed",
+                      "status": 422,
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566",
+                      "errors": [
+                        {
+                          "path": "body.file",
+                          "message": "\"checkout-flow.png\" is of no binary type the service recognises, and is not valid UTF-8 text"
+                        }
+                      ]
+                    }
+                  }
                 }
               }
             }
@@ -12536,7 +13470,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials that are not recognised.",
+            "description": "No credentials, credentials that are not recognised, or a scheme other than Basic and Bearer.",
             "headers": {
               "WWW-Authenticate": {
                 "description": "Bearer challenge (`Bearer realm=\"blueprint\"`). Never a Basic challenge.",
@@ -12550,12 +13484,37 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/unauthorized",
-                  "title": "Unauthorized",
-                  "status": 401,
-                  "detail": "This route needs the credentials of an account, or a service token.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "noCredentials": {
+                    "summary": "No credentials.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "This route needs the credentials of an account, or a service token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "notRecognised": {
+                    "summary": "Credentials that are not recognised.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The credentials are not recognised.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "anotherScheme": {
+                    "summary": "A scheme other than Basic or Bearer.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The Authorization header carries \"digest\". This API takes Basic credentials or a Bearer token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -12584,12 +13543,27 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/not-found",
-                  "title": "Not found",
-                  "status": 404,
-                  "detail": "No asset exists at this path or identifier.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "noDocument": {
+                    "summary": "No document that is not deleted has this identifier.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/not-found",
+                      "title": "Not found",
+                      "status": 404,
+                      "detail": "No document exists at this path or identifier.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "noAsset": {
+                    "summary": "The document has no live asset with this name.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/not-found",
+                      "title": "Not found",
+                      "status": 404,
+                      "detail": "No asset exists at this path or identifier.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -12796,7 +13770,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials that are not recognised.",
+            "description": "No credentials, credentials that are not recognised, or a scheme other than Basic and Bearer.",
             "headers": {
               "WWW-Authenticate": {
                 "description": "Bearer challenge (`Bearer realm=\"blueprint\"`). Never a Basic challenge.",
@@ -12810,12 +13784,37 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/unauthorized",
-                  "title": "Unauthorized",
-                  "status": 401,
-                  "detail": "This route needs the credentials of an account, or a service token.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "noCredentials": {
+                    "summary": "No credentials.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "This route needs the credentials of an account, or a service token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "notRecognised": {
+                    "summary": "Credentials that are not recognised.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The credentials are not recognised.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "anotherScheme": {
+                    "summary": "A scheme other than Basic or Bearer.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The Authorization header carries \"digest\". This API takes Basic credentials or a Bearer token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -12844,12 +13843,27 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/not-found",
-                  "title": "Not found",
-                  "status": 404,
-                  "detail": "No asset exists at this path or identifier.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "noDocument": {
+                    "summary": "No document that is not deleted has this identifier.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/not-found",
+                      "title": "Not found",
+                      "status": 404,
+                      "detail": "No document exists at this path or identifier.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "noAsset": {
+                    "summary": "The document has no live asset with this name.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/not-found",
+                      "title": "Not found",
+                      "status": 404,
+                      "detail": "No asset exists at this path or identifier.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -13083,7 +14097,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials that are not recognised.",
+            "description": "No credentials, credentials that are not recognised, or a scheme other than Basic and Bearer.",
             "headers": {
               "WWW-Authenticate": {
                 "description": "Bearer challenge (`Bearer realm=\"blueprint\"`). Never a Basic challenge.",
@@ -13097,12 +14111,37 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/unauthorized",
-                  "title": "Unauthorized",
-                  "status": 401,
-                  "detail": "This route needs the credentials of an account, or a service token.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "noCredentials": {
+                    "summary": "No credentials.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "This route needs the credentials of an account, or a service token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "notRecognised": {
+                    "summary": "Credentials that are not recognised.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The credentials are not recognised.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "anotherScheme": {
+                    "summary": "A scheme other than Basic or Bearer.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The Authorization header carries \"digest\". This API takes Basic credentials or a Bearer token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -13131,12 +14170,27 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/not-found",
-                  "title": "Not found",
-                  "status": 404,
-                  "detail": "No asset exists at this path or identifier.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "noDocument": {
+                    "summary": "No document that is not deleted has this identifier.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/not-found",
+                      "title": "Not found",
+                      "status": 404,
+                      "detail": "No document exists at this path or identifier.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "noAsset": {
+                    "summary": "The document has no live asset with this name.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/not-found",
+                      "title": "Not found",
+                      "status": 404,
+                      "detail": "No asset exists at this path or identifier.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -13271,7 +14325,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials that are not recognised.",
+            "description": "No credentials, credentials that are not recognised, or a scheme other than Basic and Bearer.",
             "headers": {
               "WWW-Authenticate": {
                 "description": "Bearer challenge (`Bearer realm=\"blueprint\"`). Never a Basic challenge.",
@@ -13285,12 +14339,37 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/unauthorized",
-                  "title": "Unauthorized",
-                  "status": 401,
-                  "detail": "This route needs the credentials of an account, or a service token.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "noCredentials": {
+                    "summary": "No credentials.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "This route needs the credentials of an account, or a service token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "notRecognised": {
+                    "summary": "Credentials that are not recognised.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The credentials are not recognised.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "anotherScheme": {
+                    "summary": "A scheme other than Basic or Bearer.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The Authorization header carries \"digest\". This API takes Basic credentials or a Bearer token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -13319,12 +14398,27 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/not-found",
-                  "title": "Not found",
-                  "status": 404,
-                  "detail": "No asset exists at this path or identifier.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "noDocument": {
+                    "summary": "No document that is not deleted has this identifier.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/not-found",
+                      "title": "Not found",
+                      "status": 404,
+                      "detail": "No document exists at this path or identifier.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "noAsset": {
+                    "summary": "The document has no live asset with this name.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/not-found",
+                      "title": "Not found",
+                      "status": 404,
+                      "detail": "No asset exists at this path or identifier.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -13471,7 +14565,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials that are not recognised.",
+            "description": "No credentials, credentials that are not recognised, or a scheme other than Basic and Bearer.",
             "headers": {
               "WWW-Authenticate": {
                 "description": "Bearer challenge (`Bearer realm=\"blueprint\"`). Never a Basic challenge.",
@@ -13485,12 +14579,37 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/unauthorized",
-                  "title": "Unauthorized",
-                  "status": 401,
-                  "detail": "This route needs the credentials of an account, or a service token.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "noCredentials": {
+                    "summary": "No credentials.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "This route needs the credentials of an account, or a service token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "notRecognised": {
+                    "summary": "Credentials that are not recognised.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The credentials are not recognised.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "anotherScheme": {
+                    "summary": "A scheme other than Basic or Bearer.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The Authorization header carries \"digest\". This API takes Basic credentials or a Bearer token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -13519,12 +14638,37 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/not-found",
-                  "title": "Not found",
-                  "status": 404,
-                  "detail": "No version exists at this path or identifier.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "noDocument": {
+                    "summary": "No document that is not deleted has this identifier.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/not-found",
+                      "title": "Not found",
+                      "status": 404,
+                      "detail": "No document exists at this path or identifier.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "noAsset": {
+                    "summary": "The document has no live asset with this name.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/not-found",
+                      "title": "Not found",
+                      "status": 404,
+                      "detail": "No asset exists at this path or identifier.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "noVersion": {
+                    "summary": "The document has no version with this number.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/not-found",
+                      "title": "Not found",
+                      "status": 404,
+                      "detail": "No version exists at this path or identifier.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -13711,7 +14855,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials that are not recognised.",
+            "description": "No credentials, credentials that are not recognised, or a scheme other than Basic and Bearer.",
             "headers": {
               "WWW-Authenticate": {
                 "description": "Bearer challenge (`Bearer realm=\"blueprint\"`). Never a Basic challenge.",
@@ -13725,12 +14869,37 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/unauthorized",
-                  "title": "Unauthorized",
-                  "status": 401,
-                  "detail": "This route needs the credentials of an account, or a service token.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "noCredentials": {
+                    "summary": "No credentials.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "This route needs the credentials of an account, or a service token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "notRecognised": {
+                    "summary": "Credentials that are not recognised.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The credentials are not recognised.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "anotherScheme": {
+                    "summary": "A scheme other than Basic or Bearer.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The Authorization header carries \"digest\". This API takes Basic credentials or a Bearer token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -13776,12 +14945,37 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/conflict",
-                  "title": "Conflict",
-                  "status": 409,
-                  "detail": "An asset with this name exists: checkout-flow.svg (01a228c5-7100-7e41-9a6b-3c4d5e6f7a8b). Restore this asset under another name, or delete or rename that one first",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "nameTaken": {
+                    "summary": "A live asset already has this name.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/conflict",
+                      "title": "Conflict",
+                      "status": 409,
+                      "detail": "An asset with this name exists: checkout-flow.svg (01a228c5-7100-7e41-9a6b-3c4d5e6f7a8b). Restore this asset under another name, or delete or rename that one first",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "retentionOver": {
+                    "summary": "The retention has passed.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/conflict",
+                      "title": "Conflict",
+                      "status": 409,
+                      "detail": "The asset was deleted on 2026-10-29T19:58:03.000Z, more than 30 days ago, and can no longer be restored",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "documentDeleted": {
+                    "summary": "The document that owns the asset is deleted.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/conflict",
+                      "title": "Conflict",
+                      "status": 409,
+                      "detail": "The document (01a228c3-b808-7e41-9a6b-1f2d4c1e9b7a) that owns this asset is deleted. Restore the document first",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -13966,7 +15160,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials that are not recognised.",
+            "description": "No credentials, credentials that are not recognised, or a scheme other than Basic and Bearer.",
             "headers": {
               "WWW-Authenticate": {
                 "description": "Bearer challenge (`Bearer realm=\"blueprint\"`). Never a Basic challenge.",
@@ -13980,12 +15174,37 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/unauthorized",
-                  "title": "Unauthorized",
-                  "status": 401,
-                  "detail": "This route needs the credentials of an account, or a service token.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "noCredentials": {
+                    "summary": "No credentials.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "This route needs the credentials of an account, or a service token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "notRecognised": {
+                    "summary": "Credentials that are not recognised.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The credentials are not recognised.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "anotherScheme": {
+                    "summary": "A scheme other than Basic or Bearer.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The Authorization header carries \"digest\". This API takes Basic credentials or a Bearer token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -14167,7 +15386,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials that are not recognised.",
+            "description": "No credentials, credentials that are not recognised, or a scheme other than Basic and Bearer.",
             "headers": {
               "WWW-Authenticate": {
                 "description": "Bearer challenge (`Bearer realm=\"blueprint\"`). Never a Basic challenge.",
@@ -14181,12 +15400,37 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/unauthorized",
-                  "title": "Unauthorized",
-                  "status": 401,
-                  "detail": "This route needs the credentials of an account, or a service token.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "noCredentials": {
+                    "summary": "No credentials.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "This route needs the credentials of an account, or a service token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "notRecognised": {
+                    "summary": "Credentials that are not recognised.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The credentials are not recognised.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "anotherScheme": {
+                    "summary": "A scheme other than Basic or Bearer.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The Authorization header carries \"digest\". This API takes Basic credentials or a Bearer token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -14342,7 +15586,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials that are not recognised.",
+            "description": "No credentials, credentials that are not recognised, or a scheme other than Basic and Bearer.",
             "headers": {
               "WWW-Authenticate": {
                 "description": "Bearer challenge (`Bearer realm=\"blueprint\"`). Never a Basic challenge.",
@@ -14356,12 +15600,37 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/unauthorized",
-                  "title": "Unauthorized",
-                  "status": 401,
-                  "detail": "This route needs the credentials of an account, or a service token.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "noCredentials": {
+                    "summary": "No credentials.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "This route needs the credentials of an account, or a service token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "notRecognised": {
+                    "summary": "Credentials that are not recognised.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The credentials are not recognised.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "anotherScheme": {
+                    "summary": "A scheme other than Basic or Bearer.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The Authorization header carries \"digest\". This API takes Basic credentials or a Bearer token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -14602,7 +15871,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials that are not recognised.",
+            "description": "No credentials, credentials that are not recognised, or a scheme other than Basic and Bearer.",
             "headers": {
               "WWW-Authenticate": {
                 "description": "Bearer challenge (`Bearer realm=\"blueprint\"`). Never a Basic challenge.",
@@ -14616,12 +15885,37 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/unauthorized",
-                  "title": "Unauthorized",
-                  "status": 401,
-                  "detail": "This route needs the credentials of an account, or a service token.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "noCredentials": {
+                    "summary": "No credentials.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "This route needs the credentials of an account, or a service token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "notRecognised": {
+                    "summary": "Credentials that are not recognised.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The credentials are not recognised.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "anotherScheme": {
+                    "summary": "A scheme other than Basic or Bearer.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The Authorization header carries \"digest\". This API takes Basic credentials or a Bearer token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }
@@ -15210,7 +16504,7 @@
             }
           },
           "401": {
-            "description": "No credentials, or credentials that are not recognised.",
+            "description": "No credentials, credentials that are not recognised, or a scheme other than Basic and Bearer.",
             "headers": {
               "WWW-Authenticate": {
                 "description": "Bearer challenge (`Bearer realm=\"blueprint\"`). Never a Basic challenge.",
@@ -15224,12 +16518,37 @@
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 },
-                "example": {
-                  "type": "https://blueprint.example/problems/unauthorized",
-                  "title": "Unauthorized",
-                  "status": 401,
-                  "detail": "This route needs the credentials of an account, or a service token.",
-                  "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                "examples": {
+                  "noCredentials": {
+                    "summary": "No credentials.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "This route needs the credentials of an account, or a service token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "notRecognised": {
+                    "summary": "Credentials that are not recognised.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The credentials are not recognised.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  },
+                  "anotherScheme": {
+                    "summary": "A scheme other than Basic or Bearer.",
+                    "value": {
+                      "type": "https://blueprint.example/problems/unauthorized",
+                      "title": "Unauthorized",
+                      "status": 401,
+                      "detail": "The Authorization header carries \"digest\". This API takes Basic credentials or a Bearer token.",
+                      "request_id": "01a228d5-4c00-7e41-9a6b-112233445566"
+                    }
+                  }
                 }
               }
             }

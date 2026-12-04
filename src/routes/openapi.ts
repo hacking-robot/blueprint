@@ -273,6 +273,19 @@ const DOCUMENT_REVERTED = documentAt(
 )
 /** Where the document of the examples comes back in the examples: another document has taken the path it had. */
 const RESTORED_PATH = 'applications/checkout/prd/checkout-v2-restored.md'
+/**
+ * A collection that is archived in the examples: the generation before the
+ * collection of the examples. Its slug stays taken, and it takes no document.
+ */
+export const ARCHIVED_COLLECTION = 'applications/checkout-v1'
+/**
+ * When a document and an asset of the examples were deleted that can no
+ * longer be brought back: a month before the day of the examples. A test puts
+ * the rows of the examples at that time.
+ */
+export const DELETED_LONG_AGO = '2026-10-29T19:58:03.000Z'
+/** The retention in the examples, in days: the default of the service. */
+const RETENTION_DAYS = 30
 
 /** The file with the time of a write and the revision it makes, where the service stamps them. */
 function withServiceFields(file: string, written: { updated: string; revision: number }): string {
@@ -957,7 +970,7 @@ export const API_INTRODUCTION = [
   '- **Service clients:** `Authorization: Bearer <token>`. Tokens start with `bp_` and are shown once when the client is created; the service stores only a hash and records `last_used_at`.',
   '- **Human accounts:** `Authorization: Basic <base64(name:password)>` against the configured account list, as the portal sends it.',
   '',
-  `Missing or unrecognised credentials return \`401\` (\`application/problem+json\`) with \`WWW-Authenticate: Bearer realm="${SERVICE_NAME}"\` — never a \`Basic\` challenge, so browsers do not open a native sign-in prompt. Call \`GET /v1/whoami\` to inspect the authenticated principal (\`kind\`, \`name\`, \`scopes\`).`,
+  `Missing or unrecognised credentials, or a scheme other than Basic and Bearer, return \`401\` (\`application/problem+json\`) with \`WWW-Authenticate: Bearer realm="${SERVICE_NAME}"\` — never a \`Basic\` challenge, so browsers do not open a native sign-in prompt. Call \`GET /v1/whoami\` to inspect the authenticated principal (\`kind\`, \`name\`, \`scopes\`).`,
   '',
   '## Scopes',
   '',
@@ -982,7 +995,7 @@ export const API_INTRODUCTION = [
   '| Status | `type` URI | Meaning |',
   '|---|---|---|',
   `| \`400\` | \`${PROBLEM_TYPE_BASE}request-validation\` | Malformed JSON/multipart, invalid path/query/body field, repeated single-valued parameter, or invalid cursor |`,
-  `| \`401\` | \`${PROBLEM_TYPE_BASE}unauthorized\` | Missing, malformed or unrecognised credentials |`,
+  `| \`401\` | \`${PROBLEM_TYPE_BASE}unauthorized\` | Missing or unrecognised credentials, or another scheme than Basic and Bearer |`,
   `| \`403\` | \`${PROBLEM_TYPE_BASE}forbidden\` | Missing required scope, or a service client tried to set \`status: approved\` |`,
   `| \`404\` | \`${PROBLEM_TYPE_BASE}not-found\` | Unknown route, or no live record exists at this identifier, path or name |`,
   `| \`409\` | \`${PROBLEM_TYPE_BASE}conflict\` | Unique name/path/id already taken, past deletion retention, or job not in \`dead\` state |`,
@@ -995,7 +1008,7 @@ export const API_INTRODUCTION = [
   '',
   '## Concurrency',
   '',
-  'Optimistic concurrency control uses `ETag` and `If-Match`. Document reads and writes return `ETag: "<document_id>-r<revision>"` and `Cache-Control: private, no-cache`; asset downloads, version lists and writes return `ETag: "<asset_id>-v<version>"` and `Cache-Control: private, no-cache`.',
+  'Optimistic concurrency control uses `ETag` and `If-Match`. Every answer that is a document — a read of it or of one of its versions, a change of its header, a replacement, a revert, a restoring — carries `ETag: "<document_id>-r<revision>"` and `Cache-Control: private, no-cache`, and so do the lists of its links and of its versions and the answer of `GET /v1/resolve`. A creation carries the ETag alone; a list of documents carries `Cache-Control` alone; a deletion, whose body is empty, carries neither. Every answer that is an asset — a download of its current version or of one version, a replacement, a rename, a restoring — carries `ETag: "<asset_id>-v<version>"` and `Cache-Control: private, no-cache`, and so does the list of its versions. An upload carries the ETag alone, and only for one file; a list of assets carries `Cache-Control` alone; a deletion carries neither.',
   '',
   'Document writes (`PUT /v1/documents/{id}/content`, `PATCH /v1/documents/{id}`, `POST /v1/documents/{id}/revert`, `DELETE /v1/documents/{id}`, `POST /v1/documents/{id}/restore`) and asset writes (`PATCH /v1/documents/{id}/assets/{name}`, `DELETE /v1/documents/{id}/assets/{name}`, `POST /v1/assets/{id}/restore`) honour `If-Match`. Its value is the `ETag` of the current revision or version, in quotes or without, a comma-separated list of them, or `*` for any: a client that read a document sends back what it read, and a write that landed in between makes the next one a `412` that names the current revision or version. A weak validator (`W/"…"`) never matches, whatever the revision. Omitting `If-Match` makes the write unconditional. Replacing a document or asset with identical content, or patching without effective changes, creates no new version. `If-None-Match` (`304`) is not supported in this version.',
   '',
@@ -1205,6 +1218,147 @@ export const problemExamples = {
         'is set to approved, which only a person can do. A service client cannot approve a document',
     }),
   ),
+  /**
+   * The three answers of the authentication (routes/auth.ts), which every
+   * authenticated route gives for one of its reasons. A token no client has,
+   * or a wrong password, gets the second; a header with another scheme than
+   * Basic or Bearer gets the third.
+   */
+  noCredentials: shown(
+    problems.unauthorized('This route needs the credentials of an account, or a service token.'),
+  ),
+  notRecognised: shown(problems.unauthorized('The credentials are not recognised.')),
+  anotherScheme: shown(
+    problems.unauthorized(
+      'The Authorization header carries "digest". This API takes Basic credentials or a Bearer token.',
+    ),
+  ),
+  /** A document created with the id of one that exists: the header chose the id. */
+  idTaken: shown(
+    problems.conflict(
+      `A document has the id ${DOCUMENT_ID} already. Leave the id out of the header, and the service gives the document one`,
+    ),
+  ),
+  /** A collection created under the slug of one that is archived: a slug is never reused. */
+  archivedSlug: shown(
+    problems.conflict(
+      `The collection ${ARCHIVED_COLLECTION} is archived, and the slug of a collection is never reused. Choose another slug`,
+    ),
+  ),
+  /** A document brought back once its retention is over. */
+  documentRetentionOver: shown(
+    problems.conflict(
+      `The document was deleted on ${DELETED_LONG_AGO}, more than ${RETENTION_DAYS} days ago, and can no longer be restored`,
+    ),
+  ),
+  /** An asset brought back once its retention is over. */
+  assetRetentionOver: shown(
+    problems.conflict(
+      `The asset was deleted on ${DELETED_LONG_AGO}, more than ${RETENTION_DAYS} days ago, and can no longer be restored`,
+    ),
+  ),
+  /** An asset of a document that is deleted: the document comes back first. */
+  assetOfDeletedDocument: shown(
+    problems.conflict(
+      `The document (${DOCUMENT_ID}) that owns this asset is deleted. Restore the document first`,
+    ),
+  ),
+  /** A field of a header that came as JSON, on a change: refused as a field of a file is, with no place in a file. */
+  refusedFieldOfChange: shown(
+    problems.headerValidation([
+      {
+        path: 'status',
+        message:
+          'must be one of: draft, in-review, approved, rejected, withdrawn, superseded, deprecated',
+      },
+    ]),
+  ),
+  /** A change of the header of a document whose file cannot take it: the header is one collection in braces, or not plain lines. The answer asks for the whole file. */
+  cannotChangeInPlace: shown(
+    problems.headerValidation([
+      {
+        path: 'header',
+        message:
+          'is written as one collection in braces, { … }, or not as plain `key: value` lines, so a field of it cannot be changed on its own. Send the whole file with PUT /v1/documents/{id}/content',
+      },
+    ]),
+  ),
+  /**
+   * The header of a file that names a collection that is archived, on the
+   * seventh line of the file: a creation there is refused, as one in a
+   * collection that is not there is (`noSuchCollectionOfTheHeader`).
+   */
+  archivedCollectionOfTheHeader: shown(
+    problems.headerValidation([
+      {
+        path: 'collection',
+        message:
+          'is archived, and an archived collection takes no new documents. Create the document in a collection that is active',
+        line: 7,
+        column: 1,
+      },
+    ]),
+  ),
+  /** A document moved to a path in a collection that is archived (FR-C2). */
+  archivedCollection: shown(
+    problems.validation([
+      {
+        path: 'body.path',
+        message: `places the document in ${ARCHIVED_COLLECTION}, which is archived, and an archived collection takes no document, new or moved. Move the document to a collection that is active`,
+      },
+    ]),
+  ),
+  /** The header of a replacement that names another collection than the one the document is in: a replacement cannot move it. */
+  anotherCollectionInFile: shown(
+    problems.headerValidation([
+      {
+        path: 'collection',
+        message:
+          'names applications/ledger, but the path of the document places it in applications/checkout',
+        line: 7,
+        column: 1,
+      },
+    ]),
+  ),
+  /**
+   * A revert to a version whose file names the collection the document was
+   * in then, written so that the line cannot be changed where it stands: the
+   * collection of the header follows the path of the document.
+   */
+  collectionCannotChange: shown(
+    problems.headerValidation([
+      {
+        path: 'header',
+        message:
+          'uses a YAML anchor that a field to change defines, and another field stands for it. That field cannot be changed on its own. Send the whole file with PUT /v1/documents/{id}/content',
+      },
+    ]),
+  ),
+  /** A file whose bytes are those of another type than the one its path names. */
+  fileOfAnotherType: shown(
+    problems.validation([
+      { path: 'body.file', message: 'is not a .pdf file: its bytes are those of a .png file' },
+    ]),
+  ),
+  /** An upload of a script under an extension that is allowed: refused by its bytes. */
+  refusedScript: shown(
+    problems.validation([
+      {
+        path: 'body.file',
+        message: '"deploy.txt" contains an executable script (#!), which is not allowed',
+      },
+    ]),
+  ),
+  /** An upload of bytes of no type the service recognises, under the extension of a binary type. */
+  unrecognisedBytes: shown(
+    problems.validation([
+      {
+        path: 'body.file',
+        message:
+          '"checkout-flow.png" is of no binary type the service recognises, and is not valid UTF-8 text',
+      },
+    ]),
+  ),
 } as const
 
 /** The 400 issue emitted whenever a `:id` path parameter is not a UUID. */
@@ -1225,10 +1379,13 @@ export const namedExample = (summary: string, value: Record<string, unknown>): N
 /**
  * The body of an error response in the reference: the schema of every
  * problem and its example, which is checked against the schema when the
- * service loads. A status with more than one reason, such as the 403 of a
- * write on a document, has an example per reason, named; the reference page
- * shows them one beside the other (FR-G3). OpenAPI lets a media type carry
- * either the one or the set, never both.
+ * service loads. Outside the 400 and the 413, a status with more than one
+ * reason, such as the 403 of a write on a document, has an example per
+ * reason, named; the reference page shows them one beside the other (FR-G3).
+ * The 400 carries one, on a parameter or the body of its route, since its
+ * reasons are the ways a request does not match what the route reads; and the
+ * 413 one that names no limit, since the limit is a setting of the service.
+ * OpenAPI lets a media type carry either the one or the set, never both.
  */
 export function problemContent(examples: {
   example?: Record<string, unknown>
@@ -1316,16 +1473,28 @@ export const securitySchemes = {
 /** Either kind of credentials. */
 export const anyCredentials: Record<string, string[]>[] = [{ bearerAuth: [] }, { basicAuth: [] }]
 
-/** The 401 response of every authenticated route under `/v1`. */
+/**
+ * The 401 response of every authenticated route under `/v1`: the three
+ * answers the authentication gives, an example per reason.
+ */
 export const unauthenticatedProblem = problemResponseDocument(
   401,
-  'No credentials, or credentials that are not recognised.',
+  'No credentials, credentials that are not recognised, or a scheme other than Basic and Bearer.',
   {
     headers: {
       'WWW-Authenticate': {
         description: `Bearer challenge (\`Bearer realm="${SERVICE_NAME}"\`). Never a Basic challenge.`,
         schema: { type: 'string' },
       },
+    },
+    examples: {
+      noCredentials: namedExample('No credentials.', { ...problemExamples.noCredentials }),
+      notRecognised: namedExample('Credentials that are not recognised.', {
+        ...problemExamples.notRecognised,
+      }),
+      anotherScheme: namedExample('A scheme other than Basic or Bearer.', {
+        ...problemExamples.anotherScheme,
+      }),
     },
   },
 )
@@ -1393,6 +1562,41 @@ export function authenticationProblemsFor(scope: Scope, forbiddenDescription?: s
 export function notFoundProblem(what: string, description: string) {
   return problemResponseDocument(404, description, {
     example: shown(problems.notFound(what)),
+  })
+}
+
+/** What a 404 names as missing when more than one thing can be, under the name of its example. */
+const MISSING = {
+  document: [
+    'noDocument',
+    namedExample(
+      'No document that is not deleted has this identifier.',
+      shown(problems.notFound('document')),
+    ),
+  ],
+  asset: [
+    'noAsset',
+    namedExample(
+      'The document has no live asset with this name.',
+      shown(problems.notFound('asset')),
+    ),
+  ],
+  version: [
+    'noVersion',
+    namedExample(
+      'The document has no version with this number.',
+      shown(problems.notFound('version')),
+    ),
+  ],
+} as const
+
+/** A 404 response with more than one reason: an example per reason, each naming what is missing. */
+export function notFoundProblems(
+  description: string,
+  ...missing: readonly (keyof typeof MISSING)[]
+) {
+  return problemResponseDocument(404, description, {
+    examples: Object.fromEntries(missing.map((kind) => MISSING[kind])),
   })
 }
 

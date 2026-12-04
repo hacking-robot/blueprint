@@ -573,6 +573,180 @@ describe('the reference', () => {
     expect(intro).not.toContain('idle silence')
     // A body over the server's own limit is no problem document.
     expect(intro).toContain('empty `413`')
+    // The authentication answers three ways, and the introduction names them all (the third review of R1.D2).
+    expect(intro).toContain('or a scheme other than Basic and Bearer')
+    expect(intro).not.toContain('Missing, malformed or unrecognised credentials')
+  })
+
+  test('shows the three answers of the authentication on the 401 of every authenticated operation', async () => {
+    const { app } = createTestApp()
+    // The authentication answers three ways (routes/auth.ts): no credentials, credentials it does not recognise, and a scheme it does not take.
+    const requests: { headers: Record<string, string>; detail: string }[] = [
+      {
+        headers: {},
+        detail: 'This route needs the credentials of an account, or a service token.',
+      },
+      {
+        // A token of the shape the service reads, which no client has.
+        headers: { Authorization: `Bearer bp_${'0'.repeat(43)}` },
+        detail: 'The credentials are not recognised.',
+      },
+      {
+        headers: { Authorization: 'Digest abc' },
+        detail:
+          'The Authorization header carries "digest". This API takes Basic credentials or a Bearer token.',
+      },
+    ]
+    const answers: Json[] = []
+    for (const { headers, detail } of requests) {
+      const res = await app.request('/v1/whoami', { headers })
+      expect(res.status).toBe(401)
+      const body = (await res.json()) as Json
+      expect((body as { detail: string }).detail).toBe(detail)
+      answers.push(body)
+    }
+    const whole = await document()
+    const paths = (whole as { paths: unknown }).paths as Record<string, Record<string, Operation>>
+    let authenticated = 0
+    for (const [path, methods] of Object.entries(paths)) {
+      for (const [method, operation] of Object.entries(methods)) {
+        const name = `${method.toUpperCase()} ${path}`
+        const media = operation.responses?.['401']?.content?.['application/problem+json']
+        if (operation.security === undefined || operation.security.length === 0) {
+          // The public operations document no 401.
+          expect(media, name).toBeUndefined()
+          continue
+        }
+        authenticated += 1
+        // An example per reason, in the order of the requests, and each the answer to its request.
+        const examples = Object.values(media?.examples ?? {}) as { value: Json }[]
+        expect(
+          examples.map((example) => (example.value as { detail?: string }).detail),
+          name,
+        ).toEqual(requests.map((request) => request.detail))
+        for (const [index, example] of examples.entries())
+          expect(fits(example.value, answers[index] ?? null), name).toEqual([])
+      }
+    }
+    // Every operation under /v1: of the 42, the four public ones are not.
+    expect(authenticated).toBe(38)
+  })
+
+  test('says of the ETag and of Cache-Control what the answers carry', async () => {
+    const { app, auth, collections, documents, assets } = createTestApp()
+    auth.add(EXAMPLES.client.name, [...EXAMPLES.client.scopes])
+    collections.add(aCollection())
+    const human = basicCredentials('alice', HUMANS.alice)
+    const bytes = new TextEncoder().encode(EXAMPLES.documentContent)
+    const id = auth.add('doc-owner', ['docs:read']).view.id
+    documents.add(
+      aDocument(
+        // The header carries the id too, as the service stamped it: a write that sends the header back compares the two.
+        {
+          ...EXAMPLES.document,
+          id,
+          header: { ...EXAMPLES.document.header, id },
+        } as unknown as Partial<DocumentView>,
+        bytes,
+      ),
+    )
+    assets.add(
+      anAsset(
+        id,
+        { ...EXAMPLES.asset, document_id: id },
+        new TextEncoder().encode(EXAMPLES.assetContent),
+      ),
+    )
+    const d = `/v1/documents/${id}`
+    const a = `${d}/assets/${EXAMPLES.asset.name}`
+    /** What an answer carries: its ETag and its Cache-Control. */
+    const carries = async (path: string, init: RequestInit = {}) => {
+      const res = await app.request(path, {
+        ...init,
+        headers: { Authorization: human, ...((init.headers as Record<string, string>) ?? {}) },
+      })
+      await res.text()
+      return [
+        res.headers.has('etag') ? 'ETag' : 'no ETag',
+        res.headers.has('cache-control') ? 'Cache-Control' : 'no Cache-Control',
+      ].join(', ')
+    }
+    const asJson = (method: string, path: string, body: unknown) =>
+      carries(path, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+    const svg = (name: string) => new File([EXAMPLES.assetContent], name, { type: 'image/svg+xml' })
+    const formOf = (part: 'file' | 'files', ...names: string[]) => {
+      const form = new FormData()
+      for (const name of names) form.append(part, svg(name))
+      return form
+    }
+    const both = 'ETag, Cache-Control'
+    const neither = 'no ETag, no Cache-Control'
+
+    // A document: every answer that is a document, or a list made of it alone, carries both.
+    expect(await carries(d)).toBe(both)
+    expect(await carries(`${d}/content`)).toBe(both)
+    expect(await carries(`${d}/links`)).toBe(both)
+    expect(await carries(`${d}/versions`)).toBe(both)
+    expect(await carries(`${d}/versions/1`)).toBe(both)
+    expect(await carries(`${d}/versions/1/content`)).toBe(both)
+    expect(await carries(`/v1/resolve?reference=${encodeURIComponent(EXAMPLES.reference)}`)).toBe(
+      both,
+    )
+    expect(await asJson('PATCH', d, { header: { milestone: 'v2.2' } })).toBe(both)
+    expect(
+      await asJson('PUT', `${d}/content`, { content: EXAMPLES.replaceContent.request.content }),
+    ).toBe(both)
+    expect(await asJson('POST', `${d}/revert`, { revision: 1 })).toBe(both)
+    expect(await carries(d, { method: 'DELETE' })).toBe(neither)
+    expect(await carries(`${d}/restore`, { method: 'POST' })).toBe(both)
+    expect(
+      await asJson('POST', '/v1/documents', {
+        path: 'applications/checkout/prd/another.md',
+        content: EXAMPLES.createDocument.request.content,
+      }),
+    ).toBe('ETag, no Cache-Control')
+    expect(await carries('/v1/documents')).toBe('no ETag, Cache-Control')
+
+    // An asset: every answer that is an asset carries both.
+    expect(await carries(a)).toBe(both)
+    expect(await carries(`${a}/versions`)).toBe(both)
+    expect(await carries(`${a}/versions/1`)).toBe(both)
+    expect(await carries(a, { method: 'PATCH', body: formOf('file', EXAMPLES.asset.name) })).toBe(
+      both,
+    )
+    expect(await asJson('PATCH', a, { name: 'renamed.svg' })).toBe(both)
+    expect(await carries(`${d}/assets`, { method: 'POST', body: formOf('files', 'one.svg') })).toBe(
+      'ETag, no Cache-Control',
+    )
+    expect(
+      await carries(`${d}/assets`, {
+        method: 'POST',
+        body: formOf('files', 'two.svg', 'three.svg'),
+      }),
+    ).toBe(neither)
+    expect(await carries(`${d}/assets`)).toBe('no ETag, Cache-Control')
+    expect(await carries(`${a}/renamed.svg`, { method: 'DELETE' })).toBe(neither)
+    expect(await carries(`/v1/assets/${EXAMPLES.asset.id}/restore`, { method: 'POST' })).toBe(both)
+
+    // The introduction says so.
+    const intro = ((await document()) as { info: { description: string } }).info.description
+    for (const words of [
+      'Every answer that is a document',
+      'A creation carries the ETag alone',
+      'a list of documents carries `Cache-Control` alone',
+      'a deletion, whose body is empty, carries neither',
+      'Every answer that is an asset',
+      'An upload carries the ETag alone, and only for one file',
+      'a list of assets carries `Cache-Control` alone',
+    ]) {
+      expect(intro).toContain(words)
+    }
+    // It no longer says that every write carries both, which a creation, an upload and a deletion do not.
+    expect(intro).not.toContain('Document reads and writes return')
   })
 
   test('live error responses match the problem examples documented in the reference', async () => {

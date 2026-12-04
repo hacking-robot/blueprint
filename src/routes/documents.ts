@@ -49,6 +49,7 @@ import {
   jsonContent,
   namedExample,
   notFoundProblem,
+  notFoundProblems,
   problemExamples,
   problemResponseDocument,
   requestExample,
@@ -187,54 +188,101 @@ const staleRevision = problemResponseDocument(
 /**
  * The 422 of a creation: the header is refused with the place of each issue
  * in the file, among them a header whose collection does not exist or is
- * archived. An example per reason of the header.
+ * archived; or the bytes of the file are not those of its type. An example
+ * per reason.
  */
 const refusedHeaderOfCreate = problemResponseDocument(
   422,
-  'The header is refused, with one issue per field and its place in the file when it is in a file: a header whose collection does not exist, or is archived, is refused so on `collection`. Or the bytes of the file are not those of its type. An example per reason of the header.',
+  'The header is refused, with one issue per field and its place in the file when it is in a file: a header whose collection does not exist, or is archived, is refused so on `collection`. Or the bytes of the file are not those of its type. An example per reason.',
   {
     examples: {
-      inTheFile: namedExample('A field of the header is refused.', {
+      refusedField: namedExample('A field of the header is refused.', {
         ...problemExamples.refusedHeaderInFile,
       }),
       noSuchCollection: namedExample('The header names a collection that does not exist.', {
         ...problemExamples.noSuchCollectionOfTheHeader,
       }),
+      archivedCollection: namedExample('The header names a collection that is archived.', {
+        ...problemExamples.archivedCollectionOfTheHeader,
+      }),
+      fileOfAnotherType: namedExample(
+        'The bytes of the file are not those of the type its path names.',
+        { ...problemExamples.fileOfAnotherType },
+      ),
     },
   },
 )
 /**
  * The 422 of a replacement. The document stays where it is, so its header
  * must name the collection it is in: one that names another is refused as a
- * field of the header is.
+ * field of the header is. An example per reason.
  */
 const refusedHeader = problemResponseDocument(
   422,
   'The header is refused, with one issue per field and its place in the file when it is in a file; or the bytes of the file are not those of its type. A header that names another collection than the one the document is in is refused so, since a replacement cannot move it.',
-)
-/**
- * The 422 of a change whose file is not sent: the header came as JSON, so an
- * issue of it has no place in a file. An example per reason that has words of
- * its own.
- */
-const refusedChange = problemResponseDocument(
-  422,
-  'The header is refused, with one issue per field and no position, since the header came as JSON; or the change sets the collection of the header to one the path does not name, which cannot be done without a path. Or the header as it is stored cannot take the change on its own, as one written as a single collection in braces may not: the answer then asks for the whole file. Or the document is moved to a path in a collection that does not exist or is archived, which takes no document.',
   {
     examples: {
-      refusedHeader: namedExample('The header sent is refused.', {
-        ...problemExamples.refusedHeaderChange,
+      refusedField: namedExample('A field of the header is refused.', {
+        ...problemExamples.refusedHeaderInFile,
       }),
-      noSuchCollection: namedExample('The document is moved to a collection that does not exist.', {
-        ...problemExamples.noSuchCollection,
-      }),
+      anotherCollection: namedExample(
+        'The header names another collection than the one the document is in.',
+        { ...problemExamples.anotherCollectionInFile },
+      ),
+      fileOfAnotherType: namedExample(
+        'The bytes of the file are not those of the type its path names.',
+        { ...problemExamples.fileOfAnotherType },
+      ),
     },
   },
 )
+/**
+ * The 422 of a change whose file is not sent: the header came as JSON, so an
+ * issue of it has no place in a file. An example per reason.
+ */
+const refusedChange = problemResponseDocument(
+  422,
+  'The header is refused, with one issue per field and no position, since the header came as JSON; or the change sets the collection of the header to one the path does not name, which cannot be done without a path. Or the header as it is stored cannot take the change on its own, as one written as a single collection in braces may not: the answer then asks for the whole file. Or the document is moved to a path in a collection that does not exist, or in one that is archived, which takes no document.',
+  {
+    examples: {
+      refusedField: namedExample('A field of the header sent is refused.', {
+        ...problemExamples.refusedFieldOfChange,
+      }),
+      collectionWithoutPath: namedExample(
+        'The header sets the collection to one the path of the document does not name.',
+        { ...problemExamples.refusedHeaderChange },
+      ),
+      cannotChangeInPlace: namedExample(
+        'The header as it is stored cannot take the change on its own.',
+        { ...problemExamples.cannotChangeInPlace },
+      ),
+      noSuchCollection: namedExample('The document is moved to a collection that does not exist.', {
+        ...problemExamples.noSuchCollection,
+      }),
+      archivedCollection: namedExample(
+        'The document is moved into a collection that is archived.',
+        {
+          ...problemExamples.archivedCollection,
+        },
+      ),
+    },
+  },
+)
+/** The 422 of a revert: the version cannot be written again as it is. An example per reason. */
 const refusedRevert = problemResponseDocument(
   422,
-  'The version cannot be written again as it is. Its header is written as one collection in braces, `{ … }`, so the fields the service owns cannot be set anew in it, or its collection cannot be changed where it stands in the file. The answer says how to send the file of that version instead.',
-  { example: { ...problemExamples.refusedRevert } },
+  'The version cannot be written again as it is. Its header is written as one collection in braces, `{ … }`, so the fields the service owns cannot be set anew in it; or the document has changed collection since that version, and the collection of its file cannot be changed where it stands in it. The answer says how to send the file of that version instead.',
+  {
+    examples: {
+      inBraces: namedExample('The header of the version is written as one collection in braces.', {
+        ...problemExamples.refusedRevert,
+      }),
+      collectionCannotChange: namedExample(
+        'The collection of the version cannot be changed where it stands in its file.',
+        { ...problemExamples.collectionCannotChange },
+      ),
+    },
+  },
 )
 const documentTooLarge = problemResponseDocument(
   413,
@@ -517,7 +565,16 @@ export function documentRoutes(deps: { documents: DocumentService }): Hono<AppEn
         409: problemResponseDocument(
           409,
           'A document that is not deleted has the path, or a document has the id the header chose.',
-          { example: { ...problemExamples.documentPathTaken } },
+          {
+            examples: {
+              pathTaken: namedExample('The path is taken by a document that is not deleted.', {
+                ...problemExamples.documentPathTaken,
+              }),
+              idTaken: namedExample('The id the header chose is the one of a document.', {
+                ...problemExamples.idTaken,
+              }),
+            },
+          },
         ),
         413: documentTooLarge,
         422: refusedHeaderOfCreate,
@@ -766,7 +823,16 @@ export function documentRoutes(deps: { documents: DocumentService }): Hono<AppEn
         409: problemResponseDocument(
           409,
           'The retention is over, or a document that is not deleted has the path.',
-          { example: { ...problemExamples.restoreDocumentPathTaken } },
+          {
+            examples: {
+              pathTaken: namedExample('The path is taken by a document that is not deleted.', {
+                ...problemExamples.restoreDocumentPathTaken,
+              }),
+              retentionOver: namedExample('The retention is over.', {
+                ...problemExamples.documentRetentionOver,
+              }),
+            },
+          },
         ),
         412: staleRevision,
         ...serverProblems,
@@ -1007,9 +1073,10 @@ export function documentRoutes(deps: { documents: DocumentService }): Hono<AppEn
         400: badUuidProblem(
           'The identifier is not a UUID, or the number of the version is not a whole number of 1 or more.',
         ),
-        404: notFoundProblem(
-          'version',
+        404: notFoundProblems(
           'No document that is not deleted has this identifier, or it has no version with this number.',
+          'document',
+          'version',
         ),
         ...authenticationProblemsFor('docs:read'),
         ...serverProblems,
@@ -1046,9 +1113,10 @@ export function documentRoutes(deps: { documents: DocumentService }): Hono<AppEn
         400: badUuidProblem(
           'The identifier is not a UUID, or the number of the version is not a whole number of 1 or more.',
         ),
-        404: notFoundProblem(
-          'version',
+        404: notFoundProblems(
           'No document that is not deleted has this identifier, or it has no version with this number.',
+          'document',
+          'version',
         ),
         ...authenticationProblemsFor('docs:read'),
         ...serverProblems,
@@ -1087,9 +1155,10 @@ export function documentRoutes(deps: { documents: DocumentService }): Hono<AppEn
           }),
         },
         ...documentBodyProblems,
-        404: notFoundProblem(
-          'version',
+        404: notFoundProblems(
           'No document that is not deleted has this identifier, or it has no version with this number.',
+          'document',
+          'version',
         ),
         ...authenticationProblemsFor('docs:write'),
         403: forbiddenWriteOfFile,
