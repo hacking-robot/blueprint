@@ -41,7 +41,7 @@ try {
     })
   }
 } catch (error) {
-  // The portal has no entry page where the directory says: said as the service says a variable that is wrong.
+  // The portal has no entry page where the directory says: named as the dev server's variable that is wrong.
   if (!(error instanceof ConfigError)) throw error
   console.error(error.message)
   process.exit(1)

@@ -22,19 +22,47 @@ export interface PortalFiles {
 export const PORTAL_DIRECTORY = resolve(import.meta.dir, '..', '..', 'web', 'dist')
 
 /**
- * The portal's files for a process that serves them. The switch on and no
- * files is a configuration problem, named as the others are: the image always
- * carries the files, and a checkout has them once the portal is built there.
+ * What a process without the files of the portal names: the setting of its
+ * own that is wrong, and what it says of the directory. The service names its
+ * switch; the dev server names its directory (`missingInTheDevServer`).
  */
-export function loadPortalFiles(apiBaseUrl: string, directory = PORTAL_DIRECTORY): PortalFiles {
+export interface MissingPortalFiles {
+  name: string
+  message: (where: string) => string
+}
+
+/** As the service names them: the switch is on, and the files are neither in the image nor in the checkout. */
+const missingInTheService: MissingPortalFiles = {
+  name: 'PORTAL_ENABLED',
+  message: (where) =>
+    `is on, but the portal's files are not at ${where}: the image of the service carries them, and a checkout has them once the portal is built there`,
+}
+
+/**
+ * As the dev server names them. The message of the service was used as it was
+ * until the fourth review of P2: it named `PORTAL_ENABLED`, a variable the
+ * dev server never reads, and what the image carries, which it never serves.
+ */
+export const missingInTheDevServer: MissingPortalFiles = {
+  name: 'PORTAL_DEV_DIRECTORY',
+  message: (where) =>
+    `names a directory with no entry page: there is no index.html at ${where}. The dev server serves the web/ of the checkout as it is, and looks for its entry page, index.html, there`,
+}
+
+/**
+ * The portal's files for a process that serves them, looking for them in
+ * `directory`. None there is a configuration problem, named as the others
+ * are, with `missing`: the image always carries the files, and a checkout has
+ * them once the portal is built there.
+ */
+export function loadPortalFiles(
+  apiBaseUrl: string,
+  directory = PORTAL_DIRECTORY,
+  missing: MissingPortalFiles = missingInTheService,
+): PortalFiles {
   const where = resolve(directory)
   if (!existsSync(join(where, 'index.html'))) {
-    throw new ConfigError([
-      {
-        name: 'PORTAL_ENABLED',
-        message: `is on, but the portal's files are not at ${where}: the image of the service carries them, and a checkout has them once the portal is built there`,
-      },
-    ])
+    throw new ConfigError([{ name: missing.name, message: missing.message(where) }])
   }
   return { directory: where, apiBaseUrl }
 }
