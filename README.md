@@ -92,6 +92,10 @@ bun run test:unit       # unit tests only
 bun run test:coverage   # with coverage, below 90 % the run fails
 ```
 
+## Contributing
+
+Changes are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) says what a change holds and how to send it. Every contribution is made under the [contributor agreement](CLA.md): the author of a pull request agrees by adding their GitHub account to `contributors.json`, and a check on the pull request asks for it.
+
 ## Layout
 
 ```
@@ -113,7 +117,8 @@ src/
 packages/schemas/  the header of a document found, validated and written (a workspace package)
 web/               the portal: an entry page that says it is not built yet, until P3
 scripts/           bootstrap (bucket), migrate, download-model, hash-password, create-client, worker, seed, measure;
-                   dev (what `bun run dev` runs), portal-dev (the portal's dev server for it)
+                   dev (what `bun run dev` runs), portal-dev (the portal's dev server for it),
+                   contributor-agreement (the check CI makes on a pull request)
 examples/publish/  the sample application of the guide (a typed client)
 drizzle/           migrations
 test/              unit, contract, integration
@@ -123,6 +128,8 @@ docs/              requirements, architecture, portal design, plan and task list
 Dockerfile         one image for every role, with the files of the portal
 compose.yaml       the stores without a profile; the migrations and the API under "app";
                    the portal's dev server under "portal"
+CONTRIBUTING.md    what a change holds, and how to send it
+CLA.md             the contributor agreement; contributors.json holds who agreed to it
 ```
 
 ## License

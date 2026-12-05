@@ -26,4 +26,5 @@ Dockerfile
 compose.yaml
 drizzle.config.ts
 biome.json
+contributors.json
 *.md

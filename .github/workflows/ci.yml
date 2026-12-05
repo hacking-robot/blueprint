@@ -35,6 +35,22 @@ jobs:
           path: coverage/lcov.info
           if-no-files-found: error
 
+  agreement:
+    name: The contributor agreement
+    # On a pull request alone. The checkout is the pull request as it would be merged, so one that
+    # adds its own author to contributors.json passes. The script reads that file alone.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: bun scripts/contributor-agreement.ts --author "$AUTHOR" --maintainer "$MAINTAINER"
+        env:
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          MAINTAINER: ${{ github.repository_owner }}
+
   compose:
     name: Compose file
     runs-on: ubuntu-latest
