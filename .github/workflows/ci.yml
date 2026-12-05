@@ -158,7 +158,23 @@ jobs:
             test "$(status /readyz)" = 503
             test "$(status /mcp)" = 404
             # And a build of the portal on the host is not in the image: put under web/dist before the build, the path answers the entry page.
-            ! curl -fsS "http://127.0.0.1:$port/of-a-build-on-the-host.txt" | grep -q 'a stale file'
+            # Written with `if`, for a command whose status `!` inverts fails a step never under `set -e`, which the shell of
+            # a step runs with.
+            if curl -fsS "http://127.0.0.1:$port/of-a-build-on-the-host.txt" 2>/dev/null | grep -q 'a stale file'; then return 1; fi
+            # The build of the portal (the stage `portal` of the Dockerfile): the entry page loads its script and its
+            # stylesheet from files with a hash in their name, and runs no inline script.
+            page="$(curl -fsS "http://127.0.0.1:$port/")"
+            script="$(printf '%s' "$page" | grep -o 'src="/assets/[^"]*\.js"' | head -1 | cut -d'"' -f2)"
+            stylesheet="$(printf '%s' "$page" | grep -o 'href="/assets/[^"]*\.css"' | head -1 | cut -d'"' -f2)"
+            test -n "$script"
+            test -n "$stylesheet"
+            if printf '%s' "$page" | grep -q '<script type="module">'; then return 1; fi
+            # Every answer for the portal carries the content security policy (ui.md, 7.7), with the backend the
+            # setting names and nothing else to call.
+            curl -fsSI "http://127.0.0.1:$port/" | grep -qi "^content-security-policy: base-uri 'self'; connect-src 'self'"
+            # A file with a hash in its name is kept for a year (ui.md, 13.4); the entry page is asked for again.
+            curl -fsSI "http://127.0.0.1:$port$script" | grep -qi '^cache-control: public, max-age=31536000, immutable'
+            curl -fsSI "http://127.0.0.1:$port/" | grep -qi '^cache-control: no-cache'
           }
           start blueprint-portal 3001 https://api.blueprint.example
           check 3001
@@ -169,7 +185,73 @@ jobs:
           check 3001
           test "$(curl -fsS http://127.0.0.1:3001/config.json)" = '{"apiBaseUrl":""}'
           docker rm -f blueprint-portal-own-origin
-          echo "PORTAL_ENABLED=true: / is the entry page, config.json names the backend or is empty, API paths stay the API's, a build of the portal on the host is not in the image"
+          echo "PORTAL_ENABLED=true: / is the entry page with the policy and its hashed files kept for a year, config.json names the backend or is empty, API paths stay the API's, a build of the portal on the host is not in the image"
+      # The dev server of the portal for the local stack runs on an image of its own (architecture, D-17): Vite and
+      # the dependencies of the portal are devDependencies, which no service image holds. The image holds every
+      # dependency and no source: the sources are mounted, as the Compose service `web` mounts them, and nothing is
+      # fetched from the registry at the start, which runs with no network.
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: portal-dev
+          load: true
+          tags: blueprint:portal-dev
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: The dev server of the portal starts from its image, with no network
+        run: |
+          # The server writes into the checkout (the bundle Vite makes of its configuration, and the tree of the
+          # routes), and the checkout is the runner's: as its owner, for `bun`, the user of the image, may write
+          # nothing there. A checkout where nobody ran an install is what the runner is, and what the step asks of.
+          rm -rf web/src/routeTree.gen.ts web/.tanstack
+          docker run -d --name blueprint-web --init --user "$(id -u):$(id -g)" --network none \
+            -v "$PWD/web:/app/web" -v "$PWD/scripts:/app/scripts:ro" -v "$PWD/src:/app/src:ro" \
+            -e PORTAL_DEV_DIRECTORY=/app/web -e PORTAL_DEV_API_URL=http://api:3000 \
+            blueprint:portal-dev
+          # Asked from inside the container, which is on no network.
+          for attempt in $(seq 1 60); do
+            docker exec blueprint-web bun -e 'await fetch("http://127.0.0.1:5173/").then((r) => process.exit(r.ok ? 0 : 1))' 2>/dev/null && break
+            sleep 0.5
+          done
+          docker exec -i blueprint-web bun - <<'JS'
+          const base = "http://127.0.0.1:5173"
+          const headersOf = async (path) => Object.fromEntries((await fetch(base + path)).headers)
+          const page = await fetch(`${base}/`)
+          const html = await page.text()
+          if (!html.includes("<title>Blueprint</title>")) throw new Error("the entry page is not served")
+          // Vite prepares it: its client is in the page, with the nonce the policy allows.
+          if (!html.includes('src="/@vite/client" nonce=')) throw new Error("the client of Vite is not in the page")
+          const policy = page.headers.get("content-security-policy") ?? ""
+          if (!policy.includes("script-src 'self' 'nonce-")) throw new Error(`the policy of a page carries no nonce: ${policy}`)
+          if (!policy.includes("connect-src 'self';")) throw new Error(`the policy names another origin: ${policy}`)
+          if (html.includes('http-equiv="Content-Security-Policy"')) throw new Error("the page carries the policy of a build")
+          const other = await fetch(`${base}/postcss.config.cjs`)
+          if ((other.headers.get("content-security-policy") ?? "") !== "base-uri 'self'; connect-src 'self'; default-src 'self'; font-src 'self'; form-action 'self'; frame-ancestors 'self'; img-src 'self' data: blob:; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'") throw new Error("another answer carries the policy otherwise")
+          for (const name of ["x-frame-options", "x-content-type-options", "referrer-policy", "x-request-id"]) {
+            if (!(name in (await headersOf("/")))) throw new Error(`no ${name} on an answer of the dev server`)
+          }
+          // The paths of the API go to the API, which is not there: a 502 that names it.
+          const forwarded = await fetch(`${base}/v1/whoami`)
+          if (forwarded.status !== 502 || !(await forwarded.text()).includes("http://api:3000")) throw new Error("a path of the API is not sent to the API")
+          // A module of the portal is served as one, and not as the entry page that stands in for a file that is
+          // not there: the tree of the routes, which the generator wrote into the checkout at the start, and the
+          // module that draws the portal.
+          for (const path of ["/src/routeTree.gen.ts", "/src/main.tsx"]) {
+            const served = await fetch(`${base}${path}`)
+            if (served.status !== 200 || (await served.text()).includes('<div id="root">')) throw new Error(`${path} is not served as a module`)
+          }
+          JS
+          # The generator wrote the tree of the routes into the checkout.
+          test -f web/src/routeTree.gen.ts
+          docker stop blueprint-web >/dev/null
+          test "$(docker inspect -f '{{.State.ExitCode}}' blueprint-web)" = 0
+          # Nothing in the log names a file the server could not write.
+          if docker logs blueprint-web 2>&1 | grep -q 'EACCES'; then
+            echo "the log of the dev server names a file it could not write" >&2
+            exit 1
+          fi
+          docker rm blueprint-web
+          echo "the dev server: with no network it serves the entry page and the modules of the portal with the policy, a nonce and the headers of the API, writes the tree of the routes, names an API that does not answer, and stops with the code 0"
       # The same image is the worker that indexes documents (R1.9; architecture, D-11). With
       # ROLE=worker it must start, open no port, and keep running while the queue cannot be
       # reached, since a worker that runs for good looks again.

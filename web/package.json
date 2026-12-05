@@ -1,0 +1,31 @@
+{
+  "name": "@blueprint/portal",
+  "version": "0.0.0",
+  "license": "AGPL-3.0-or-later",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "bun --bun x vite",
+    "build": "bun --bun x vite build",
+    "routes:generate": "bun scripts/generate-routes.ts",
+    "types": "bunx openapi-typescript ../test/contract/snapshots/openapi.json -o src/api/schema.d.ts --default-non-nullable false"
+  },
+  "devDependencies": {
+    "@mantine/core": "9.8.3",
+    "@tabler/icons-react": "3.55.0",
+    "@tanstack/react-router": "1.170.46",
+    "@tanstack/router-generator": "1.169.0",
+    "@tanstack/router-plugin": "1.170.0",
+    "@testing-library/react": "16.3.3",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.0",
+    "happy-dom": "21.0.4",
+    "openapi-fetch": "0.17.0",
+    "postcss": "8.5.34",
+    "postcss-preset-mantine": "1.18.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "vite": "8.4.1"
+  }
+}

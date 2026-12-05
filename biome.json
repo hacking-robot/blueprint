@@ -13,7 +13,9 @@
       "!**/drizzle",
       "!**/coverage",
       "!test/contract/snapshots",
-      "!examples/**/api.d.ts"
+      "!examples/**/api.d.ts",
+      "!web/src/api/schema.d.ts",
+      "!web/src/routeTree.gen.ts"
     ]
   },
   "formatter": {

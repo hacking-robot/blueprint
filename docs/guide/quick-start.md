@@ -13,7 +13,7 @@ bun run dev
 
 `bun run dev` builds the image, starts the database and the object store, applies the migrations and runs the API in the foreground; Ctrl-C stops all of it. The service listens on <http://localhost:3000>, and it answers as soon as it is up. The request is written here as what reaches the service; with `curl` it is `curl http://localhost:3000/healthz`.
 
-The web interface, the portal, is off unless the setting `PORTAL_ENABLED` is on: `PORTAL_ENABLED=true bun run dev` also starts the portal's development server on <http://localhost:5173>, and the API then answers the portal's page at `/` and wherever a browser asks for a path that is not one of the API's, with a `GET` or a `HEAD` (a write to such a path is still a `404`). The portal is not built yet, and every path this guide shows is one of the API's either way.
+The web interface, the portal, is off unless the setting `PORTAL_ENABLED` is on: `PORTAL_ENABLED=true bun run dev` also starts the portal's development server on <http://localhost:5173>, and the API then answers the portal's page at `/` and wherever a browser asks for a path that is not one of the API's, with a `GET` or a `HEAD` (a write to such a path is still a `404`). The portal has its sign-in page and no screen yet, and every path this guide shows is one of the API's either way.
 
 ```http
 GET /healthz

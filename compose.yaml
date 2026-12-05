@@ -71,12 +71,12 @@ services:
 
   # Creates the bucket and gives it versioning and the lifecycle rules.
   #
-  # It is the one service that builds the image. `migrate`, `api` and `web` take the image
-  # by its name: `up --build` builds it before any container starts. With `api` building as
-  # well, the two were built at once under the one tag, and on a machine without the image
+  # It is the one service that builds the image of the service. `migrate` and `api` take the
+  # image by its name: `up --build` builds it before any container starts. With `api` building
+  # as well, the two were built at once under the one tag, and on a machine without the image
   # the export of one failed with "already exists" (2 of 4 runs on 2026-12-04, 3 of 3 on
-  # 2026-11-30), so the first `bun run dev` of a checkout stopped before a container
-  # started. A test holds one builder per image (test/contract/compose.test.ts).
+  # 2026-11-30), so the first `bun run dev` of a checkout stopped before a container started.
+  # A test holds one builder per image (test/contract/compose.test.ts); `web` builds its own.
   s3-init:
     build: .
     image: blueprint:local
@@ -144,17 +144,20 @@ services:
 
   # The dev server of the portal (D-17). `bun run dev` starts it when PORTAL_ENABLED is on, by
   # naming the profile `portal`: Compose starts a service under a profile only when the profile is
-  # named, and reads no variable into one. It serves the files of `web/` as they are on the host,
-  # and sends the paths of the API, and config.json, to `api`, so that the browser sees one
-  # origin, as when the API serves the portal itself. The portal has no build of its own yet
-  # (P3 gives it one), so the server is a script of the repository that reads a file from the
-  # disk on each request: an edit shows on the next load of the page.
+  # named, and reads no variable into one. It is the dev server of Vite: it serves the files of
+  # `web/` as they are on the host, with hot reload, and sends the paths of the API, and
+  # config.json, to `api`, so that the browser sees one origin, as when the API serves the portal
+  # itself.
   web:
     profiles: ["portal"]
-    # The image `s3-init` builds, as `api`: the server reads src/config.ts, and so a dependency of
-    # the image. On the plain image of Bun, with only sources mounted, it had none: Bun fetched zod
-    # from the registry at each start of the container, whatever version was the latest, and as root.
-    image: blueprint:local
+    # It builds its own image, as `s3-init` builds the image of the service: one builder per image
+    # (test/contract/compose.test.ts). Vite and the dependencies of the portal are devDependencies,
+    # which the service image holds none of, so this image holds every dependency and no source.
+    # `bun run dev` builds it before any container starts, as it builds the other.
+    build:
+      context: .
+      target: portal-dev
+    image: blueprint:portal-dev
     command: ["bun", "scripts/portal-dev.ts"]
     environment:
       PORTAL_DEV_DIRECTORY: /app/web
@@ -164,7 +167,8 @@ services:
       - "5173:5173"
     volumes:
       # The portal's files as they are edited, and what its dev server reads: the script and the
-      # code of the API that serves the portal, which the server shares.
+      # code of the API that serves the portal, which the server shares. The dependencies are not
+      # mounted: they are the image's.
       - ./web:/app/web
       - ./scripts:/app/scripts:ro
       - ./src:/app/src:ro

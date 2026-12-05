@@ -3,11 +3,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import type { AppDeps } from '../../src/app'
 import { ConfigError } from '../../src/config'
 import { problemTypes } from '../../src/domain/problems'
 import type { Logger } from '../../src/obs/logger'
-import { loadPortalFiles, PORTAL_DIRECTORY } from '../../src/portal/files'
+import { loadPortalFiles, PORTAL_DIRECTORY, type PortalFiles } from '../../src/portal/files'
 import { API_PATHS, isApiPath } from '../../src/portal/paths'
 import { createTestApp, HUMANS } from '../helpers/app'
 import { basicCredentials } from '../helpers/auth'
@@ -44,14 +43,25 @@ mkdirSync(join(directory, 'assets'), { recursive: true })
 mkdirSync(join(where, 'outside'))
 writeFileSync(join(directory, 'index.html'), ENTRY)
 writeFileSync(join(directory, 'assets', 'app-7f3a9c.js'), 'console.log("app")\n')
+// Files as the build of the portal names them, with a hash of their content of eight characters.
+writeFileSync(join(directory, 'assets', 'app-1a2b3c4d.js'), 'console.log("hashed")\n')
+writeFileSync(join(directory, 'assets', 'index-CihXewK1.css'), 'body { color: red }\n')
 writeFileSync(join(directory, 'with space.txt'), 'spaced\n')
 // A file of the build that names a backend: the API makes the file from its setting instead.
 writeFileSync(join(directory, 'config.json'), '{"apiBaseUrl":"https://stale.example"}')
 writeFileSync(join(where, 'outside', 'secret.txt'), OUTSIDE)
 
+/**
+ * The files of the portal as a process holds them, from the files of this
+ * test and what it overrides: loaded as the service loads them, which is where
+ * the policy of their answers is made.
+ */
+const filesOf = (overrides: Partial<PortalFiles> = {}): PortalFiles =>
+  loadPortalFiles(overrides.apiBaseUrl ?? '', overrides.directory ?? directory)
+
 /** The application with the portal on. */
-const portal = (overrides: Partial<NonNullable<AppDeps['portal']>> = {}) =>
-  createTestApp({ portal: { directory, apiBaseUrl: '', ...overrides } }).app
+const portal = (overrides: Partial<PortalFiles> = {}) =>
+  createTestApp({ portal: filesOf(overrides) }).app
 const alice = { Authorization: basicCredentials('alice', HUMANS.alice) }
 
 /** Holds a response to the 404 of a route that does not exist, which names the path asked for. */
@@ -118,6 +128,147 @@ describe('the portal switched off', () => {
     const switchedOn = shape(portal().routes)
     expect(switchedOn.slice(0, -1)).toEqual(shape(app.routes))
     expect(switchedOn.at(-1)).toEqual(['ALL', '/*'])
+  })
+})
+
+/** The policy of a page served by the portal that calls its own origin, directive for directive. */
+const POLICY =
+  "base-uri 'self'; connect-src 'self'; default-src 'self'; font-src 'self'; form-action 'self'; " +
+  "frame-ancestors 'self'; img-src 'self' data: blob:; object-src 'none'; script-src 'self'; " +
+  "style-src 'self' 'unsafe-inline'"
+
+/** The directives of a policy by name, each with what it allows. */
+const directivesOf = (policy: string) =>
+  new Map(
+    policy.split('; ').map((directive) => {
+      const [name, ...allows] = directive.split(' ')
+      return [name, allows] as const
+    }),
+  )
+
+describe('the content security policy of the pages', () => {
+  test('every answer for the portal carries it, and an answer of the API does not', async () => {
+    const app = portal()
+    const answers: [string, RequestInit | undefined][] = [
+      ['/', undefined],
+      ['/d/0192d2f0-2f47-7c46-a1f8-8d5b6c3e9a10?v=2', undefined],
+      ['/assets/app-7f3a9c.js', undefined],
+      ['/config.json', undefined],
+      ['/', { method: 'HEAD' }],
+      ['/config.json', { method: 'HEAD' }],
+    ]
+    for (const [path, init] of answers) {
+      const response = await app.request(path, init)
+      expect(response.status, `${init?.method ?? 'GET'} ${path}`).toBe(200)
+      expect(
+        response.headers.get('Content-Security-Policy'),
+        `${init?.method ?? 'GET'} ${path}`,
+      ).toBe(POLICY)
+    }
+    // Asked with the validator it holds: the 304 carries it as the 200 does.
+    const etag = (await app.request('/')).headers.get('ETag') ?? ''
+    const held = await app.request('/', { headers: { 'If-None-Match': etag } })
+    expect(held.status).toBe(304)
+    expect(held.headers.get('Content-Security-Policy')).toBe(POLICY)
+    // A route of the API answers as it does with the portal off: no policy of the portal on it. The
+    // reference page of the API (`/docs`) has a policy of its own, which names the CDN of Scalar.
+    for (const path of ['/v1/whoami', '/healthz']) {
+      const response = await app.request(path, { headers: alice })
+      expect(response.headers.get('Content-Security-Policy'), path).toBeNull()
+    }
+    const reference = await app.request('/docs')
+    expect(reference.headers.get('Content-Security-Policy')).toContain('cdn.jsdelivr.net')
+    expect(reference.headers.get('Content-Security-Policy')).not.toBe(POLICY)
+  })
+
+  test('runs no script and loads nothing from another origin', () => {
+    const policy = directivesOf(POLICY)
+    // Nothing falls back to a wider rule than the portal itself, and no directive allows every origin.
+    expect(policy.get('default-src')).toEqual(["'self'"])
+    expect(policy.get('script-src')).toEqual(["'self'"])
+    expect([...policy.values()].flat()).not.toContain('*')
+    expect([...policy.values()].flat()).not.toContain("'unsafe-eval'")
+    // An inline script is not run: only the files of the build are.
+    expect(policy.get('script-src')).not.toContain("'unsafe-inline'")
+    expect(policy.get('object-src')).toEqual(["'none'"])
+    expect(policy.get('base-uri')).toEqual(["'self'"])
+    expect(policy.get('form-action')).toEqual(["'self'"])
+    expect(policy.get('frame-ancestors')).toEqual(["'self'"])
+  })
+
+  test('lets styles be written into the page, which Mantine does as it draws', () => {
+    expect(directivesOf(POLICY).get('style-src')).toEqual(["'self'", "'unsafe-inline'"])
+  })
+
+  test('lets a page show what the API answered, and call the API where its address says', async () => {
+    expect(directivesOf(POLICY).get('img-src')).toEqual(["'self'", 'data:', 'blob:'])
+    expect(directivesOf(POLICY).get('connect-src')).toEqual(["'self'"])
+    const elsewhere = directivesOf(
+      (await portal({ apiBaseUrl: 'https://api.example.com' }).request('/')).headers.get(
+        'Content-Security-Policy',
+      ) ?? '',
+    )
+    expect(elsewhere.get('connect-src')).toEqual(["'self'", 'https://api.example.com'])
+    // Every other directive is the same.
+    const own = directivesOf(POLICY)
+    expect([...elsewhere.keys()].sort()).toEqual([...own.keys()].sort())
+    for (const name of own.keys()) {
+      if (name !== 'connect-src') expect(elsewhere.get(name), name).toEqual(own.get(name))
+    }
+  })
+})
+
+describe('the cache of the files', () => {
+  const IMMUTABLE = 'public, max-age=31536000, immutable'
+
+  test('a file whose name carries a hash of its content is kept for a year, and not asked for again', async () => {
+    const app = portal()
+    for (const path of [
+      '/assets/app-1a2b3c4d.js',
+      '/assets/index-CihXewK1.css',
+      // Under an encoding of its name, as a browser may send it, under a trailing slash, and with `..`
+      // written in the path: the same file. (A `Request` folds a plain `..` before the server reads it.)
+      '/assets/app%2D1a2b3c4d.js',
+      '/assets/app-1a2b3c4d.js/',
+      '/assets/../assets/app-1a2b3c4d.js',
+    ]) {
+      const response = await app.request(path)
+      expect(response.status, path).toBe(200)
+      expect(response.headers.get('Content-Type'), path).not.toContain('text/html')
+      expect(response.headers.get('Cache-Control'), path).toBe(IMMUTABLE)
+      // The validator stays: a `HEAD` and a 304 carry the same rule.
+      const head = await app.request(path, { method: 'HEAD' })
+      expect(head.headers.get('Cache-Control'), path).toBe(IMMUTABLE)
+      const held = await app.request(path, {
+        headers: { 'If-None-Match': response.headers.get('ETag') ?? '' },
+      })
+      expect(held.status, path).toBe(304)
+      expect(held.headers.get('Cache-Control'), path).toBe(IMMUTABLE)
+    }
+  })
+
+  test('every other file is asked for again, as the entry page is', async () => {
+    const app = portal()
+    // The name has no hash of eight characters, or none at all, the file is not there, or the path
+    // leaves `assets/`: the entry page answers, or a file that is not kept.
+    for (const path of [
+      '/',
+      '/index.html',
+      '/d/0192d2f0-2f47-7c46-a1f8-8d5b6c3e9a10',
+      '/config.json',
+      '/assets/app-7f3a9c.js',
+      '/assets/app.js',
+      '/assets/missing-1a2b3c4d.js',
+      '/assets/missing-abcdefghijklmnop.js',
+      '/assets/app-1a2b3c4d.js.map',
+      '/ASSETS/app-1a2b3c4d.js',
+      '/elsewhere/app-1a2b3c4d.js',
+    ]) {
+      const response = await app.request(path)
+      expect(response.status, path).toBe(200)
+      expect(response.headers.get('Cache-Control'), path).toBe('no-cache')
+    }
+    expect(await (await app.request('/assets/app-1a2b3c4d.js.map')).text()).toBe(ENTRY)
   })
 })
 
@@ -439,7 +590,7 @@ describe('the portal switched on', () => {
     } as unknown as Logger
     const server = Bun.serve({
       port: 0,
-      fetch: createTestApp({ portal: { directory, apiBaseUrl: '' }, logger }).app.fetch,
+      fetch: createTestApp({ portal: filesOf(), logger }).app.fetch,
     })
     const { port } = server
     if (port === undefined) throw new Error('the server of the test opened no port')
@@ -503,11 +654,23 @@ describe('the portal switched on', () => {
 })
 
 describe('loadPortalFiles', () => {
-  test('gives the directory of the files and the address of the backend', () => {
-    expect(loadPortalFiles('https://api.example.com', join(where, 'portal'))).toEqual({
-      directory,
-      apiBaseUrl: 'https://api.example.com',
-    })
+  test('gives the directory of the files, the address of the backend, and the policy that allows the API at that address', () => {
+    const files = loadPortalFiles('https://api.example.com', join(where, 'portal'))
+    expect(files.directory).toBe(directory)
+    expect(files.apiBaseUrl).toBe('https://api.example.com')
+    expect(files.contentSecurityPolicy).toContain("connect-src 'self' https://api.example.com;")
+  })
+
+  test('names the origin alone of the API in the policy, and none when the portal calls its own', () => {
+    // The address may carry a path, a query or a fragment, and a port: a page calls the origin.
+    expect(
+      loadPortalFiles('http://localhost:4000/blueprint?x=1#y', directory).contentSecurityPolicy,
+    ).toContain("connect-src 'self' http://localhost:4000;")
+    expect(loadPortalFiles('', directory).contentSecurityPolicy).toContain("connect-src 'self';")
+    // Not an address: the portal is allowed its own origin, and nothing else.
+    expect(loadPortalFiles('api:3000', directory).contentSecurityPolicy).toContain(
+      "connect-src 'self';",
+    )
   })
 
   test('names the switch when the portal has no entry page there', () => {

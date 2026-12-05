@@ -1,10 +1,11 @@
 import { existsSync } from 'node:fs'
-import { join, resolve, sep } from 'node:path'
+import { join, relative, resolve, sep } from 'node:path'
 import type { BunFile } from 'bun'
 import type { MiddlewareHandler } from 'hono'
 import { ConfigError } from '../config'
 import type { AppEnv } from '../domain/http'
 import { isApiPath, PORTAL_CONFIG_PATH } from './paths'
+import { contentSecurityPolicy } from './policy'
 
 /** The portal's files as a process serves them (D-17). */
 export interface PortalFiles {
@@ -12,6 +13,8 @@ export interface PortalFiles {
   readonly directory: string
   /** `PORTAL_API_BASE_URL` as configured: empty when the portal calls the origin that serves it. */
   readonly apiBaseUrl: string
+  /** The content security policy every answer for the portal carries (ui.md, 7.7). */
+  readonly contentSecurityPolicy: string
 }
 
 /**
@@ -64,7 +67,28 @@ export function loadPortalFiles(
   if (!existsSync(join(where, 'index.html'))) {
     throw new ConfigError([{ name: missing.name, message: missing.message(where) }])
   }
-  return { directory: where, apiBaseUrl }
+  return {
+    directory: where,
+    apiBaseUrl,
+    contentSecurityPolicy: contentSecurityPolicy({ apiOrigin: apiOriginOf(apiBaseUrl) }),
+  }
+}
+
+/**
+ * The origin the portal calls the API on, for its content security policy:
+ * none when the address is empty, as the portal then calls the origin that
+ * serves it. The setting is read as an http or https URL before it comes here
+ * (`PORTAL_API_BASE_URL`); one that is neither is left out (`new URL` reads
+ * `api:3000` as an address of the scheme `api`, of no origin), and the portal
+ * then calls its own origin alone.
+ */
+function apiOriginOf(apiBaseUrl: string): string | undefined {
+  try {
+    const url = new URL(apiBaseUrl)
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url.origin : undefined
+  } catch {
+    return undefined
+  }
 }
 
 /**
@@ -184,12 +208,37 @@ function holdsCurrent(request: Request, etag: string): boolean {
 }
 
 /**
- * Every file of the portal is sent with this, as the entry page and
- * `config.json` are on a static host (ui.md, 13.4): a browser asks again
- * before it uses what it holds, so a release is seen at once, and the
- * validator makes the asking cheap.
+ * Every file of the portal is sent with this but the hashed assets, as the
+ * entry page and `config.json` are on a static host (ui.md, 13.4): a browser
+ * asks again before it uses what it holds, so a release is seen at once, and
+ * the validator makes the asking cheap.
  */
 const NO_CACHE = 'no-cache'
+
+/**
+ * The name of a file whose name carries a hash of its content, as the build
+ * writes them: Vite names one `<name>-<hash>.<ext>`, with a hash of eight
+ * characters at least (`web/vite.config.ts` names the files, and a test of the
+ * build holds every file under `assets/` to this).
+ */
+const HASHED_NAME = /^.+-[A-Za-z0-9_-]{8,}\.[A-Za-z0-9]+$/
+
+/**
+ * Whether the file to be sent is a hashed asset of the build: under `assets/`
+ * alone, and named as the build names one. Its name changes when its content
+ * does, so a browser that holds one never needs to ask for it again: the entry
+ * page, which is asked for each time, names the files of its release.
+ *
+ * Read from the file that is sent, and not from the path that was asked for:
+ * a path with `..` in it, or with another case, may name the same file.
+ */
+function isHashedAsset(portal: PortalFiles, file: BunFile): boolean {
+  const [folder, name, ...deeper] = relative(resolve(portal.directory), file.name ?? '').split(sep)
+  return folder === 'assets' && deeper.length === 0 && name !== undefined && HASHED_NAME.test(name)
+}
+
+/** For a hashed asset: kept for a year, and not asked for again even when a page reloads (RFC 9111, 5.2.2.4). */
+const IMMUTABLE = 'public, max-age=31536000, immutable'
 
 /** An answer to a request for the files of the portal: what to send, and a response without a body that holds its status and its headers. */
 interface PortalAnswer {
@@ -198,10 +247,11 @@ interface PortalAnswer {
 }
 
 /** `config.json`: the address of the backend as the setting gives it, empty when the portal calls its own origin. Small and made from a setting, it is sent whole on each request and carries no validator. */
-function configAnswer(apiBaseUrl: string, method: string): PortalAnswer {
-  const body = JSON.stringify({ apiBaseUrl })
+function configAnswer(portal: PortalFiles, method: string): PortalAnswer {
+  const body = JSON.stringify({ apiBaseUrl: portal.apiBaseUrl })
   const headers = new Headers({
     'Cache-Control': NO_CACHE,
+    'Content-Security-Policy': portal.contentSecurityPolicy,
     'Content-Type': 'application/json; charset=utf-8',
   })
   // Bun gives the length of a body it sends, and none to a body it must not send.
@@ -218,10 +268,16 @@ function configAnswer(apiBaseUrl: string, method: string): PortalAnswer {
  * page for any other path. For a `GET` and a `HEAD` whose URL `urlOf` read.
  */
 async function answerTo(portal: PortalFiles, request: Request, url: URL): Promise<PortalAnswer> {
-  if (asksForTheConfig(url)) return configAnswer(portal.apiBaseUrl, request.method)
+  if (asksForTheConfig(url)) return configAnswer(portal, request.method)
   const file = await fileOf(portal, decodedPath(url))
+  // The entry page answers for a hashed asset that is not there, as for any file, and is not kept: it is
+  // not under `assets/`.
   const etag = etagOf(file)
-  const headers = new Headers({ 'Cache-Control': NO_CACHE, ETag: etag })
+  const headers = new Headers({
+    'Cache-Control': isHashedAsset(portal, file) ? IMMUTABLE : NO_CACHE,
+    'Content-Security-Policy': portal.contentSecurityPolicy,
+    ETag: etag,
+  })
   if (holdsCurrent(request, etag))
     return { body: null, response: new Response(null, { status: 304, headers }) }
   headers.set('Content-Type', file.type)
@@ -230,16 +286,6 @@ async function answerTo(portal: PortalFiles, request: Request, url: URL): Promis
     return { body: null, response: new Response(null, { headers }) }
   }
   return { body: file, response: new Response(null, { headers }) }
-}
-
-/** The answer to a request for the files of the portal, as a response. For a request `isPortalRequest` took, with the URL it was given. */
-export async function portalResponse(
-  portal: PortalFiles,
-  request: Request,
-  url: URL,
-): Promise<Response> {
-  const { body, response } = await answerTo(portal, request, url)
-  return new Response(body, response)
 }
 
 /**

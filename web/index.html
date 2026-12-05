@@ -1,17 +1,34 @@
 <!doctype html>
 <html lang="en">
   <head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta charset="utf-8" />
+    <!--
+      The content security policy of the portal (ui.md, 7.7), carried by the page itself: a host that
+      adds no header (ui.md, 13.4) serves these files as they are. Where the API serves the portal it
+      gives the same policy as a header, with the origin of the API alone in connect-src (a build
+      carries no address, so here every secure origin is allowed) and with frame-ancestors, which a
+      meta tag cannot carry; a page obeys both. Keep the two alike: test/contract/portal-build.test.ts holds
+      them together. In development the dev server gives the policy as a header and leaves this out.
+    -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="base-uri 'self'; connect-src 'self' https:; default-src 'self'; font-src 'self'; form-action 'self'; img-src 'self' data: blob:; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Blueprint</title>
   </head>
   <body>
     <!--
-      The entry page of the portal until the portal is built (P3). The API serves these files when
-      PORTAL_ENABLED is on (architecture.md, D-17), and `bun run dev` serves them through the dev
-      server of the portal. The page loads nothing from outside.
+      The entry page of the portal, from which Vite builds web/dist (architecture.md, D-17). The
+      API serves those files when PORTAL_ENABLED is on, and `bun run dev` serves this page through
+      the dev server of the portal. What is inside #root shows until the application is drawn, and
+      stays if it cannot be: the page loads nothing from outside.
     -->
-    <h1>Blueprint</h1>
-    <p>The portal is not built yet. The <a href="/docs">API reference</a> is at /docs.</p>
+    <div id="root">
+      <h1>Blueprint</h1>
+      <p>Loading…</p>
+    </div>
+    <noscript>Blueprint needs JavaScript to run.</noscript>
+    <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

@@ -1,0 +1,48 @@
+/*
+ * The styles the components do not carry. Mantine sets the font, the colours and the scheme of
+ * the page (ui.md, section 9); what is here is for what stands outside its components.
+ */
+html,
+body,
+#root {
+  min-height: 100%;
+}
+
+/* A link of the portal, in the colour of the theme. */
+.bp-link {
+  color: var(--mantine-primary-color-filled);
+  text-decoration: none;
+
+  &:hover {
+    text-decoration: underline;
+  }
+}
+
+/* The product name, which is a link to Home. */
+.bp-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--mantine-color-text);
+  text-decoration: none;
+}
+
+/* The name of the person signed in, which opens the menu of the account. */
+.bp-account {
+  padding: 4px;
+  border-radius: var(--mantine-radius-sm);
+
+  &:hover {
+    background-color: var(--mantine-color-default-hover);
+  }
+}
+
+/* The page that says the portal cannot start, drawn without the components. */
+.bp-unstyled {
+  max-width: 40rem;
+  margin: 4rem auto;
+  padding: 0 1rem;
+  font-family:
+    -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  line-height: 1.5;
+}

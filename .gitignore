@@ -6,6 +6,11 @@ out
 dist
 *.tgz
 
+# the route tree of the portal, written by the TanStack Router plugin at dev, build, check and test,
+# and the directory the generator writes in before it moves the tree into place
+web/src/routeTree.gen.ts
+web/.tanstack/
+
 # code coverage
 coverage
 *.lcov

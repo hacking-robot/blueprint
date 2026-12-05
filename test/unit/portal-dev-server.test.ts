@@ -1,15 +1,66 @@
-import { afterAll, describe, expect, spyOn, test } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { afterAll, beforeEach, describe, expect, spyOn, test } from 'bun:test'
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { connect, createServer, type Server } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ConfigError } from '../../src/config'
 import { startPortalDevServer } from '../../src/portal/dev-server'
 import { API_PATHS } from '../../src/portal/paths'
+import { contentSecurityPolicy } from '../../src/portal/policy'
+import { createTestApp } from '../helpers/app'
 
-const ENTRY = '<!doctype html>\n<html lang="en">\n  <title>Blueprint</title>\n</html>\n'
+/** The entry page of the portal, as a checkout holds it: with the policy it carries for a host that adds no header. */
+const ENTRY = `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="base-uri 'self'; connect-src 'self' https:; default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'"
+    />
+    <title>Blueprint</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>
+`
 const SCRIPT = 'console.log("app")\n'
 const MiB = 1024 * 1024
+
+/** The headers of security that the API gives every route, by the names the answers carry. */
+const SECURITY_HEADERS = [
+  'cross-origin-resource-policy',
+  'cross-origin-opener-policy',
+  'origin-agent-cluster',
+  'referrer-policy',
+  'strict-transport-security',
+  'x-content-type-options',
+  'x-dns-prefetch-control',
+  'x-download-options',
+  'x-frame-options',
+  'x-permitted-cross-domain-policies',
+  'x-xss-protection',
+] as const
+
+/** The directives of a policy by name, each with what it allows. */
+const directivesOf = (policy: string) =>
+  new Map(
+    policy.split('; ').map((directive) => {
+      const [name, ...allows] = directive.split(' ')
+      return [name, allows] as const
+    }),
+  )
 
 /** The whole answer of a socket to a request as a client writes it, read until the socket closes. */
 function ask(port: number, request: string): Promise<string> {
@@ -66,6 +117,21 @@ async function answering(bytes: string[]): Promise<Server> {
 
 const portOf = (server: Server): number => (server.address() as { port: number }).port
 
+/** Runs `holds` until it passes, every 25 ms, and gives up after `ms` with what it last threw. */
+async function until(holds: () => Promise<void>, ms = 5_000): Promise<void> {
+  const end = performance.now() + ms
+  let last: unknown = new Error('nothing was tried')
+  while (performance.now() < end) {
+    try {
+      return await holds()
+    } catch (error) {
+      last = error
+    }
+    await Bun.sleep(25)
+  }
+  throw last
+}
+
 /** How long the API of the test takes to answer `/v1/slow`. */
 const SLOW_MS = 1_500
 
@@ -75,6 +141,11 @@ writeFileSync(join(where, 'index.html'), ENTRY)
 writeFileSync(join(where, 'app.js'), SCRIPT)
 // A file of a build that names a backend. The API makes its answer from its setting, and this file is never sent.
 writeFileSync(join(where, 'config.json'), '{"apiBaseUrl":"https://stale.example"}')
+// A module with a fault in it, as an editor leaves one between two keystrokes.
+writeFileSync(
+  join(where, 'broken.tsx'),
+  'export default function Broken( {\n  return <div>x</div>\n}\n',
+)
 
 /** An answer of the API of the test: an echo of the method, the path with its query, every header, and the body. */
 interface Echo {
@@ -135,37 +206,65 @@ const api = Bun.serve({
 })
 
 if (api.port === undefined) throw new Error('the API of the test opened no port')
-const dev = startPortalDevServer({
+const dev = await startPortalDevServer({
   directory: where,
   apiUrl: `http://127.0.0.1:${api.port}`,
   port: 0,
 })
 
-afterAll(() => {
-  dev.server.stop(true)
+afterAll(async () => {
+  await dev.server.stop()
   api.stop(true)
   rmSync(where, { recursive: true, force: true })
 })
 
+// What Vite says as information (a page reloaded, a page connected) is kept from the output here. What it
+// says as a warning or as a fault is left to the output, and is held by the tests that look for it.
+beforeEach(() => {
+  spyOn(console, 'log').mockImplementation(() => {})
+  spyOn(console, 'info').mockImplementation(() => {})
+})
+
 describe('the dev server of the portal', () => {
-  test('serves the files of the portal from the directory they are edited in', async () => {
+  test('serves the files of the portal from the directory they are edited in, through Vite', async () => {
+    // Vite prepares what it serves: the entry page gets the client of its hot reload, and a script is
+    // rewritten as a module. What the file says is in what is sent.
     for (const path of ['/', '/d/0192d2f0-2f47-7c46-a1f8-8d5b6c3e9a10', '/admin/clients']) {
       const response = await fetch(`${dev.url}${path}`)
-      expect(response.status).toBe(200)
-      expect(await response.text()).toBe(ENTRY)
+      expect(response.status, path).toBe(200)
+      expect(response.headers.get('Content-Type'), path).toBe('text/html')
+      const page = await response.text()
+      expect(page, path).toContain('<title>Blueprint</title>')
+      expect(page, path).toContain('<script type="module" src="/@vite/client"')
     }
     const script = await fetch(`${dev.url}/app.js`)
-    expect(await script.text()).toBe(SCRIPT)
+    expect(script.status).toBe(200)
+    expect(script.headers.get('Content-Type')).toBe('text/javascript')
+    expect(await script.text()).toContain(SCRIPT.trim())
+    // The entry page under its own name.
+    expect(await (await fetch(`${dev.url}/index.html`)).text()).toContain(
+      '<title>Blueprint</title>',
+    )
   })
 
   test('an edit shows on the next load of the page', async () => {
-    const edited = `${ENTRY}<!-- edited on the host -->\n`
+    const before = await Bun.file(join(where, 'index.html')).text()
+    const edited = before.replace('</body>', '<!-- edited on the host --></body>')
+    expect(edited).not.toBe(before)
     writeFileSync(join(where, 'index.html'), edited)
     try {
-      expect(await (await fetch(`${dev.url}/`)).text()).toBe(edited)
+      // Vite keeps what it prepared of a page, and makes it again when its watcher sees the edit: a moment.
+      await until(async () =>
+        expect(await (await fetch(`${dev.url}/`)).text()).toContain('<!-- edited on the host -->'),
+      )
     } finally {
-      writeFileSync(join(where, 'index.html'), ENTRY)
+      writeFileSync(join(where, 'index.html'), before)
     }
+    await until(async () =>
+      expect(await (await fetch(`${dev.url}/`)).text()).not.toContain(
+        '<!-- edited on the host -->',
+      ),
+    )
   })
 
   test("sends every path that stays the API's to the API", async () => {
@@ -212,8 +311,10 @@ describe('the dev server of the portal', () => {
     // `/config.json/` resolves to that file, which says another backend; it was sent as it was (the review of P2).
     const response = await fetch(`${dev.url}/config.json/`)
     expect(response.status).toBe(200)
-    expect(response.headers.get('Content-Type')).toBe('text/html;charset=utf-8')
-    expect(await response.text()).toBe(ENTRY)
+    expect(response.headers.get('Content-Type')).toBe('text/html')
+    const page = await response.text()
+    expect(page).toContain('<title>Blueprint</title>')
+    expect(page).not.toContain('stale.example')
   })
 
   test('a path the system cannot open is the entry page here too, not a 500', async () => {
@@ -221,7 +322,7 @@ describe('the dev server of the portal', () => {
     // Linux), and Bun answered 500 and wrote the path to the log (the review of P2).
     const response = await fetch(`${dev.url}/${'a'.repeat(4_100)}`)
     expect(response.status).toBe(200)
-    expect(await response.text()).toBe(ENTRY)
+    expect(await response.text()).toContain('<title>Blueprint</title>')
   })
 
   test('answers 400 to a request whose Host header is not a host, asks the API nothing, and goes on serving', async () => {
@@ -252,8 +353,283 @@ describe('the dev server of the portal', () => {
     }
     expect(asked).toEqual([])
     // And it goes on serving the files, and sending to the API.
-    expect(await (await fetch(`${dev.url}/`)).text()).toBe(ENTRY)
+    expect(await (await fetch(`${dev.url}/`)).text()).toContain('<title>Blueprint</title>')
     expect((await fetch(`${dev.url}/v1/whoami`)).status).toBe(200)
+  })
+
+  test('answers a page under a host Vite does not allow with 403, sends none of the files, and still sends on to the API', async () => {
+    // Vite's own protection (server.allowedHosts): a page of another site that reaches the dev server
+    // by its name, as a rebound name does, gets none of its files. `localhost`, `127.0.0.1`, `::1`
+    // and a name under `.localhost` are allowed. A path of the API is sent on as before, whatever the host.
+    const { port } = dev.server
+    if (port === undefined) throw new Error('the dev server of the test opened no port')
+    const answer = await ask(
+      port,
+      `GET / HTTP/1.1\r\nHost: blueprint.example.com\r\nConnection: close\r\n\r\n`,
+    )
+    expect(answer.split('\r\n')[0]).toMatch(/^HTTP\/1\.[01] 403 /)
+    expect(answer).toContain('Blocked request')
+    expect(answer).not.toContain('<title>Blueprint</title>')
+    asked = []
+    expect(
+      (
+        await ask(
+          port,
+          `GET /v1/whoami HTTP/1.1\r\nHost: blueprint.example.com\r\nConnection: close\r\n\r\n`,
+        )
+      ).split('\r\n')[0],
+    ).toMatch(/^HTTP\/1\.[01] 200 /)
+    expect(asked).toHaveLength(1)
+  })
+
+  test('gives every answer the headers of security of the API, its content security policy, and a request id', async () => {
+    // A page is developed under what it is served with in a deployment, where the API gives every answer
+    // these (src/app.ts). The list here is held to what the API answers for the same file.
+    const page = await fetch(`${dev.url}/`)
+    const script = await fetch(`${dev.url}/app.js`)
+    const forwarded = await fetch(`${dev.url}/v1/whoami`)
+    const refused = await fetch(`${dev.url}/d/123`, { method: 'PUT', body: 'x' })
+    const { app } = createTestApp({
+      portal: { directory: where, apiBaseUrl: '', contentSecurityPolicy: contentSecurityPolicy() },
+    })
+    const ofTheApi = await app.request('/')
+    for (const [name, answer] of [
+      ['/', page],
+      ['/app.js', script],
+      ['/v1/whoami', forwarded],
+      ['PUT /d/123', refused],
+    ] as const) {
+      for (const header of SECURITY_HEADERS) {
+        expect(answer.headers.get(header), `${name}: ${header}`).toBe(ofTheApi.headers.get(header))
+      }
+      expect(answer.headers.get('X-Request-Id'), name).toMatch(/^[\da-f-]{36}$/)
+      // A page gets the policy with a nonce (the test below); anything else the policy as the API gives it.
+      if (name !== '/')
+        expect(answer.headers.get('Content-Security-Policy'), name).toBe(contentSecurityPolicy())
+    }
+    expect(page.headers.get('Content-Security-Policy')).toContain(`script-src 'self' 'nonce-`)
+    // One id per answer, and never one of another.
+    const ids = await Promise.all(
+      [1, 2, 3].map(async () => (await fetch(`${dev.url}/app.js`)).headers.get('X-Request-Id')),
+    )
+    expect(new Set(ids).size).toBe(3)
+    expect(ids).not.toContain(page.headers.get('X-Request-Id'))
+  })
+
+  test('gives a page the policy with a nonce, which the tags Vite prepared carry, and not the one of the entry page', async () => {
+    // Vite has inline scripts of its own in development (the client of its hot reload, the refresh runtime of
+    // React), which no policy without a nonce lets run. The page carries its own policy as well (web/index.html),
+    // for a host that adds no header: in development it would refuse them, and is left out.
+    const response = await fetch(`${dev.url}/`)
+    const policy = directivesOf(response.headers.get('Content-Security-Policy') ?? '')
+    const nonce = /^'nonce-(.+)'$/.exec(policy.get('script-src')?.[1] ?? '')?.[1]
+    expect(nonce, 'the policy of the page allows a nonce').toBeDefined()
+    expect(policy.get('script-src')?.[0]).toBe("'self'")
+    const page = await response.text()
+    // Every tag Vite prepared carries it, and no placeholder is left.
+    const withNonce = page.match(/<script[^>]*>/g) ?? []
+    expect(withNonce.length).toBeGreaterThan(0)
+    for (const tag of withNonce) expect(/nonce="([^"]*)"/.exec(tag)?.[1], tag).toBe(nonce)
+    expect(page).not.toContain('__BLUEPRINT_NONCE__')
+    expect(page).not.toContain('http-equiv="Content-Security-Policy"')
+    // Any other answer carries the policy as the API gives it, without a nonce.
+    const script = directivesOf(
+      (await fetch(`${dev.url}/app.js`)).headers.get('Content-Security-Policy') ?? '',
+    )
+    expect(script.get('script-src')).toEqual(["'self'"])
+    // A new nonce for each page.
+    const again = directivesOf(
+      (await fetch(`${dev.url}/`)).headers.get('Content-Security-Policy') ?? '',
+    )
+    expect(again.get('script-src')?.[1]).not.toBe(`'nonce-${nonce}'`)
+  })
+
+  test('keeps what Vite makes for the browser in a directory of its own, which it removes when it stops', async () => {
+    // Left to Vite, its cache (the dependencies it bundles anew for the browser) is under the `node_modules`
+    // of the portal. In the container of the local stack that is the one of the image, where the server may
+    // write nothing: each start wrote a fault to the log (`EACCES: permission denied, mkdir
+    // '/app/web/node_modules/.vite'`, measured on 2026-12-05). Here that directory may be written by nobody,
+    // as there.
+    const portal = mkdtempSync(join(tmpdir(), 'blueprint-portal-readonly-'))
+    // The dependencies of the fixture are those of the portal of the repository, by links to them.
+    const modules = join(portal, 'node_modules')
+    const installed = join(import.meta.dir, '..', '..', 'web', 'node_modules')
+    mkdirSync(modules)
+    symlinkSync(join(installed, 'react'), join(modules, 'react'))
+    symlinkSync(join(installed, 'react-dom'), join(modules, 'react-dom'))
+    writeFileSync(join(portal, 'index.html'), ENTRY.replace('/app.js', '/dep.js'))
+    writeFileSync(
+      join(portal, 'dep.js'),
+      'import react from "react"\nimport { createRoot } from "react-dom/client"\nconsole.log(react, createRoot)\n',
+    )
+    chmodSync(modules, 0o555)
+    const said: string[] = []
+    const fault = spyOn(console, 'error').mockImplementation((...parts: unknown[]) => {
+      said.push(parts.map(String).join(' '))
+    })
+    // The directories the dev servers keep, under the directory of temporary files of the system.
+    const caches = () =>
+      readdirSync(tmpdir()).filter((name) => name.startsWith('blueprint-portal-vite-'))
+    const before = caches()
+    let own: string | undefined
+    try {
+      const server = await startPortalDevServer({
+        directory: portal,
+        apiUrl: `http://127.0.0.1:${api.port}`,
+        port: 0,
+      })
+      try {
+        // The dependencies are bundled for the browser, and served from the directory of this server alone.
+        const script = await fetch(`${server.url}/dep.js`)
+        expect(script.status).toBe(200)
+        expect(await script.text()).toMatch(/\/deps\/react\.js/)
+        expect(said.filter((line) => line.includes('EACCES'))).toEqual([])
+        const made = caches().filter((name) => !before.includes(name))
+        own = made[0]
+        expect(own, 'a directory of its own under the directory of temporary files').toBeDefined()
+        await until(async () =>
+          expect(existsSync(join(tmpdir(), own ?? '', 'deps', '_metadata.json'))).toBe(true),
+        )
+        expect(existsSync(`${modules}/.vite`)).toBe(false)
+      } finally {
+        await server.server.stop()
+      }
+      expect(existsSync(join(tmpdir(), own ?? ''))).toBe(false)
+      expect(caches()).toEqual(before)
+    } finally {
+      fault.mockRestore()
+      chmodSync(modules, 0o755)
+      rmSync(portal, { recursive: true, force: true })
+    }
+  })
+
+  test('answers nothing it cannot read with a 500 or above, and goes on serving', async () => {
+    // What Vite's server threw on before this one owned its own: a request line in absolute form with a URL
+    // that cannot be read ended the process. Measured: every target of the request line that the parser of
+    // node refuses is one this server cannot read either, and is answered 400.
+    const { port } = dev.server
+    if (port === undefined) throw new Error('the dev server of the test opened no port')
+    // Vite says what it refuses at `warn` (an encoding that is not valid, a file outside its list): its
+    // words are kept from the output here, and no fault is written at `error`.
+    const logged = spyOn(console, 'error').mockImplementation(() => {})
+    const warned = spyOn(console, 'warn').mockImplementation(() => {})
+    const targets = [
+      '/',
+      '//',
+      '///',
+      '//v1/whoami',
+      '/.',
+      '/..',
+      '/../',
+      '/%2e%2e/',
+      '/a/../../b',
+      '/%2f',
+      '/%zz',
+      '/%%',
+      '/a%',
+      '/%E0%A4%A',
+      '/%',
+      '/%00',
+      '/a\u0000b',
+      '/\u0000',
+      '/a b',
+      '/a\tb',
+      '/x#y',
+      '/@vite/client',
+      '/@fs/etc/passwd',
+      '/@fs/../../etc/passwd',
+      '/../../etc/passwd',
+      '/..%2f..%2fetc/passwd',
+      '/@id/react',
+      '/node_modules/.vite/deps/_metadata.json',
+      '/main.js?import',
+      '/main.js??',
+      '/.env',
+      '/package.json',
+      '/a;b',
+      '/a,b',
+      '/a"b',
+      '/a<b',
+      '/a>b',
+      '/a{b}',
+      '/a|b',
+      '/a\\b',
+      '/a^b',
+      '/a`b',
+      '/\u007f',
+      '/\u0080',
+      '/\u00e9',
+      '/%C3%A9',
+      '*',
+      'foo',
+      '.',
+      '..',
+      'http://',
+      'http:/',
+      'http://[',
+      'http://[/x',
+      'https://[/',
+      'ftp://[/x',
+      'ftp://x/y',
+      '//[',
+      '//[::1',
+      '//[::',
+      `http://localhost:${port}/v1/whoami`,
+      `http://localhost:${port}/`,
+      'http://example.com/v1/whoami',
+      // Hosts that are URLs to the parser of this server, and that the old parser of Node refuses (it read
+      // them before this one answered the absolute form as its path). `//$@]#x` is one it refuses in the
+      // origin form: answered 500, in the test "answers 500 to a request whose target the stack of Vite throws on".
+      'http://}/app.js',
+      'https://"/x',
+      'https://`/',
+      'http://;/',
+      'http://$/',
+      `http:///${'a'.repeat(100)}`,
+      `/${'a'.repeat(4_100)}`,
+      `/${'../'.repeat(500)}x`,
+    ]
+    try {
+      for (const target of targets) {
+        const answer = await ask(
+          port,
+          `GET ${target} HTTP/1.1\r\nHost: localhost:${port}\r\nConnection: close\r\n\r\n`,
+        )
+        const status = /^HTTP\/1\.[01] (\d{3})/.exec(answer)?.[1] ?? 'none'
+        expect(status.startsWith('5'), `${JSON.stringify(target.slice(0, 40))} -> ${status}`).toBe(
+          false,
+        )
+        expect(status, JSON.stringify(target.slice(0, 40))).not.toBe('none')
+      }
+    } finally {
+      logged.mockRestore()
+      warned.mockRestore()
+    }
+    expect(await (await fetch(`${dev.url}/`)).text()).toContain('<title>Blueprint</title>')
+    expect((await fetch(`${dev.url}/v1/whoami`)).status).toBe(200)
+  })
+
+  test('answers a request in absolute form as the path of its URL, for a file of the portal and for the API', async () => {
+    // An origin server takes the absolute form (RFC 9112, 3.2.2). Given it as it came, the stack of Vite found
+    // no file in it and answered the entry page for `/app.js` (measured on Vite 8.4.1).
+    const { port } = dev.server
+    if (port === undefined) throw new Error('the dev server of the test opened no port')
+    const head = (target: string) =>
+      `GET ${target} HTTP/1.1\r\nHost: localhost:${port}\r\nConnection: close\r\n\r\n`
+    for (const origin of [`http://localhost:${port}`, 'http://example.com', 'http://}']) {
+      // The last is a URL to the parser of this server, and not one for a browser: no host to answer for but
+      // the one of the connection.
+      const answer = await ask(port, head(`${origin}/app.js`))
+      expect(answer.split('\r\n')[0], origin).toMatch(/^HTTP\/1\.[01] 200 /)
+      expect(answer.split('\r\n\r\n').slice(1).join('\r\n\r\n'), origin).toContain(SCRIPT)
+    }
+    // A path of the API is sent on as before, under whatever host the absolute form names.
+    asked = []
+    expect((await ask(port, head('http://example.com/v1/whoami'))).split('\r\n')[0]).toMatch(
+      /^HTTP\/1\.[01] 200 /,
+    )
+    expect(asked).toHaveLength(1)
+    expect(new URL(asked[0]?.url ?? '').pathname).toBe('/v1/whoami')
   })
 
   test('sends the method, the headers, the query and the body as they came', async () => {
@@ -367,7 +743,7 @@ describe('the dev server of the portal', () => {
       },
     })
     if (limited.port === undefined) throw new Error('the API of the test opened no port')
-    const inFront = startPortalDevServer({
+    const inFront = await startPortalDevServer({
       directory: where,
       apiUrl: `http://127.0.0.1:${limited.port}`,
       port: 0,
@@ -390,7 +766,7 @@ describe('the dev server of the portal', () => {
       })
       expect(await under.text()).toBe(String(512 * 1024))
     } finally {
-      inFront.server.stop(true)
+      await inFront.server.stop()
       limited.stop(true)
     }
   }, 10_000)
@@ -470,7 +846,7 @@ describe('the dev server of the portal', () => {
       'ok',
       '',
     ])
-    const inFront = startPortalDevServer({
+    const inFront = await startPortalDevServer({
       directory: where,
       apiUrl: `http://127.0.0.1:${portOf(crafted)}`,
       port: 0,
@@ -501,9 +877,49 @@ describe('the dev server of the portal', () => {
         'set-cookie: second=2; path=/',
       ])
     } finally {
-      inFront.server.stop(true)
+      await inFront.server.stop()
       crafted.close()
     }
+  })
+
+  test('ends the connection and names the fault when the answer of the API breaks off midway, and goes on serving', async () => {
+    // The answer is streamed to the browser as it comes from the API. When the API's body fails halfway,
+    // the stream on this side fails too: without a listener the failure is one nobody handles, and the
+    // process ends. The caller gets what had arrived, and the connection closes.
+    // An answer in chunks of which only the first is sent, and the connection closed: as when the API's
+    // process dies while it answers.
+    const broken = await answering([
+      'HTTP/1.1 200 OK',
+      'Content-Type: text/plain',
+      'Transfer-Encoding: chunked',
+      '',
+      'c\r\nfirst part \r\n',
+    ])
+    const inFront = await startPortalDevServer({
+      directory: where,
+      apiUrl: `http://127.0.0.1:${portOf(broken)}`,
+      port: 0,
+    })
+    const logged = spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const { port } = inFront.server
+      if (port === undefined) throw new Error('the dev server of the test opened no port')
+      const answer = await ask(
+        port,
+        'GET /v1/stream HTTP/1.1\r\nHost: localhost:5173\r\nConnection: close\r\n\r\n',
+      )
+      // No answer that is one reaches the browser: without its status line, a browser reports the call as
+      // failed, and what was cut off is not taken for whole. (Bun's own `fetch` reads what comes as an
+      // answer with nothing in it: read on the wire here.)
+      expect(answer).not.toMatch(/^HTTP\/1\.[01] /)
+      expect(logged).toHaveBeenCalledTimes(1)
+      expect(String(logged.mock.calls[0]?.[0])).toContain('the answer of the API broke off')
+    } finally {
+      logged.mockRestore()
+      await inFront.server.stop()
+      broken.close()
+    }
+    expect((await fetch(`${dev.url}/app.js`)).status).toBe(200)
   })
 
   test('blames the API for nothing, and logs nothing, when the caller goes away', async () => {
@@ -542,7 +958,7 @@ describe('the dev server of the portal', () => {
       logged.mockRestore()
     }
     // And it goes on serving, and sending to the API.
-    expect(await (await fetch(`${dev.url}/`)).text()).toBe(ENTRY)
+    expect(await (await fetch(`${dev.url}/`)).text()).toContain('<title>Blueprint</title>')
     expect((await fetch(`${dev.url}/v1/whoami`)).status).toBe(200)
   }, 30_000)
 
@@ -554,7 +970,7 @@ describe('the dev server of the portal', () => {
     if (port === undefined) throw new Error('no port for an API that does not answer')
     const logged = spyOn(console, 'error').mockImplementation(() => {})
     try {
-      const alone = startPortalDevServer({
+      const alone = await startPortalDevServer({
         directory: where,
         apiUrl: `http://127.0.0.1:${port}`,
         port: 0,
@@ -565,9 +981,9 @@ describe('the dev server of the portal', () => {
         expect(response.headers.get('Cache-Control')).toBe('no-store')
         expect(await response.text()).toContain(`http://127.0.0.1:${port}`)
         // And the files of the portal are still served.
-        expect(await (await fetch(`${alone.url}/`)).text()).toBe(ENTRY)
+        expect(await (await fetch(`${alone.url}/`)).text()).toContain('<title>Blueprint</title>')
       } finally {
-        alone.server.stop(true)
+        await alone.server.stop()
       }
       expect(logged).toHaveBeenCalledTimes(1)
       expect(String(logged.mock.calls[0]?.[0])).toContain('the API did not answer')
@@ -577,14 +993,117 @@ describe('the dev server of the portal', () => {
   })
 })
 
+describe('the dev server of the portal when Vite fails', () => {
+  test('answers 500 to a request whose target the stack of Vite throws on, names the fault in the log, and goes on serving', async () => {
+    // The stack reads the target before any middleware, and hands one with a `#` in it to the old parser of
+    // Node, which reads a path that starts with `//` as a host. `GET //$@]#x` threw there, and with Vite's own
+    // server it ended the process (measured on Vite 8.4.1 and Bun 1.4.5). The URL is read here: it is a path.
+    const { port } = dev.server
+    if (port === undefined) throw new Error('the dev server of the test opened no port')
+    const logged = spyOn(console, 'error').mockImplementation(() => {})
+    const warned = spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const answer = await ask(
+        port,
+        `GET //$@]#x HTTP/1.1\r\nHost: localhost:${port}\r\nConnection: close\r\n\r\n`,
+      )
+      expect(answer.split('\r\n')[0]).toMatch(/^HTTP\/1\.[01] 500 /)
+      expect(answer).toContain('The dev server of the portal failed on this request.')
+      // No middleware of Vite ran, so nobody else wrote the fault: one line, and it names the fault.
+      expect(logged).toHaveBeenCalledTimes(1)
+      expect(String(logged.mock.calls[0]?.[0])).toMatch(
+        /^the dev server of the portal failed on a request: .*Invalid URL/,
+      )
+    } finally {
+      logged.mockRestore()
+      warned.mockRestore()
+    }
+    expect((await fetch(`${dev.url}/app.js`)).status).toBe(200)
+    expect((await fetch(`${dev.url}/v1/whoami`)).status).toBe(200)
+  })
+
+  test('answers 500 to a module Vite fails on, which Vite names in the log, and goes on serving', async () => {
+    // A fault inside the stack is written to the log by the error middleware of Vite, which sends it to the
+    // page as well (the overlay of the browser), and hands the request on without it. Under Vite's own server
+    // the answer is 500 too. Nothing is written twice: the fault handed on is not one, and was written as "undefined".
+    const logged = spyOn(console, 'error').mockImplementation(() => {})
+    const warned = spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const response = await fetch(`${dev.url}/broken.tsx`)
+      expect(response.status).toBe(500)
+      expect(await response.text()).toBe('The dev server of the portal failed on this request.\n')
+      expect(logged).toHaveBeenCalledTimes(1)
+      expect(String(logged.mock.calls[0]?.[0])).toContain('Internal server error')
+    } finally {
+      logged.mockRestore()
+      warned.mockRestore()
+    }
+    expect(await (await fetch(`${dev.url}/app.js`)).text()).toContain(SCRIPT)
+  })
+
+  test('ends the connection when Vite fails after the head of the answer was sent, and goes on serving', async () => {
+    // The head cannot be taken back: what was declared longer than it was written is cut off, as the answer
+    // of the API is when it breaks off midway (src/portal/dev-server.ts, `write`).
+    const late = mkdtempSync(join(tmpdir(), 'blueprint-portal-dev-late-fault-'))
+    writeFileSync(join(late, 'index.html'), ENTRY)
+    writeFileSync(join(late, 'app.js'), SCRIPT)
+    writeFileSync(
+      join(late, 'vite.config.mjs'),
+      `export default {
+  plugins: [
+    {
+      name: 'a-fault-after-the-head',
+      configureServer(server) {
+        server.middlewares.use((request, response, next) => {
+          if (request.url !== '/half') return next()
+          response.writeHead(200, { 'Content-Type': 'text/plain', 'Content-Length': '100' })
+          response.write('half of it,')
+          setTimeout(() => next(new Error('a fault after the head was sent')), 50)
+        })
+      },
+    },
+  ],
+}
+`,
+    )
+    const once = await startPortalDevServer({
+      directory: late,
+      apiUrl: 'http://127.0.0.1:1',
+      port: 0,
+    })
+    const logged = spyOn(console, 'error').mockImplementation(() => {})
+    const warned = spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const answer = await ask(
+        once.server.port,
+        `GET /half HTTP/1.1\r\nHost: localhost:${once.server.port}\r\nConnection: close\r\n\r\n`,
+      )
+      const [head = '', ...rest] = answer.split('\r\n\r\n')
+      expect(head.split('\r\n')[0]).toMatch(/^HTTP\/1\.[01] 200 /)
+      expect(/content-length: 100\r?$/im.test(head), head).toBe(true)
+      const body = rest.join('\r\n\r\n')
+      expect(body).toContain('half of it,')
+      expect(body.length, body).toBeLessThan(100)
+      // Written by the error middleware of Vite, once, and not again as "undefined" by this server.
+      expect(logged).toHaveBeenCalledTimes(1)
+      expect(String(logged.mock.calls[0]?.[0])).toContain('a fault after the head was sent')
+      expect((await fetch(`${once.url}/app.js`)).status).toBe(200)
+    } finally {
+      logged.mockRestore()
+      warned.mockRestore()
+      await once.server.stop()
+      rmSync(late, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('the dev server of the portal at its start', () => {
-  test('names the address of the API when it is not an http or https URL, and opens no port', () => {
+  test('names the address of the API when it is not an http or https URL, and opens no port', async () => {
     // `api:3000` is a URL, of the scheme `api`: not an address a request can be sent to.
     for (const apiUrl of ['api:3000', 'localhost:3000', 'ftp://api:3000', '']) {
       let thrown: unknown
-      let started: { server: { port: number | undefined } } | undefined
       try {
-        started = startPortalDevServer({ directory: where, apiUrl, port: 0 })
+        await startPortalDevServer({ directory: where, apiUrl, port: 0 })
       } catch (error) {
         thrown = error
       }
@@ -592,18 +1111,17 @@ describe('the dev server of the portal at its start', () => {
       expect((thrown as ConfigError).issues).toEqual([
         { name: 'PORTAL_DEV_API_URL', message: `must be an http or https URL: ${apiUrl}` },
       ])
-      expect(started).toBeUndefined()
     }
   })
 
-  test('names its directory when it has no entry page in it, as the service names its switch', () => {
+  test('names its directory when it has no entry page in it, as the service names its switch', async () => {
     // The message of the service was used as it was, until the fourth review of P2: it named
     // `PORTAL_ENABLED`, a variable the dev server never reads, and advised what the image carries.
     const empty = mkdtempSync(join(tmpdir(), 'blueprint-portal-dev-empty-'))
     try {
       let thrown: unknown
       try {
-        startPortalDevServer({ directory: empty, apiUrl: 'http://127.0.0.1:1', port: 0 })
+        await startPortalDevServer({ directory: empty, apiUrl: 'http://127.0.0.1:1', port: 0 })
       } catch (error) {
         thrown = error
       }
@@ -614,5 +1132,119 @@ describe('the dev server of the portal at its start', () => {
     } finally {
       rmSync(empty, { recursive: true, force: true })
     }
+  })
+
+  test('names the port when the one asked for is taken, and opens no other', async () => {
+    // 5173 is the port Compose publishes: another one would leave the browser of the developer on a port
+    // where nothing answers.
+    const taken = Bun.serve({ port: 0, fetch: () => new Response() })
+    const { port } = taken
+    if (port === undefined) throw new Error('the server of the test opened no port')
+    let thrown: unknown
+    try {
+      await startPortalDevServer({ directory: where, apiUrl: 'http://127.0.0.1:1', port })
+    } catch (error) {
+      thrown = error
+    }
+    taken.stop(true)
+    const fault = thrown as { code?: string; port?: number; message?: string }
+    expect(fault.code).toBe('EADDRINUSE')
+    expect(String(fault.port ?? fault.message)).toContain(String(port))
+  })
+
+  test('names the port taken and not the fault of Vite on its way out', async () => {
+    // Vite is closed before the fault is thrown. A plugin that fails as it is closed must not take the place
+    // of the fault the developer acts on: the port.
+    const failing = mkdtempSync(join(tmpdir(), 'blueprint-portal-dev-failing-on-close-'))
+    writeFileSync(join(failing, 'index.html'), ENTRY)
+    writeFileSync(
+      join(failing, 'vite.config.mjs'),
+      `export default {
+  plugins: [
+    {
+      name: 'a-fault-on-the-way-out',
+      // What Vite awaits as it closes, alone and unguarded: a fault of it fails the closing of Vite.
+      closeServer() {
+        throw new Error('a fault on the way out')
+      },
+    },
+  ],
+}
+`,
+    )
+    const taken = Bun.serve({ port: 0, fetch: () => new Response() })
+    const { port } = taken
+    const logged = spyOn(console, 'error').mockImplementation(() => {})
+    let thrown: unknown
+    try {
+      if (port === undefined) throw new Error('the server of the test opened no port')
+      await startPortalDevServer({ directory: failing, apiUrl: 'http://127.0.0.1:1', port })
+    } catch (error) {
+      thrown = error
+    } finally {
+      logged.mockRestore()
+      taken.stop(true)
+      rmSync(failing, { recursive: true, force: true })
+    }
+    const fault = thrown as { code?: string }
+    expect(fault.code).toBe('EADDRINUSE')
+  })
+
+  test('names the fault of Vite when its configuration makes it fail, and opens no port', async () => {
+    const unconfigurable = mkdtempSync(join(tmpdir(), 'blueprint-portal-dev-unconfigurable-'))
+    writeFileSync(join(unconfigurable, 'index.html'), ENTRY)
+    // A plugin that fails once Vite read its configuration, after the file was loaded: Vite throws it up.
+    writeFileSync(
+      join(unconfigurable, 'vite.config.mjs'),
+      `export default {
+  plugins: [
+    {
+      name: 'a-fault-of-the-configuration',
+      configResolved() {
+        throw new Error('the configuration of the fixture is broken')
+      },
+    },
+  ],
+}
+`,
+    )
+    // A port by its number, that is free: it is asked for, and must stay free.
+    const probe = Bun.serve({ port: 0, fetch: () => new Response() })
+    const port = probe.port
+    probe.stop(true)
+    if (port === undefined) throw new Error('the server of the test opened no port')
+    const logged = spyOn(console, 'error').mockImplementation(() => {})
+    const warned = spyOn(console, 'warn').mockImplementation(() => {})
+    let thrown: unknown
+    try {
+      await startPortalDevServer({ directory: unconfigurable, apiUrl: 'http://127.0.0.1:1', port })
+    } catch (error) {
+      thrown = error
+    } finally {
+      logged.mockRestore()
+      warned.mockRestore()
+      rmSync(unconfigurable, { recursive: true, force: true })
+    }
+    expect(thrown).toBeInstanceOf(Error)
+    expect((thrown as Error).message).toContain('the configuration of the fixture is broken')
+    // Nothing is written to the log: the fault is thrown to the caller, which names it.
+    expect(logged).not.toHaveBeenCalled()
+    expect(warned).not.toHaveBeenCalled()
+    const free = Bun.serve({ port, fetch: () => new Response() })
+    expect(free.port).toBe(port)
+    free.stop(true)
+  })
+
+  test(`stops, and its port is free then`, async () => {
+    const once = await startPortalDevServer({
+      directory: where,
+      apiUrl: 'http://127.0.0.1:1',
+      port: 0,
+    })
+    // A connection kept alive, as a browser holds one.
+    await fetch(`${once.url}/app.js`)
+    await once.server.stop()
+    const again = Bun.serve({ port: once.server.port, fetch: () => new Response() })
+    again.stop(true)
   })
 })

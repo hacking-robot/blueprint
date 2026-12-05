@@ -5,13 +5,15 @@
   "private": true,
   "type": "module",
   "workspaces": [
-    "packages/*"
+    "packages/*",
+    "web"
   ],
   "scripts": {
     "dev": "bun scripts/dev.ts",
     "start": "bun src/main.ts",
-    "typecheck": "bun check && bun check --project packages/schemas/tsconfig.json",
+    "typecheck": "bun check && bun check --project packages/schemas/tsconfig.json && bun run --cwd web routes:generate && bun check --project web/tsconfig.json",
     "lint": "biome check .",
+    "build:portal": "bun run --cwd web build",
     "format": "biome check --write .",
     "test": "bun test",
     "test:unit": "bun test test/unit",

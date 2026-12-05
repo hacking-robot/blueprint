@@ -1,0 +1,311 @@
+import { afterAll, afterEach, describe, expect, test } from 'bun:test'
+import type { Root } from 'react-dom/client'
+import { registerDom, unregisterDom } from './helpers/dom'
+import { type FakeFetch, fakeFetch, principal, problem } from './helpers/fake-fetch'
+import { writeRouteTree } from './helpers/route-tree'
+
+// The DOM, then the route tree as the plugin of Vite writes it, then what reads the window.
+registerDom()
+await writeRouteTree()
+const { createMemoryHistory } = await import('@tanstack/react-router')
+const { act, cleanup, fireEvent, render, screen, waitFor } = await import('@testing-library/react')
+const { App } = await import('../src/App')
+const { createApiClient } = await import('../src/api/client')
+const { MantineProvider } = await import('@mantine/core')
+const { Loading } = await import('../src/components/Loading')
+const { clearCredentials, keepCredentials, readCredentials } = await import('../src/credentials')
+const { USER_MANUAL } = await import('../src/links')
+const { createPortalRouter } = await import('../src/router')
+const { preparePortal, start } = await import('../src/start')
+
+import type { Prepared } from '../src/start'
+
+const PAGE = 'https://blueprint.example'
+const ORIGIN = 'https://api.example'
+const ALICE = 'Basic YWxpY2U6d29uZGVybGFuZA=='
+const CONFIG = { apiBaseUrl: ORIGIN, apiOrigin: ORIGIN }
+
+afterAll(unregisterDom)
+afterEach(() => {
+  cleanup()
+  clearCredentials()
+})
+
+/** A client over the wire of a test, sending the credentials of the tab. */
+const apiOver = (wire: FakeFetch) =>
+  createApiClient({
+    apiOrigin: ORIGIN,
+    authorization: () => readCredentials()?.authorization,
+    fetch: wire.fetch,
+  })
+
+/** Opens the portal at an address, as a browser would, with a history in memory. */
+function open(at: string, wire: FakeFetch) {
+  const history = createMemoryHistory({ initialEntries: [at] })
+  const router = createPortalRouter({ context: { api: apiOver(wire), config: CONFIG }, history })
+  render(<App router={router} />)
+  return { router, history }
+}
+
+/** Types the name and the password on the sign-in page, and sends them. */
+function signInAs(name = 'alice', password = 'wonderland'): void {
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: name } })
+  fireEvent.change(screen.getByLabelText('Password'), { target: { value: password } })
+  fireEvent.submit(screen.getByRole('form', { name: 'Sign in' }))
+}
+
+const signInForm = () => screen.findByRole('form', { name: 'Sign in' })
+
+/**
+ * A test in which a page fails. React and the router write the error that an
+ * error boundary caught to the console, with its stack. The test asks for the
+ * error, so those reports are kept from the output; anything else the console
+ * is told is written as usual. The reports come after the page shows the
+ * error, so the test waits for one before it ends.
+ */
+function failing(run: () => Promise<void>): () => Promise<void> {
+  return async () => {
+    const said = { error: console.error, warn: console.warn }
+    const isReport = (args: unknown[]) =>
+      args.some((arg) => arg instanceof Error) ||
+      args[0] === 'Warning: Error in route match: __root__/'
+    let reports = 0
+    console.error = (...args: unknown[]) => {
+      if (isReport(args)) reports += 1
+      else said.error(...args)
+    }
+    console.warn = (...args: unknown[]) => {
+      if (isReport(args)) reports += 1
+      else said.warn(...args)
+    }
+    try {
+      await run()
+      await waitFor(() => {
+        if (reports === 0) throw new Error('the error was not reported to the console')
+      })
+    } finally {
+      console.error = said.error
+      console.warn = said.warn
+    }
+  }
+}
+
+describe('the portal', () => {
+  test('sends a person who is not signed in to the sign-in page, asking the API nothing', async () => {
+    const wire = fakeFetch(() => principal())
+    const { history } = open('/', wire)
+    await signInForm()
+    // Replaced, so that going back does not open the page again only to be sent here once more.
+    expect(history.location.href).toBe('/signin?redirect=%2F')
+    expect(wire.asked).toHaveLength(0)
+  })
+
+  test('signs a person in, whom the API then answers for, and brings them back to what they asked for', async () => {
+    // The address is one of a page that is not built yet: the sign-in must not lose it.
+    const wire = fakeFetch(() => principal('alice'))
+    const { history } = open('/d/abc?tab=versions', wire)
+    await signInForm()
+    signInAs()
+    await screen.findByText('There is no page at this address')
+    expect(history.location.href).toBe('/d/abc?tab=versions')
+    // The second is read behind the page that is shown: waited for.
+    await waitFor(() => expect(wire.asked).toHaveLength(2))
+    // The API was asked twice, both times with what was typed: once to check it, once as the signed-in person.
+    expect(wire.asked.map((asked) => [asked.url, asked.headers.authorization])).toEqual([
+      [`${ORIGIN}/v1/whoami`, ALICE],
+      [`${ORIGIN}/v1/whoami`, ALICE],
+    ])
+    expect(readCredentials()).toEqual({ authorization: ALICE })
+    // The frame knows them.
+    expect(screen.getByRole('button', { name: 'Account of alice' })).toBeTruthy()
+  })
+
+  test('says on the home page who is signed in', async () => {
+    keepCredentials({ authorization: ALICE })
+    open(
+      '/',
+      fakeFetch(() => principal('alice')),
+    )
+    await screen.findByText(/You are signed in as/)
+    expect(document.body.textContent).toContain('You are signed in as alice.')
+  })
+
+  test('links to the user manual from the frame, in a tab of its own', async () => {
+    keepCredentials({ authorization: ALICE })
+    open(
+      '/',
+      fakeFetch(() => principal('alice')),
+    )
+    const manual = (await screen.findByRole('link', { name: /User manual/ })) as HTMLAnchorElement
+    expect(manual.href).toBe(USER_MANUAL)
+    expect(manual.href).toBe(
+      'https://github.com/hacking-robot/blueprint/blob/main/docs/manual/index.md',
+    )
+    expect(manual.target).toBe('_blank')
+    expect(manual.rel).toBe('noopener noreferrer')
+    // And the product name is a link to Home.
+    const brand = screen.getByRole('link', { name: /Blueprint/ })
+    expect(brand.getAttribute('href')).toBe('/')
+  })
+
+  test('signs out: the credentials are cleared, and the sign-in page opens', async () => {
+    keepCredentials({ authorization: ALICE })
+    const { history } = open(
+      '/',
+      fakeFetch(() => principal('alice')),
+    )
+    await screen.findByRole('button', { name: 'Account of alice' })
+    fireEvent.click(screen.getByRole('button', { name: 'Account of alice' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Sign out' }))
+    await signInForm()
+    expect(readCredentials()).toBeUndefined()
+    expect(history.location.pathname).toBe('/signin')
+  })
+
+  test('comes back to Home when the address asked for is not a page of the portal', async () => {
+    // `//another.example` is the address of another host to a browser: the page must not send a person there.
+    const wire = fakeFetch(() => principal('alice'))
+    const { history } = open('/signin?redirect=//another.example', wire)
+    await signInForm()
+    signInAs()
+    await screen.findByText(/You are signed in as/)
+    expect(history.location.href).toBe('/')
+  })
+
+  test('clears credentials the API no longer knows, and asks to sign in again', async () => {
+    keepCredentials({ authorization: ALICE })
+    const wire = fakeFetch(() => problem(401))
+    const { history } = open('/', wire)
+    await signInForm()
+    expect(readCredentials()).toBeUndefined()
+    expect(history.location.href).toBe('/signin?redirect=%2F')
+  })
+
+  test(
+    'says when the API does not answer, with its address and a way to try again, and then goes on',
+    failing(async () => {
+      keepCredentials({ authorization: ALICE })
+      const wire = fakeFetch(() => {
+        throw new TypeError('Failed to fetch')
+      })
+      open('/', wire)
+      await screen.findByText(/The API did not answer at/)
+      expect(document.body.textContent).toContain(ORIGIN)
+      expect(screen.queryByRole('button', { name: 'Account of alice' })).toBeNull()
+      wire.answerWith(() => principal('alice'))
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+      await screen.findByText(/You are signed in as/)
+    }),
+  )
+
+  test(
+    'says what the API answered of a page it refused, with the request id',
+    failing(async () => {
+      keepCredentials({ authorization: ALICE })
+      open(
+        '/',
+        fakeFetch(() =>
+          problem(500, { title: 'Internal Server Error', detail: 'It broke.', requestId: 'req_1' }),
+        ),
+      )
+      await screen.findByText('It broke.')
+      expect(document.body.textContent).toContain('Request id: req_1')
+    }),
+  )
+
+  test('says a page is loading, and never leaves it blank', () => {
+    render(
+      <MantineProvider>
+        <Loading what="the document" />
+      </MantineProvider>,
+    )
+    expect(screen.getByRole('status').textContent).toBe('Loading the document…')
+  })
+})
+
+describe('starting the portal', () => {
+  /** What the tests started, ended and taken off the page when each is over. */
+  const started: { readonly root: Root; readonly container: HTMLElement }[] = []
+  afterEach(() => {
+    // `start` makes a root of its own, which the testing library does not know. Ended here, or it goes on
+    // listening to the history of the window, which the router of the next test moves.
+    for (const { root, container } of started.splice(0)) {
+      act(() => root.unmount())
+      container.remove()
+    }
+  })
+
+  /** Starts the portal where the entry page has its placeholder, as `main.tsx` does. */
+  async function startAtThePlaceholder(prepared: Prepared): Promise<HTMLElement> {
+    const container = document.createElement('div')
+    container.innerHTML = '<h1>Blueprint</h1><p>Loading…</p>'
+    document.body.append(container)
+    const root = await act(async () => start(container, prepared))
+    started.push({ root, container })
+    return container
+  }
+
+  test('draws the application where the entry page has its placeholder', async () => {
+    clearCredentials()
+    const prepared = await preparePortal({
+      origin: PAGE,
+      fetch: fakeFetch(() => Response.json(CONFIG), PAGE).fetch,
+    })
+    expect(prepared.kind).toBe('app')
+    const container = await startAtThePlaceholder(prepared)
+    await waitFor(() => expect(container.querySelector('form')).not.toBeNull())
+    // The placeholder is gone: the page holds what was drawn, and that alone.
+    expect(container.textContent).not.toContain('Loading…')
+    expect(screen.getAllByRole('form', { name: 'Sign in' })).toHaveLength(1)
+  })
+
+  test('draws the application with the person the tab already knows, whom the API answers for', async () => {
+    keepCredentials({ authorization: ALICE })
+    const wire = fakeFetch((request) =>
+      new URL(request.url).pathname === '/config.json' ? Response.json(CONFIG) : principal('alice'),
+    )
+    const prepared = await preparePortal({ origin: PAGE, fetch: wire.fetch })
+    const container = await startAtThePlaceholder(prepared)
+    // The configuration, then who the API takes the signed-in person for, with what the tab kept.
+    await waitFor(() => expect(wire.asked).toHaveLength(2))
+    expect(
+      wire.asked.map((asked) => [new URL(asked.url).pathname, asked.headers.authorization]),
+    ).toEqual([
+      ['/config.json', undefined],
+      ['/v1/whoami', ALICE],
+    ])
+    expect(screen.getAllByLabelText('Account of alice')).toHaveLength(1)
+    expect(container.querySelector('[aria-label="Account of alice"]')).not.toBeNull()
+  })
+
+  test('draws why it cannot start when the configuration is missing, with the address it looked at', async () => {
+    const wire = fakeFetch(() => new Response('Not Found', { status: 404 }), PAGE)
+    const prepared = await preparePortal({ origin: PAGE, fetch: wire.fetch })
+    expect(prepared).toEqual({
+      kind: 'not-configured',
+      read: {
+        ok: false,
+        problem: 'missing',
+        lookedAt: `${PAGE}/config.json`,
+        said: 'the file answered 404',
+      },
+    })
+    if (prepared.kind === 'app') throw new Error('prepared an application without a configuration')
+    const container = await startAtThePlaceholder(prepared)
+    expect(container.textContent).toContain('Blueprint cannot start')
+    expect(container.textContent).toContain(`${PAGE}/config.json`)
+    expect(container.textContent).toContain('the file answered 404')
+    expect(container.querySelector('form')).toBeNull()
+  })
+
+  test("reads the configuration at the page's own origin, and nowhere else", async () => {
+    const wire = fakeFetch(() => Response.json({ apiBaseUrl: '' }), PAGE)
+    const prepared = await preparePortal({ origin: PAGE, fetch: wire.fetch })
+    // Asked for at the page's own origin: the address of the file, resolved as a browser would.
+    expect(wire.asked.map((asked) => asked.url)).toEqual([`${PAGE}/config.json`])
+    expect(prepared).toMatchObject({
+      kind: 'app',
+      router: { options: { context: { config: { apiBaseUrl: '', apiOrigin: PAGE } } } },
+    })
+  })
+})

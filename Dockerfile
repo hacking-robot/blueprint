@@ -18,19 +18,31 @@ FROM oven/bun:1.4.5-slim AS deps
 WORKDIR /app
 COPY package.json bun.lock ./
 COPY packages/schemas/package.json ./packages/schemas/
+COPY web/package.json ./web/
+# The dependencies of the portal are all devDependencies (web/package.json), so the service image holds
+# none of them: its package.json is here only because the lockfile names it as a workspace.
 RUN bun install --frozen-lockfile --production
 # onnxruntime-node ships binaries for every platform; keep only the one for this build's architecture.
 ARG TARGETARCH
 RUN rm -rf node_modules/onnxruntime-node/bin/napi-v6/darwin node_modules/onnxruntime-node/bin/napi-v6/win32 \
  && rm -rf node_modules/onnxruntime-node/bin/napi-v6/linux/$([ "$TARGETARCH" = "arm64" ] && echo x64 || echo arm64)
 
-# The files of the portal, which PORTAL_ENABLED makes the service serve (architecture, D-17). The
-# portal has no build of its own yet (P3 gives it one), so the stage has nothing to build and holds
-# the files of `web/` as they are. What the stage leaves in `/web/dist` is what the image carries
-# under `web/dist`, where the service looks for it (src/portal/files.ts).
+# The files of the portal, which PORTAL_ENABLED makes the service serve (architecture, D-17):
+# built here from `web/` with Vite, whose dependencies are the portal's devDependencies, and so
+# are in no service image. A `web/dist` on the host is never taken into the image
+# (`.dockerignore`), so the stage builds all that the portal needs. What the stage builds in
+# `/app/web/dist` is what the image carries under `web/dist`, where the service looks for it
+# (src/portal/files.ts). Measured on 2026-12-05 (Apple Silicon): the install of the portal's
+# dependencies takes 1 s and the build 2 s.
 FROM oven/bun:1.4.5-slim AS portal
-WORKDIR /web/dist
-COPY web/index.html ./
+WORKDIR /app
+COPY package.json bun.lock ./
+COPY packages/schemas/package.json ./packages/schemas/
+COPY web/package.json ./web/
+# The dependencies of the portal alone: its devDependencies, Vite among them.
+RUN bun install --frozen-lockfile --filter @blueprint/portal
+COPY web ./web
+RUN bun run --cwd web build
 
 FROM oven/bun:1.4.5-slim AS runtime
 WORKDIR /app
@@ -38,7 +50,7 @@ ENV NODE_ENV=production
 COPY --from=deps --chown=bun:bun /app/node_modules ./node_modules
 COPY --chown=bun:bun . .
 COPY --from=deps --chown=bun:bun /app/packages/schemas/node_modules ./packages/schemas/node_modules
-COPY --from=portal --chown=bun:bun /web/dist/ ./web/dist/
+COPY --from=portal --chown=bun:bun /app/web/dist/ ./web/dist/
 # The local embedding model is baked into the image, and its cache must be writable by the service user.
 RUN mkdir -p /home/bun/.cache/blueprint/fastembed && chown -R bun:bun /home/bun/.cache/blueprint
 ENV EMBEDDING_CACHE_DIR=/home/bun/.cache/blueprint/fastembed
@@ -60,11 +72,35 @@ COPY --from=oven/bun:1.4.5-slim /usr/local/bin/bun /usr/local/bin/bun
 COPY --from=deps --chown=65532:65532 /app/node_modules ./node_modules
 COPY --chown=65532:65532 . .
 COPY --from=deps --chown=65532:65532 /app/packages/schemas/node_modules ./packages/schemas/node_modules
-COPY --from=portal --chown=65532:65532 /web/dist/ ./web/dist/
+COPY --from=portal --chown=65532:65532 /app/web/dist/ ./web/dist/
 COPY --from=runtime --chown=65532:65532 /home/bun/.cache/blueprint /home/nonroot/.cache/blueprint
 USER nonroot
 EXPOSE 3000
 CMD ["bun", "src/main.ts"]
+
+# The dev server of the portal for the local stack (architecture, D-17), which the Compose service
+# `web` runs: it is the dev server of Vite, and Vite and what the portal needs are devDependencies,
+# which the image of the service holds none of (built with `--production`, above). This image holds
+# every dependency of the repository and no source: only sources are mounted into its container,
+# and nothing is fetched from the registry at its start.
+# On the dependencies of the service, whose packages the install then has already, so that it
+# fetches the devDependencies alone.
+FROM deps AS portal-dev
+RUN bun install --frozen-lockfile
+# Bun installs the dependencies of the workspace `web` under `web/node_modules`, as links into the
+# store of the root. The service `web` of Compose mounts the `web/` of the checkout over that
+# directory, which hides them: with a checkout that has no install of its own, the dev server ended
+# at once (`Cannot find package 'vite'`, measured on 2026-12-05). They are linked into the
+# `node_modules` of the root as well, so that a file under `web/` resolves them from wherever that
+# directory is mounted. A name the root has already is left as it is.
+RUN cd web/node_modules \
+ && find . -mindepth 1 -maxdepth 2 -type l -not -path './.bin/*' | while read -r link; do \
+      where="/app/node_modules/${link#./}"; \
+      if [ ! -e "$where" ]; then mkdir -p "$(dirname "$where")"; ln -s "$(readlink -f "$link")" "$where"; fi; \
+    done
+# As the service runs: not as root.
+USER bun
+CMD ["bun", "scripts/portal-dev.ts"]
 
 # The last stage is the default target.
 FROM runtime

@@ -48,8 +48,10 @@ then also starts the portal's dev server on <http://localhost:5173>, which
 serves the files of `web/` as you edit them and forwards the paths of the API
 to the API's container; and the API itself answers the portal's entry page at
 `/`. `/v1`, `/docs`, `/mcp`, `/healthz` and `/readyz` stay the API's. Without
-the switch, `/` answers `404` and nothing of the portal runs. The portal is
-not built yet: the entry page says so.
+the switch, `/` answers `404` and nothing of the portal runs. The portal has
+its sign-in page and its frame, and no screen yet: sign in there with an
+account of `AUTH_BASIC_USERS`, as [the user manual](docs/manual/signing-in.md)
+says.
 
 ## Documentation
 
@@ -115,7 +117,8 @@ src/
   storage/         database, blob store, readiness
   obs/             logging
 packages/schemas/  the header of a document found, validated and written (a workspace package)
-web/               the portal: an entry page that says it is not built yet, until P3
+web/               the portal, a package of the workspace built by Vite into web/dist:
+                   the sign-in page, the frame and the routing; the screens come next
 scripts/           bootstrap (bucket), migrate, download-model, hash-password, create-client, worker, seed, measure;
                    dev (what `bun run dev` runs), portal-dev (the portal's dev server for it),
                    contributor-agreement (the check CI makes on a pull request)

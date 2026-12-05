@@ -26,6 +26,15 @@ coverageSkipTestFiles = true
 coverageReporter = ["text", "lcov"]
 # Table definitions are declarations. Their lazy callbacks run in Drizzle's tooling, and
 # what they produce is checked against a real PostgreSQL by the migration test.
-coveragePathIgnorePatterns = ["src/storage/db/schema/**"]
+# The route tree of the portal is written by TanStack Router, and its entry page is drawn by a
+# browser alone; the rest of the portal is held as the rest of the code.
+coveragePathIgnorePatterns = [
+  "src/storage/db/schema/**",
+  "web/src/routeTree.gen.ts",
+  "web/src/main.tsx",
+  # Vite loads a configuration file through a bundle it writes beside it. One is written only by the fixtures
+  # of the dev server's test: what it holds is the fixture, not the code.
+  "**/vite.config.*.timestamp-*.mjs",
+]
 # A floor against regressions, not a target. A run below it fails.
 coverageThreshold = { lines = 0.9, functions = 0.9 }
