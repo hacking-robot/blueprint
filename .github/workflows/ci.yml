@@ -68,6 +68,7 @@ jobs:
       # Production settings, with dependencies that cannot be reached: the image must start,
       # report that it is alive and not ready, and publish its OpenAPI document. A production
       # start refuses the local embedding provider, so Bedrock is named; nothing calls it yet.
+      # The portal is switched off, as by default: `/` answers 404 and the routes of the API are as without it.
       - name: The service starts in the image
         run: |
           docker run -d --name blueprint --init -p 3000:3000 \
@@ -88,7 +89,57 @@ jobs:
           test "$(status /readyz)" = 503
           test "$(status /v1/openapi.json)" = 200
           test "$(status /no-such-route)" = 404
-          echo "healthz 200, readyz 503 (dependencies unreachable), openapi 200, unknown route 404"
+          test "$(status /)" = 404
+          test "$(status /config.json)" = 404
+          echo "healthz 200, readyz 503 (dependencies unreachable), openapi 200, unknown route 404, / 404 with the portal off"
+      # The same image serves the portal's files when PORTAL_ENABLED is on (architecture, D-17): a
+      # deployment without the portal switches it on later without another image. `/` and any route of
+      # the portal answer the entry page, config.json carries the backend the setting names, and the
+      # paths of the API stay the API's.
+      - name: The same image serves the portal when it is switched on
+        run: |
+          start() {
+            docker run -d --name "$1" --init -p "$2:3000" \
+              -e PORTAL_ENABLED=true \
+              -e PORTAL_API_BASE_URL="$3" \
+              -e DATABASE_URL=postgres://service:secret@127.0.0.1:1/blueprint \
+              -e S3_BUCKET=blueprint-ci \
+              -e S3_ENDPOINT=http://127.0.0.1:1 \
+              -e S3_ACCESS_KEY_ID=ci \
+              -e S3_SECRET_ACCESS_KEY=ci \
+              -e PUBLIC_BASE_URL=http://127.0.0.1:3000 \
+              -e AI_PROVIDER=bedrock \
+              blueprint:${{ github.sha }}
+            for attempt in $(seq 1 60); do
+              curl -fsS -o /dev/null "http://127.0.0.1:$2/healthz" 2>/dev/null && break
+              sleep 0.5
+            done
+          }
+          check() {
+            port="$1"
+            status() { curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port$1"; }
+            test "$(status /)" = 200
+            test "$(status /d/0192d2f0-2f47-7c46-a1f8-8d5b6c3e9a10)" = 200
+            curl -fsS "http://127.0.0.1:$port/" | grep -q '<title>Blueprint</title>'
+            test "$(curl -fsS -o /dev/null -w '%{content_type}' "http://127.0.0.1:$port/")" = 'text/html;charset=utf-8'
+            # The paths of the API stay the API's: a route that needs credentials, the page of the reference, the probes, and a route of R2 that does not exist yet.
+            test "$(status /v1/whoami)" = 401
+            test "$(status /v1/nothing-here)" = 401
+            test "$(status /docs)" = 200
+            test "$(status /healthz)" = 200
+            test "$(status /readyz)" = 503
+            test "$(status /mcp)" = 404
+          }
+          start blueprint-portal 3001 https://api.blueprint.example
+          check 3001
+          test "$(curl -fsS http://127.0.0.1:3001/config.json)" = '{"apiBaseUrl":"https://api.blueprint.example"}'
+          docker rm -f blueprint-portal
+          # Without the address, config.json is empty: the portal calls the origin that serves it.
+          start blueprint-portal-own-origin 3001 ""
+          check 3001
+          test "$(curl -fsS http://127.0.0.1:3001/config.json)" = '{"apiBaseUrl":""}'
+          docker rm -f blueprint-portal-own-origin
+          echo "PORTAL_ENABLED=true: / is the entry page, config.json names the backend or is empty, API paths stay the API's"
       # The same image is the worker that indexes documents (R1.9; architecture, D-11). With
       # ROLE=worker it must start, open no port, and keep running while the queue cannot be
       # reached, since a worker that runs for good looks again.

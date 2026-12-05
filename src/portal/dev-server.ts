@@ -1,0 +1,106 @@
+import { ConfigError } from '../config'
+import { isPortalRequest, loadPortalFiles, portalResponse } from './files'
+import { PORTAL_CONFIG_PATH } from './paths'
+
+/** What the dev server of the portal needs (D-17). */
+export interface PortalDevServerOptions {
+  /** The files of the portal, as they are on the host: `web/`, mounted. */
+  directory: string
+  /** The API that what is not a file of the portal is sent to: the service `api` of the Compose file. */
+  apiUrl: string
+  /** Defaults to 5173, as the Compose file publishes it. A test passes 0. */
+  port?: number
+}
+
+/** Headers that name the connection a request came on. The request the API gets carries none of them: its own connection sets them. */
+const OF_THE_CONNECTION = [
+  'connection',
+  'content-length',
+  'host',
+  'keep-alive',
+  'proxy-authorization',
+  'te',
+  'trailer',
+  'transfer-encoding',
+  'upgrade',
+]
+
+/**
+ * Sends a request to the API as it came, but for its address: its method, its
+ * headers and its body. When the API does not answer, the browser gets a 502
+ * that says so, and the log of the dev server a line.
+ */
+async function forward(request: Request, api: URL): Promise<Response> {
+  const target = new URL(request.url)
+  target.protocol = api.protocol
+  target.host = api.host
+  target.hash = ''
+  const headers = new Headers(request.headers)
+  for (const name of OF_THE_CONNECTION) headers.delete(name)
+  try {
+    // Read whole, as a body sent on is not streamed by `fetch` without more.
+    const body =
+      request.method === 'GET' || request.method === 'HEAD'
+        ? undefined
+        : await request.arrayBuffer()
+    return await fetch(target, {
+      method: request.method,
+      headers,
+      body,
+      redirect: 'manual',
+      signal: request.signal,
+    })
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
+    console.error(`the API did not answer at ${api.origin}: ${reason}`)
+    return new Response(`The API did not answer at ${api.origin}: ${reason}\n`, {
+      status: 502,
+      headers: { 'Cache-Control': 'no-store', 'Content-Type': 'text/plain; charset=utf-8' },
+    })
+  }
+}
+
+/**
+ * The dev server of the portal, as the Compose service `web` runs it. It
+ * serves the files of the portal from the directory they are edited in, and
+ * sends everything else to the API: the paths that stay the API's (FR-P3), a
+ * write, and `config.json`, which the API makes from its setting as when it
+ * serves the portal itself. So the browser sees one origin, as in the
+ * deployment where the API serves the portal.
+ *
+ * The portal has no build of its own yet (P3 gives it one), so a file is read
+ * from the disk on each request: an edit shows on the next load of the page.
+ * The server of a bundler, with its hot reload, replaces this one, and keeps
+ * the forwarding of the paths of the API.
+ *
+ * A fault inside the server is left to Bun, which writes it to the log with
+ * its place, answers 500 and goes on serving (measured on 1.4.5).
+ */
+export function startPortalDevServer(options: PortalDevServerOptions): {
+  server: ReturnType<typeof Bun.serve>
+  /** Where the server listens, as `localhost` and its port. */
+  url: string
+} {
+  // Read at the start, where a wrong one is named, and not on the first request as a 500. As
+  // the service reads `PORTAL_API_BASE_URL`: an http or https URL, and `api:3000` is a URL of another scheme.
+  const api = URL.parse(options.apiUrl)
+  if (api === null || (api.protocol !== 'http:' && api.protocol !== 'https:')) {
+    throw new ConfigError([
+      { name: 'PORTAL_DEV_API_URL', message: `must be an http or https URL: ${options.apiUrl}` },
+    ])
+  }
+  const portal = loadPortalFiles('', options.directory)
+  const server = Bun.serve({
+    port: options.port ?? 5173,
+    idleTimeout: 30,
+    async fetch(request) {
+      const config = new URL(request.url).pathname === PORTAL_CONFIG_PATH
+      return !isPortalRequest(request) || config
+        ? forward(request, api)
+        : portalResponse(portal, request)
+    },
+  })
+  const { port } = server
+  if (port === undefined) throw new Error('the dev server of the portal opened no port')
+  return { server, url: `http://localhost:${port}` }
+}

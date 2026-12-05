@@ -7,7 +7,10 @@ const PROBE_PATHS = new Set(['/healthz', '/readyz'])
 
 /**
  * Gives every request a logger that carries its request ID, and writes one
- * line when the request has been answered.
+ * line when the request has been answered. Probes and a 304 are logged at
+ * debug: a browser asks again for every file it holds on every page it
+ * opens, and the answers that say it holds the file already would hide
+ * everything else.
  */
 export function requestLogging(root: Logger): MiddlewareHandler<AppEnv> {
   return async (c, next) => {
@@ -21,7 +24,7 @@ export function requestLogging(root: Logger): MiddlewareHandler<AppEnv> {
       status: c.res.status,
       duration_ms: Math.round(performance.now() - start),
     }
-    if (PROBE_PATHS.has(c.req.path)) {
+    if (PROBE_PATHS.has(c.req.path) || c.res.status === 304) {
       logger.debug(fields, 'request')
     } else {
       logger.info(fields, 'request')

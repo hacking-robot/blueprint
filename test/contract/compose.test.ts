@@ -3,6 +3,7 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parse } from 'yaml'
+import { DEV_PROFILES } from '../../src/scripts/dev-stack'
 
 /** A service of the Compose file, as far as these tests read it. */
 interface ComposeService {
@@ -10,6 +11,9 @@ interface ComposeService {
   build?: unknown
   profiles?: string[]
   depends_on?: Record<string, { condition?: string }>
+  environment?: Record<string, string>
+  ports?: string[]
+  volumes?: string[]
 }
 
 /** The services of `compose.yaml`, by name. */
@@ -73,6 +77,38 @@ describe('the Compose file of the local stack', () => {
     expect(Object.keys(waits).sort()).toEqual(['migrate', 's3-init'])
     for (const job of Object.values(waits))
       expect(job.condition).toBe('service_completed_successfully')
+  })
+
+  test('the portal is switched on by the environment alone, and nothing of it is in the app profile', async () => {
+    // `bun run dev` reads PORTAL_ENABLED and names the profile `portal` when it is on
+    // (src/scripts/dev-stack.ts). The API takes the switch from the same variable, and is off by default.
+    const all = await services()
+    // What the file says, as text: the switch comes from the environment, and is off by default.
+    expect(all.api?.environment?.PORTAL_ENABLED).toBe(`\${PORTAL_ENABLED:-false}`)
+    expect(all['s3-init']?.environment?.PORTAL_ENABLED).toBe(all.api?.environment?.PORTAL_ENABLED)
+    expect(all.web?.profiles).toEqual([DEV_PROFILES.portal])
+    expect(DEV_PROFILES.stack).toBe('app')
+  })
+
+  test('the dev server of the portal waits for a healthy API, and sends the paths of the API to it', async () => {
+    // The server forwards what is not a file of the portal (D-17): it needs an API to send to.
+    const all = await services()
+    expect(all.web?.depends_on).toEqual({ api: { condition: 'service_healthy' } })
+    // The port `api` listens on in the stack, which is the one its service says.
+    const apiPort = all.api?.ports?.[0]?.split(':')?.at(-1)
+    expect(all.web?.environment?.PORTAL_DEV_API_URL).toBe(`http://api:${apiPort}`)
+  })
+
+  test('the dev server serves the files of the portal as they are on the host, and listens where Compose publishes it', async () => {
+    // "On the sources mounted from `web/`, with hot reload" (architecture.md, D-17): the directory is a bind mount, as the sources of the API are.
+    const web = (await services()).web
+    expect(web?.volumes).toContain('./web:/app/web')
+    expect(web?.environment?.PORTAL_DEV_DIRECTORY).toBe('/app/web')
+    // Its port in the container is the one it is told to listen on, and the one published on the host.
+    const [host, container] = web?.ports?.[0]?.split(':') ?? []
+    expect(web?.ports).toHaveLength(1)
+    expect(web?.environment?.PORT).toBe(container)
+    expect(host).toBe('5173')
   })
 
   test('reads an account entry of a .env file as written in single quotes, or in double quotes with a backslash', async () => {

@@ -68,6 +68,13 @@ export interface Config {
     basicUsers: readonly BasicUser[]
   }
   publicBaseUrl: string
+  /** The portal (D-17). Off, nothing of it is served and the API's routes are as without it. */
+  portal: {
+    /** `PORTAL_ENABLED`: whether the process serves the files of the portal from its own origin. */
+    enabled: boolean
+    /** `PORTAL_API_BASE_URL`: where the portal sends its calls. Empty means the origin that serves the portal. */
+    apiBaseUrl: string
+  }
   limits: {
     documentBytes: number
     assetBytes: number
@@ -101,6 +108,8 @@ const wholeNumber = (what: string) =>
   z.coerce
     .number({ error: `must be a whole number (${what})` })
     .int(`must be a whole number (${what})`)
+/** A switch read from the environment, in its usual spellings. `bun run dev` reads the switch of the portal with it too. */
+export const booleanSetting = z.stringbool()
 
 const schema = z.object({
   NODE_ENV: z.enum(['production', 'development', 'test']).default('development'),
@@ -121,9 +130,9 @@ const schema = z.object({
     .optional(),
   S3_ACCESS_KEY_ID: optionalText,
   S3_SECRET_ACCESS_KEY: optionalText,
-  S3_FORCE_PATH_STYLE: z.stringbool().optional(),
+  S3_FORCE_PATH_STYLE: booleanSetting.optional(),
   S3_CHECKSUM_MODE: z.enum(['WHEN_SUPPORTED', 'WHEN_REQUIRED']).default('WHEN_SUPPORTED'),
-  S3_REQUIRE_VERSIONING: z.stringbool().optional(),
+  S3_REQUIRE_VERSIONING: booleanSetting.optional(),
   GC_MODE: z.enum(['soft', 'hard']).default('soft'),
   AI_PROVIDER: z.enum(['bedrock', 'fastembed']).default('fastembed'),
   BEDROCK_REGION: z.string().min(1, 'must not be empty').default('us-east-2'),
@@ -144,6 +153,8 @@ const schema = z.object({
   ZHIPU_API_KEY: optionalText,
   AUTH_BASIC_USERS: z.string().default(''),
   PUBLIC_BASE_URL: httpUrl('the public base URL').optional(),
+  PORTAL_ENABLED: booleanSetting.default(false),
+  PORTAL_API_BASE_URL: httpUrl('the backend the portal calls').optional(),
   MAX_DOCUMENT_BYTES: wholeNumber('a number of bytes')
     .min(1, 'must be at least 1')
     .default(2 * MiB),
@@ -300,6 +311,7 @@ export function parseConfig(env: Record<string, string | undefined>): ConfigResu
       chat: { provider: value.CHAT_PROVIDER, zhipuApiKey: value.ZHIPU_API_KEY },
       auth: { basicUsers },
       publicBaseUrl: value.PUBLIC_BASE_URL ?? `http://localhost:${value.PORT}`,
+      portal: { enabled: value.PORTAL_ENABLED, apiBaseUrl: value.PORTAL_API_BASE_URL ?? '' },
       limits: {
         documentBytes: value.MAX_DOCUMENT_BYTES,
         assetBytes: value.MAX_ASSET_BYTES,

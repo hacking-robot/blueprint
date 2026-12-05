@@ -1,0 +1,199 @@
+import { afterAll, describe, expect, spyOn, test } from 'bun:test'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { ConfigError } from '../../src/config'
+import { startPortalDevServer } from '../../src/portal/dev-server'
+import { API_PATHS } from '../../src/portal/paths'
+
+const ENTRY = '<!doctype html>\n<html lang="en">\n  <title>Blueprint</title>\n</html>\n'
+const SCRIPT = 'console.log("app")\n'
+
+/** The files of the portal, as a checkout has them while they are edited. */
+const where = mkdtempSync(join(tmpdir(), 'blueprint-portal-dev-'))
+writeFileSync(join(where, 'index.html'), ENTRY)
+writeFileSync(join(where, 'app.js'), SCRIPT)
+
+/** An answer of the API of the test: an echo of the method, the path with its query, the headers that matter, and the body. */
+interface Echo {
+  method: string
+  url: string
+  headers: Record<string, string>
+  body: string | null
+}
+
+/** The headers a request to the API carries that the test reads back. */
+const KEPT = ['authorization', 'content-type', 'if-match', 'x-request-id']
+
+/** What the API was asked, in order. */
+let asked: Echo[] = []
+const api = Bun.serve({
+  port: 0,
+  async fetch(request) {
+    const echo: Echo = { method: request.method, url: request.url, headers: {}, body: null }
+    for (const [name, value] of request.headers) {
+      if (KEPT.includes(name)) echo.headers[name] = value
+    }
+    if (request.method !== 'GET' && request.method !== 'HEAD') echo.body = await request.text()
+    asked.push(echo)
+    return Response.json({ ...echo, path: new URL(request.url).pathname })
+  },
+})
+
+if (api.port === undefined) throw new Error('the API of the test opened no port')
+const dev = startPortalDevServer({
+  directory: where,
+  apiUrl: `http://127.0.0.1:${api.port}`,
+  port: 0,
+})
+
+afterAll(() => {
+  dev.server.stop(true)
+  api.stop(true)
+  rmSync(where, { recursive: true, force: true })
+})
+
+describe('the dev server of the portal', () => {
+  test('serves the files of the portal from the directory they are edited in', async () => {
+    for (const path of ['/', '/d/0192d2f0-2f47-7c46-a1f8-8d5b6c3e9a10', '/admin/clients']) {
+      const response = await fetch(`${dev.url}${path}`)
+      expect(response.status).toBe(200)
+      expect(await response.text()).toBe(ENTRY)
+    }
+    const script = await fetch(`${dev.url}/app.js`)
+    expect(await script.text()).toBe(SCRIPT)
+  })
+
+  test('an edit shows on the next load of the page', async () => {
+    const edited = `${ENTRY}<!-- edited on the host -->\n`
+    writeFileSync(join(where, 'index.html'), edited)
+    try {
+      expect(await (await fetch(`${dev.url}/`)).text()).toBe(edited)
+    } finally {
+      writeFileSync(join(where, 'index.html'), ENTRY)
+    }
+  })
+
+  test("sends every path that stays the API's to the API", async () => {
+    for (const path of [...API_PATHS, '/v1/whoami', '/docs', '/healthz', '/readyz']) {
+      const response = await fetch(`${dev.url}${path}`)
+      expect(response.status).toBe(200)
+      expect(await response.json()).toMatchObject({ method: 'GET', path })
+    }
+  })
+
+  test('sends config.json to the API, which makes it from its setting', async () => {
+    const response = await fetch(`${dev.url}/config.json`)
+    // The answer of the API, not the one the server would make itself for a portal that calls its own origin.
+    expect(await response.json()).toMatchObject({ method: 'GET', path: '/config.json' })
+  })
+
+  test('sends the method, the headers, the query and the body as they came', async () => {
+    asked = []
+    const response = await fetch(`${dev.url}/v1/documents?path=x%2Fy`, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer a-token-of-a-client',
+        'Content-Type': 'application/json',
+        'If-Match': '"rev-3"',
+        'X-Request-Id': 'req_of_the_portal',
+      },
+      body: JSON.stringify({ path: 'x/y', content: 'a header' }),
+    })
+    expect(response.status).toBe(200)
+    expect(asked).toHaveLength(1)
+    const [sent] = asked
+    expect(sent).toMatchObject({
+      method: 'POST',
+      headers: {
+        authorization: 'Bearer a-token-of-a-client',
+        'content-type': 'application/json',
+        'if-match': '"rev-3"',
+        'x-request-id': 'req_of_the_portal',
+      },
+      body: JSON.stringify({ path: 'x/y', content: 'a header' }),
+    })
+    const url = new URL(sent?.url ?? 'http://invalid')
+    expect(url.pathname).toBe('/v1/documents')
+    expect(url.search).toBe('?path=x%2Fy')
+    // The request reached the API at its own address.
+    expect(url.host).toBe(`127.0.0.1:${api.port}`)
+  })
+
+  test('sends a HEAD as a HEAD', async () => {
+    asked = []
+    const response = await fetch(`${dev.url}/v1/whoami`, { method: 'HEAD' })
+    expect(response.status).toBe(200)
+    expect(asked.map((request) => request.method)).toEqual(['HEAD'])
+  })
+
+  test('sends a write to a path of the portal to the API, which answers that no route is there', async () => {
+    const response = await fetch(`${dev.url}/d/123`, { method: 'PUT', body: 'x' })
+    expect(await response.json()).toMatchObject({ method: 'PUT', path: '/d/123' })
+  })
+
+  test('answers 502, naming the API, when the API does not answer', async () => {
+    // A port that was free a moment ago, and nothing listens on.
+    const closed = Bun.serve({ port: 0, fetch: () => new Response() })
+    const { port } = closed
+    closed.stop(true)
+    if (port === undefined) throw new Error('no port for an API that does not answer')
+    const logged = spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const alone = startPortalDevServer({
+        directory: where,
+        apiUrl: `http://127.0.0.1:${port}`,
+        port: 0,
+      })
+      try {
+        const response = await fetch(`${alone.url}/v1/whoami`)
+        expect(response.status).toBe(502)
+        expect(response.headers.get('Cache-Control')).toBe('no-store')
+        expect(await response.text()).toContain(`http://127.0.0.1:${port}`)
+        // And the files of the portal are still served.
+        expect(await (await fetch(`${alone.url}/`)).text()).toBe(ENTRY)
+      } finally {
+        alone.server.stop(true)
+      }
+      expect(logged).toHaveBeenCalledTimes(1)
+      expect(String(logged.mock.calls[0]?.[0])).toContain('the API did not answer')
+    } finally {
+      logged.mockRestore()
+    }
+  })
+})
+
+describe('the dev server of the portal at its start', () => {
+  test('names the address of the API when it is not an http or https URL, and opens no port', () => {
+    // `api:3000` is a URL, of the scheme `api`: not an address a request can be sent to.
+    for (const apiUrl of ['api:3000', 'localhost:3000', 'ftp://api:3000', '']) {
+      let thrown: unknown
+      let started: { server: { port: number | undefined } } | undefined
+      try {
+        started = startPortalDevServer({ directory: where, apiUrl, port: 0 })
+      } catch (error) {
+        thrown = error
+      }
+      expect(thrown).toBeInstanceOf(ConfigError)
+      expect((thrown as ConfigError).issues).toEqual([
+        { name: 'PORTAL_DEV_API_URL', message: `must be an http or https URL: ${apiUrl}` },
+      ])
+      expect(started).toBeUndefined()
+    }
+  })
+
+  test('names the switch when the portal has no entry page in the directory', () => {
+    const empty = mkdtempSync(join(tmpdir(), 'blueprint-portal-dev-empty-'))
+    try {
+      let thrown: unknown
+      try {
+        startPortalDevServer({ directory: empty, apiUrl: 'http://127.0.0.1:1', port: 0 })
+      } catch (error) {
+        thrown = error
+      }
+      expect((thrown as ConfigError).issues.map((issue) => issue.name)).toEqual(['PORTAL_ENABLED'])
+    } finally {
+      rmSync(empty, { recursive: true, force: true })
+    }
+  })
+})

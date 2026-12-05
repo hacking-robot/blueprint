@@ -4,6 +4,9 @@
 #                           so an edit restarts the API, and Ctrl-C stops it all
 #   bun run compose:infra   only PostgreSQL and RustFS, for scripts and tests that need the stores
 #
+# With PORTAL_ENABLED=true, `bun run dev` starts the dev server of the portal as well: the
+# profile `portal`, with the service `web` (D-17).
+#
 # Credentials here are the fixed ones of the local development tools and are used nowhere else.
 
 name: blueprint
@@ -21,6 +24,8 @@ x-app-environment: &app-environment
   PUBLIC_BASE_URL: http://localhost:3000
   LOG_LEVEL: debug
   # Set by the developer, in the shell or in a .env file: the accounts of the portal, and whether it runs (D-17).
+  # With the switch on, the API answers the portal's files at http://localhost:3000/ from the image,
+  # and config.json names the API's own origin: PORTAL_API_BASE_URL is left out here.
   AUTH_BASIC_USERS: ${AUTH_BASIC_USERS:-}
   PORTAL_ENABLED: ${PORTAL_ENABLED:-false}
 
@@ -133,6 +138,38 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
+
+  # The dev server of the portal (D-17). `bun run dev` starts it when PORTAL_ENABLED is on, by
+  # naming the profile `portal`: Compose starts a service under a profile only when the profile is
+  # named, and reads no variable into one. It serves the files of `web/` as they are on the host,
+  # and sends the paths of the API, and config.json, to `api`, so that the browser sees one
+  # origin, as when the API serves the portal itself. The portal has no build of its own yet
+  # (P3 gives it one), so the server is a script of the repository that reads a file from the
+  # disk on each request: an edit shows on the next load of the page.
+  web:
+    profiles: ["portal"]
+    image: oven/bun:1.4.5-slim
+    working_dir: /app
+    command: ["bun", "scripts/portal-dev.ts"]
+    environment:
+      PORTAL_DEV_DIRECTORY: /app/web
+      PORTAL_DEV_API_URL: http://api:3000
+      PORT: "5173"
+    ports:
+      - "5173:5173"
+    volumes:
+      # The portal's files as they are edited, and what its dev server reads: the script and the
+      # code of the API that serves the portal, which the server shares.
+      - ./web:/app/web
+      - ./scripts:/app/scripts:ro
+      - ./src:/app/src:ro
+    # As for `api`, Bun's recommendation for running in a container. Without it the script is
+    # PID 1, and the kernel gives SIGTERM to no process of that number which has no handler for
+    # it: on Ctrl-C every other container stopped and this one was killed a second later (137).
+    init: true
+    depends_on:
+      api:
+        condition: service_healthy
 
 volumes:
   postgres-data:

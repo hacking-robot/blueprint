@@ -7,7 +7,7 @@
     "packages/*"
   ],
   "scripts": {
-    "dev": "docker compose --profile app up --build",
+    "dev": "bun scripts/dev.ts",
     "start": "bun src/main.ts",
     "typecheck": "bun check && bun check --project packages/schemas/tsconfig.json",
     "lint": "biome check .",
@@ -24,7 +24,7 @@
     "seed": "bun scripts/seed.ts",
     "measure": "bun scripts/measure.ts",
     "compose:infra": "docker compose up -d --wait postgres s3 && docker compose run --rm s3-init",
-    "compose:down": "docker compose --profile app down"
+    "compose:down": "docker compose --profile '*' down"
   },
   "dependencies": {
     "@ai-sdk/amazon-bedrock": "5.0.150",

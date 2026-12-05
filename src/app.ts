@@ -13,6 +13,7 @@ import { problemResponse, problems, toProblem } from './domain/problems'
 import { SERVICE_VERSION } from './domain/service'
 import { requestLogging } from './obs/http'
 import type { Logger } from './obs/logger'
+import { type PortalFiles, portalMiddleware } from './portal/files'
 import { assetRoutes } from './routes/assets'
 import { auditRoutes } from './routes/audit'
 import { authenticate, type PasswordVerifier } from './routes/auth'
@@ -94,6 +95,12 @@ export interface AppDeps {
   assetBytes: number
   /** The address the service is reached at. The reference names it as its server. */
   publicBaseUrl: string
+  /**
+   * The files of the portal and the backend it calls, when `PORTAL_ENABLED`
+   * is on (D-17). Left out, the portal is off: `/` answers 404 and nothing
+   * else changes.
+   */
+  portal?: PortalFiles
   /** Defaults to `REQUEST_TIMEOUT_MS`. Tests pass a shorter one. */
   requestTimeoutMs?: number
   /** Defaults to `ASSET_BODY_TIMEOUT_MS`. Tests pass a longer one than `requestTimeoutMs`. */
@@ -206,6 +213,10 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
   app.route('/', jobRoutes({ jobs: deps.jobs }))
   app.route('/', searchRoutes({ search: deps.search }))
   app.route('/', auditRoutes({ audit: deps.audit }))
+
+  // After every route of the API, so that it answers what no route did, and
+  // a path of the API stays the API's (FR-P3).
+  if (deps.portal !== undefined) app.use('*', portalMiddleware(deps.portal))
 
   app.onError((error, c) => {
     const problem = toProblem(error)

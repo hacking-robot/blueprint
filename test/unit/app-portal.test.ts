@@ -1,0 +1,389 @@
+import { afterAll, describe, expect, test } from 'bun:test'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { connect } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import type { AppDeps } from '../../src/app'
+import { ConfigError } from '../../src/config'
+import { problemTypes } from '../../src/domain/problems'
+import { loadPortalFiles, PORTAL_DIRECTORY } from '../../src/portal/files'
+import { API_PATHS, isApiPath } from '../../src/portal/paths'
+import { createTestApp, HUMANS } from '../helpers/app'
+import { basicCredentials } from '../helpers/auth'
+
+/** The entry page of the portal, as the fixture holds it. */
+const ENTRY = '<!doctype html>\n<html lang="en">\n  <title>Blueprint</title>\n</html>\n'
+/** What the file outside the files of the portal says. No answer may carry it. */
+const OUTSIDE = 'a file outside the files of the portal'
+
+/** A directory with the files of a portal, and a file outside them. */
+const where = mkdtempSync(join(tmpdir(), 'blueprint-portal-'))
+const directory = resolve(where, 'portal')
+mkdirSync(join(directory, 'assets'), { recursive: true })
+mkdirSync(join(where, 'outside'))
+writeFileSync(join(directory, 'index.html'), ENTRY)
+writeFileSync(join(directory, 'assets', 'app-7f3a9c.js'), 'console.log("app")\n')
+writeFileSync(join(directory, 'with space.txt'), 'spaced\n')
+// A file of the build that names a backend: the API makes the file from its setting instead.
+writeFileSync(join(directory, 'config.json'), '{"apiBaseUrl":"https://stale.example"}')
+writeFileSync(join(where, 'outside', 'secret.txt'), OUTSIDE)
+
+/** The application with the portal on. */
+const portal = (overrides: Partial<NonNullable<AppDeps['portal']>> = {}) =>
+  createTestApp({ portal: { directory, apiBaseUrl: '', ...overrides } }).app
+const alice = { Authorization: basicCredentials('alice', HUMANS.alice) }
+
+/** Holds a response to the 404 of a route that does not exist, which names the path asked for. */
+async function expectNoRoute(response: Response, path: string) {
+  expect(response.status).toBe(404)
+  expect(response.headers.get('Content-Type')).toBe('application/problem+json')
+  expect(await response.json()).toMatchObject({
+    type: `https://blueprint.example/problems/${problemTypes.notFound}`,
+    detail: 'No route exists at this path or identifier.',
+    instance: path,
+  })
+}
+
+afterAll(() => rmSync(where, { recursive: true, force: true }))
+
+describe("the paths that stay the API's", () => {
+  test('are the five the documents name', () => {
+    expect(API_PATHS).toEqual(['/v1', '/docs', '/mcp', '/healthz', '/readyz'])
+  })
+
+  test('a path is one of them, or lies under one of them', () => {
+    for (const path of [
+      '/v1',
+      '/v1/',
+      '/v1/whoami',
+      '/docs',
+      '/docs/',
+      '/docs/x',
+      '/mcp',
+      '/mcp/x',
+      '/healthz',
+      '/readyz',
+    ]) {
+      expect(isApiPath(path)).toBe(true)
+    }
+    for (const path of [
+      '/',
+      '/d/123',
+      '/v10',
+      '/v1x/whoami',
+      '/V1/whoami',
+      '/docsx',
+      '/config.json',
+      '/mydocs',
+      '/healthz2',
+    ]) {
+      expect(isApiPath(path)).toBe(false)
+    }
+  })
+})
+
+describe('the portal switched off', () => {
+  test('/ answers 404, as a route that does not exist', async () => {
+    await expectNoRoute(await createTestApp().app.request('/'), '/')
+  })
+
+  test('nothing of the portal is served, and no handler of it is registered', async () => {
+    const { app } = createTestApp()
+    await expectNoRoute(await app.request('/config.json'), '/config.json')
+    await expectNoRoute(await app.request('/d/123'), '/d/123')
+    expect(app.routes.some((route) => route.handler.name === 'portalMiddleware')).toBe(false)
+  })
+})
+
+describe('the portal switched on', () => {
+  test('/ answers the entry page, with the headers of every route and no caching', async () => {
+    const response = await portal().request('/')
+    expect(response.status).toBe(200)
+    expect(response.headers.get('Content-Type')).toBe('text/html;charset=utf-8')
+    expect(response.headers.get('Cache-Control')).toBe('no-cache')
+    expect(response.headers.get('X-Content-Type-Options')).toBe('nosniff')
+    expect(response.headers.get('X-Request-Id')).toMatch(/^[\da-f-]{36}$/)
+    expect(await response.text()).toBe(ENTRY)
+  })
+
+  test('every route of the portal answers the entry page', async () => {
+    const app = portal()
+    // The routes of ui.md, section 12, and a path that is nobody's.
+    for (const path of [
+      '/d/0192d2f0-2f47-7c46-a1f8-8d5b6c3e9a10',
+      '/d/0192d2f0-2f47-7c46-a1f8-8d5b6c3e9a10/v/4',
+      '/d/0192d2f0-2f47-7c46-a1f8-8d5b6c3e9a10/edit',
+      '/d/0192d2f0-2f47-7c46-a1f8-8d5b6c3e9a10/header',
+      '/d/0192d2f0-2f47-7c46-a1f8-8d5b6c3e9a10/versions',
+      '/d/0192d2f0-2f47-7c46-a1f8-8d5b6c3e9a10/assets',
+      '/d/0192d2f0-2f47-7c46-a1f8-8d5b6c3e9a10/activity',
+      '/search?q=replication',
+      '/c/applications',
+      '/c/applications/checkout?path=prd',
+      '/new',
+      '/admin/collections',
+      '/nothing-here',
+      '/nothing/here/',
+    ]) {
+      const response = await app.request(path)
+      expect(response.status).toBe(200)
+      expect(await response.text()).toBe(ENTRY)
+    }
+  })
+
+  test('a file of the portal is sent with its type', async () => {
+    const script = await portal().request('/assets/app-7f3a9c.js')
+    expect(script.status).toBe(200)
+    expect(script.headers.get('Content-Type')).toBe('text/javascript;charset=utf-8')
+    expect(script.headers.get('Cache-Control')).toBe('no-cache')
+    expect(await script.text()).toBe('console.log("app")\n')
+    // The name of a file is decoded once, as a browser sends it.
+    const spaced = await portal().request('/with%20space.txt')
+    expect(spaced.status).toBe(200)
+    expect(await spaced.text()).toBe('spaced\n')
+    // The entry page under its own name.
+    expect(await (await portal().request('/index.html')).text()).toBe(ENTRY)
+  })
+
+  test('a file that is not there is the entry page, as a route is', async () => {
+    const response = await portal().request('/assets/missing-9a8b.js')
+    expect(response.status).toBe(200)
+    expect(response.headers.get('Content-Type')).toBe('text/html;charset=utf-8')
+    expect(await response.text()).toBe(ENTRY)
+  })
+
+  test('config.json carries the backend address, empty when the portal calls its own origin', async () => {
+    const own = await portal().request('/config.json')
+    expect(own.status).toBe(200)
+    expect(own.headers.get('Content-Type')).toBe('application/json; charset=utf-8')
+    expect(own.headers.get('Cache-Control')).toBe('no-cache')
+    // Small, and made from a setting: it is sent whole each time.
+    expect(own.headers.get('ETag')).toBeNull()
+    expect(await own.json()).toEqual({ apiBaseUrl: '' })
+
+    const elsewhere = await portal({ apiBaseUrl: 'https://api.example.com' }).request(
+      '/config.json',
+    )
+    expect(await elsewhere.json()).toEqual({ apiBaseUrl: 'https://api.example.com' })
+  })
+
+  test('config.json is made from the setting, and never read from the files of the build', async () => {
+    // The fixture has a config.json of its own, which names another backend.
+    const response = await portal({ apiBaseUrl: 'https://api.example.com' }).request('/config.json')
+    expect(await response.text()).not.toContain('stale.example')
+  })
+
+  test('HEAD answers the headers of the GET and no body', async () => {
+    const page = await portal().request('/', { method: 'HEAD' })
+    expect(page.status).toBe(200)
+    expect(page.headers.get('Content-Type')).toBe('text/html;charset=utf-8')
+    expect(page.headers.get('Content-Length')).toBe(String(Buffer.byteLength(ENTRY)))
+    expect(page.headers.get('ETag')).toBeTruthy()
+    expect(await page.text()).toBe('')
+    const config = await portal().request('/config.json', { method: 'HEAD' })
+    expect(config.status).toBe(200)
+    expect(config.headers.get('Content-Length')).toBe(
+      String(Buffer.byteLength('{"apiBaseUrl":""}')),
+    )
+    expect(await config.text()).toBe('')
+  })
+
+  test('a validator makes a second read cheap', async () => {
+    const app = portal()
+    const first = await app.request('/')
+    const etag = first.headers.get('ETag') ?? ''
+    expect(etag).toMatch(/^"[\da-f]+-[\da-f]+"$/)
+    const again = await app.request('/', { headers: { 'If-None-Match': etag } })
+    expect(again.status).toBe(304)
+    expect(again.headers.get('ETag')).toBe(etag)
+    expect(again.headers.get('Cache-Control')).toBe('no-cache')
+    expect(await again.text()).toBe('')
+    // The list may hold several, compared without regard to weakness, and `*` is any file (RFC 9110, 13.1.2).
+    for (const held of [`W/${etag}`, `"other", ${etag}`, '*']) {
+      expect((await app.request('/', { headers: { 'If-None-Match': held } })).status).toBe(304)
+    }
+    expect(
+      (await app.request('/', { method: 'HEAD', headers: { 'If-None-Match': etag } })).status,
+    ).toBe(304)
+    expect((await app.request('/', { headers: { 'If-None-Match': '"other"' } })).status).toBe(200)
+    // The validator of another file is not this one's.
+    const script = await app.request('/assets/app-7f3a9c.js', {
+      headers: { 'If-None-Match': etag },
+    })
+    expect(script.status).toBe(200)
+    expect(script.headers.get('ETag')).not.toBe(etag)
+  })
+
+  test('the validator follows the file', async () => {
+    const before = (await portal().request('/')).headers.get('ETag') ?? ''
+    const changed = `${ENTRY}<!-- changed -->\n`
+    writeFileSync(join(directory, 'index.html'), changed)
+    try {
+      const response = await portal().request('/', { headers: { 'If-None-Match': before } })
+      expect(response.status).toBe(200)
+      expect(response.headers.get('ETag')).not.toBe(before)
+      expect(await response.text()).toBe(changed)
+    } finally {
+      writeFileSync(join(directory, 'index.html'), ENTRY)
+    }
+  })
+
+  test('the paths of the API stay routes of the API', async () => {
+    const app = portal()
+    // A route of the API answers as it does with the portal off.
+    const refused = await app.request('/v1/whoami')
+    expect(refused.status).toBe(401)
+    expect(refused.headers.get('Content-Type')).toBe('application/problem+json')
+    const signedIn = await app.request('/v1/whoami', { headers: alice })
+    expect(signedIn.status).toBe(200)
+    expect(await signedIn.text()).toBe(
+      await (await createTestApp().app.request('/v1/whoami', { headers: alice })).text(),
+    )
+    // Under a path of the API, a route that does not exist is the API's 404, not the entry page.
+    await expectNoRoute(
+      await app.request('/v1/nothing-here', { headers: alice }),
+      '/v1/nothing-here',
+    )
+    // Also when the spelling was sent in a form that decodes to a path of the API.
+    await expectNoRoute(await app.request('/v1%2Fnothing-here'), '/v1%2Fnothing-here')
+    await expectNoRoute(await app.request('/docs/'), '/docs/')
+    await expectNoRoute(await app.request('/docs/anything'), '/docs/anything')
+    await expectNoRoute(await app.request('/healthz/x'), '/healthz/x')
+    await expectNoRoute(await app.request('/readyz/x'), '/readyz/x')
+    // `/mcp` is a route of R2, built by nothing yet: it stays the API's 404.
+    await expectNoRoute(await app.request('/mcp'), '/mcp')
+    await expectNoRoute(await app.request('/mcp/x'), '/mcp/x')
+    // And the routes that exist answer as the API.
+    const docs = await app.request('/docs')
+    expect(docs.status).toBe(200)
+    expect(docs.headers.get('Content-Type')).toContain('text/html')
+    expect(await docs.text()).not.toBe(ENTRY)
+    expect(await (await app.request('/healthz')).json()).toMatchObject({ status: 'ok' })
+    expect((await app.request('/readyz')).status).toBe(200)
+    expect((await app.request('/v1/openapi.json')).status).toBe(200)
+  })
+
+  test("a write is never the portal's: the API answers 404, as with the portal off", async () => {
+    const app = portal()
+    for (const [method, path] of [
+      ['POST', '/'],
+      ['POST', '/d/123'],
+      ['PUT', '/d/123'],
+      ['PATCH', '/config.json'],
+      ['DELETE', '/assets/app-7f3a9c.js'],
+    ] as const) {
+      await expectNoRoute(await app.request(path, { method, body: 'x' }), path)
+    }
+  })
+
+  test('nothing outside the files of the portal is sent', async () => {
+    const app = portal()
+    // A `..` written with an encoded slash reaches the handler as it was sent, and so does a
+    // doubled one: without the guard each names the file outside.
+    for (const path of [
+      '/../outside/secret.txt',
+      '/%2e%2e/outside/secret.txt',
+      '/..%2foutside%2fsecret.txt',
+      '/%2e%2e%2foutside%2fsecret.txt',
+      '/assets/..%2f..%2foutside%2fsecret.txt',
+      '/assets/%2e%2e%2f%2e%2e%2foutside%2fsecret.txt',
+      '/x/%2e%2e/%2e%2e/outside/secret.txt',
+      '/..%5coutside%5csecret.txt',
+      '/%252e%252e/outside/secret.txt',
+    ]) {
+      const response = await app.request(path)
+      expect(response.status).toBe(200)
+      const text = await response.text()
+      expect(text).toBe(ENTRY)
+      expect(text).not.toContain(OUTSIDE)
+    }
+  })
+
+  test('a path that cannot be the name of a file is the entry page', async () => {
+    // An encoding that is not valid, and a NUL byte, which Bun refuses in the path of a file.
+    for (const path of ['/%zz', '/a%00b', '/assets/%E0%A4%A']) {
+      const response = await portal().request(path)
+      expect(response.status).toBe(200)
+      expect(await response.text()).toBe(ENTRY)
+    }
+  })
+
+  test('a request on a socket is answered the same', async () => {
+    // `app.request` makes a `Request`, whose URL resolves a plain `..`. On a socket the request
+    // line arrives as the client wrote it.
+    const app = portal()
+    const server = Bun.serve({ port: 0, fetch: app.fetch })
+    const { port } = server
+    if (port === undefined) throw new Error('the server of the test opened no port')
+    const ask = (request: string) =>
+      new Promise<string>((done) => {
+        const socket = connect(port, '127.0.0.1', () => socket.write(request))
+        let received = ''
+        socket.on('data', (chunk) => (received += chunk.toString()))
+        socket.on('close', () => done(received))
+        socket.on('error', () => done(received))
+      })
+    const get = (target: string) =>
+      ask(`GET ${target} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n`)
+    try {
+      for (const target of [
+        '/assets/..%2f..%2foutside%2fsecret.txt',
+        '/..%2foutside%2fsecret.txt',
+        '/../outside/secret.txt',
+        '/%2e%2e/outside/secret.txt',
+        '/assets/../../outside/secret.txt',
+      ]) {
+        const answer = await get(target)
+        expect(answer).toContain('200 OK')
+        expect(answer).toContain(ENTRY.trim())
+        expect(answer).not.toContain(OUTSIDE)
+      }
+      const page = await get('/')
+      expect(page).toContain(ENTRY.trim())
+      expect(page.toLowerCase()).toContain(`content-length: ${Buffer.byteLength(ENTRY)}`)
+      expect(page).toMatch(/^X-Request-Id: [\da-f-]{36}/m)
+      expect(page).toContain('X-Content-Type-Options: nosniff')
+      // Bun gives no length to a body it must not send: the answer names it.
+      const head = await ask('HEAD / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n')
+      expect(head).toContain('200 OK')
+      expect(head.toLowerCase()).toContain(`content-length: ${Buffer.byteLength(ENTRY)}`)
+      expect(head.endsWith('\r\n\r\n')).toBe(true)
+      expect(head).not.toContain('Blueprint')
+    } finally {
+      server.stop(true)
+    }
+  })
+
+  test('the document of the API is the same as with the portal off', async () => {
+    const off = await (await createTestApp().app.request('/v1/openapi.json')).text()
+    const on = await (await portal().request('/v1/openapi.json')).text()
+    expect(on).toBe(off)
+  })
+})
+
+describe('loadPortalFiles', () => {
+  test('gives the directory of the files and the address of the backend', () => {
+    expect(loadPortalFiles('https://api.example.com', join(where, 'portal'))).toEqual({
+      directory,
+      apiBaseUrl: 'https://api.example.com',
+    })
+  })
+
+  test('names the switch when the portal has no entry page there', () => {
+    let thrown: unknown
+    try {
+      loadPortalFiles('', where)
+    } catch (error) {
+      thrown = error
+    }
+    expect(thrown).toBeInstanceOf(ConfigError)
+    expect((thrown as ConfigError).issues).toEqual([
+      { name: 'PORTAL_ENABLED', message: expect.stringContaining(where) },
+    ])
+    expect((thrown as ConfigError).message).toContain('PORTAL_ENABLED:')
+  })
+
+  test('looks for the files in web/dist, beside the sources of the API', () => {
+    expect(PORTAL_DIRECTORY).toBe(resolve(import.meta.dir, '..', '..', 'web', 'dist'))
+  })
+})

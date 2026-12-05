@@ -44,6 +44,7 @@ describe('parseConfig outside production', () => {
     expect(config.chat).toEqual({ provider: undefined, zhipuApiKey: undefined })
     expect(config.auth.basicUsers).toEqual([])
     expect(config.publicBaseUrl).toBe('http://localhost:3000')
+    expect(config.portal).toEqual({ enabled: false, apiBaseUrl: '' })
     expect(config.limits).toEqual({ documentBytes: 2 * 1024 * 1024, assetBytes: 25 * 1024 * 1024 })
     expect(config.retentionDeletedDays).toBe(30)
     expect(config.job).toEqual({ timeoutSeconds: 30, memoryLimitMb: 2048 })
@@ -69,6 +70,8 @@ describe('parseConfig outside production', () => {
       QUEUE_MAX_LAG_SECONDS: '5',
       LOG_LEVEL: 'debug',
       LOG_FORMAT: 'pretty',
+      PORTAL_ENABLED: 'true',
+      PORTAL_API_BASE_URL: 'https://api.example.com',
     })
     expect(config.role).toBe('api')
     expect(config.port).toBe(4000)
@@ -85,6 +88,14 @@ describe('parseConfig outside production', () => {
     expect(config.queueMaxLagSeconds).toBe(5)
     expect(config.logLevel).toBe('debug')
     expect(config.logFormat).toBe('pretty')
+    expect(config.portal).toEqual({ enabled: true, apiBaseUrl: 'https://api.example.com' })
+  })
+
+  test('the portal is off by default, and its address is read when it is given alone', () => {
+    expect(configOf({ PORTAL_API_BASE_URL: 'http://localhost:4000' }).portal).toEqual({
+      enabled: false,
+      apiBaseUrl: 'http://localhost:4000',
+    })
   })
 
   test('reads the worker role, which runs the queue and opens no port (R1.9)', () => {
@@ -98,9 +109,11 @@ describe('parseConfig outside production', () => {
   test('reads the usual spellings of true and false', () => {
     for (const value of ['false', '0', 'no', 'off']) {
       expect(configOf({ S3_REQUIRE_VERSIONING: value }).s3.requireVersioning).toBe(false)
+      expect(configOf({ PORTAL_ENABLED: value }).portal.enabled).toBe(false)
     }
     for (const value of ['true', '1', 'yes', 'on']) {
       expect(configOf({ S3_REQUIRE_VERSIONING: value }).s3.requireVersioning).toBe(true)
+      expect(configOf({ PORTAL_ENABLED: value }).portal.enabled).toBe(true)
     }
   })
 
@@ -192,6 +205,13 @@ describe('invalid configuration', () => {
 
   test('rejects a bucket name that S3 would reject', () => {
     expect(issuesOf({ S3_BUCKET: 'Blueprint Documents' })).toEqual(['S3_BUCKET'])
+  })
+
+  test('refuses a switch that is not spelled as a boolean, and a backend address that is not a URL', () => {
+    expect(issuesOf({ PORTAL_ENABLED: 'maybe' })).toEqual(['PORTAL_ENABLED'])
+    for (const address of ['api.example.com', 'ftp://api.example.com', 'postgres://x@y/z']) {
+      expect(issuesOf({ PORTAL_API_BASE_URL: address })).toEqual(['PORTAL_API_BASE_URL'])
+    }
   })
 
   test('reports a malformed human account', () => {

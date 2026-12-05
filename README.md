@@ -43,6 +43,14 @@ variables, and the account gets another password.
 `bun run compose:infra` starts only the database and the object store,
 and `bun run compose:down` removes the containers and keeps their volumes.
 
+The portal is switched on with `PORTAL_ENABLED=true bun run dev`: the command
+then also starts the portal's dev server on <http://localhost:5173>, which
+serves the files of `web/` as you edit them and forwards the paths of the API
+to the API's container; and the API itself answers the portal's entry page at
+`/`. `/v1`, `/docs`, `/mcp`, `/healthz` and `/readyz` stay the API's. Without
+the switch, `/` answers `404` and nothing of the portal runs. The portal is
+not built yet: the entry page says so.
+
 ## Documentation
 
 - [The developer guide](docs/guide/index.md) is for those who build on the API
@@ -92,6 +100,7 @@ src/
   config.ts        environment validated with Zod
   app.ts           middleware and routes
   routes/          HTTP adapters
+  portal/          what the API does for the portal: serves its files when PORTAL_ENABLED is on
   domain/          types, errors; auth/ with scopes, password hashes and tokens
   services/        auth/ (service clients and tokens), collection/ (collections),
                    document/ (documents), asset/ (assets), job/ (jobs),
@@ -102,13 +111,16 @@ src/
   storage/         database, blob store, readiness
   obs/             logging
 packages/schemas/  the header of a document found, validated and written (a workspace package)
-scripts/           bootstrap (bucket), migrate, download-model, hash-password, create-client, worker, seed, measure
+web/               the portal: an entry page that says it is not built yet, until P3
+scripts/           bootstrap (bucket), migrate, download-model, hash-password, create-client, worker, seed, measure;
+                   dev (what `bun run dev` runs), portal-dev (the portal's dev server for it)
 examples/publish/  the sample application of the guide (a typed client)
 drizzle/           migrations
 test/              unit, contract, integration
 docs/              requirements, architecture, portal design, plan and task list;
                    guide/ the developer guide; manual/ the user manual;
                    images/ the screenshots of this page
-Dockerfile         one image for every role
-compose.yaml       the stores without a profile; the migrations and the API under "app"
+Dockerfile         one image for every role, with the files of the portal
+compose.yaml       the stores without a profile; the migrations and the API under "app";
+                   the portal's dev server under "portal"
 ```

@@ -1,5 +1,5 @@
 import { createApp } from './app'
-import { type Config, ConfigError, loadConfig } from './config'
+import { ConfigError, loadConfig } from './config'
 import { createPasswordVerifier } from './domain/auth/accounts'
 import { parseStoredPassword } from './domain/auth/passwords'
 import { serverBodyLimit } from './domain/documents'
@@ -7,6 +7,7 @@ import { problemResponse, problems } from './domain/problems'
 import { createDeriveThread, type Derive } from './indexing/derive-thread'
 import { createWorker, type Worker, type WorkerSummary } from './indexing/worker'
 import { createLogger, type Logger } from './obs/logger'
+import { loadPortalFiles, type PortalFiles } from './portal/files'
 import { createAssetService } from './services/asset/service'
 import { createAuditService } from './services/audit/service'
 import { createAuthService } from './services/auth/service'
@@ -63,9 +64,10 @@ const ofProcess = globalThis as unknown as Record<symbol, ProcessState | undefin
 const state: ProcessState = ofProcess[STATE] ?? { live: undefined, handlers: false }
 ofProcess[STATE] = state
 
-function loadConfigOrExit(): Config {
+/** Reads what the start of the process needs, or stops it with every problem listed. */
+function orExit<T>(read: () => T): T {
   try {
-    return loadConfig()
+    return read()
   } catch (error) {
     if (error instanceof ConfigError) {
       console.error(error.message)
@@ -129,7 +131,7 @@ async function stopRunning(run: Running, deadline: number): Promise<void> {
 }
 
 async function main(): Promise<void> {
-  const config = loadConfigOrExit()
+  const config = orExit(() => loadConfig())
   const logger = createLogger(config)
 
   // The handlers of the process, once: a reload runs the entry again in the same process.
@@ -147,6 +149,14 @@ async function main(): Promise<void> {
     logger.info('stopping what the run before left: the sources changed')
     await stopRunning(before, performance.now() + STOP_GRACE_MS)
   }
+
+  // The portal's files are looked for at the start of a process that serves them: the switch on
+  // without the files is a configuration problem, as a variable that is missing is. The worker
+  // opens no port, so the switch is nothing to it (D-17).
+  const portal: PortalFiles | undefined =
+    config.portal.enabled && config.role !== 'worker'
+      ? orExit(() => loadPortalFiles(config.portal.apiBaseUrl))
+      : undefined
 
   const database = createDatabase(config.databaseUrl, logger)
   const verifyPassword = createPasswordVerifier(
@@ -218,6 +228,7 @@ async function main(): Promise<void> {
     documentBytes: config.limits.documentBytes,
     assetBytes: config.limits.assetBytes,
     publicBaseUrl: config.publicBaseUrl,
+    portal,
   })
 
   // The worker role opens no port: it has no request to answer, and it is alive while its process is.
