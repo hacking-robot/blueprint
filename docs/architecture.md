@@ -7,8 +7,8 @@ collection: applications/blueprint
 owners: [blueprint]
 authors: [david]
 created: 2026-11-29
-updated: 2026-12-04
-revision: 63
+updated: 2026-12-05
+revision: 64
 approved_by: david
 approved_at: 2026-11-29
 tags: [architecture, bun, docker, hono, mastra, postgres, s3, mcp, search, portal]
@@ -90,6 +90,7 @@ Blueprint stores, versions, indexes and searches R&D documents (mainly Markdown)
 | D-15 | Pino for logs; OpenTelemetry optional | Mastra server observability stack |
 | D-16 | One Docker image for the API and the indexer; Docker Compose with profiles for local development | Running on the host only; Kubernetes-in-Docker |
 | D-17 | Portal as a separate static application in the same repository, served by the API or hosted on its own | Pages rendered by the API service; a portal with a process of its own |
+| D-18 | The graph of documents: the links of bodies and the document references of headers, each a table of the PostgreSQL database, read from either end and to a bounded depth. No graph of code, and none of entities read by a model | A graph store; a graph of entities read by a model; building into Blueprint what Gortex and Graphify build |
 
 ### D-01 Runtime: Bun 1.4.5 as runtime and package manager
 
@@ -693,6 +694,50 @@ Rejected: pages rendered by the API service, which would put presentation into t
 - A request whose URL cannot be read is left to the API, which answers it as with the portal off: its 404 for a path of the portal, and its routes otherwise. Bun builds `request.url` from the `Host` header, and with a header that is not a host (`]`, `a b`, an empty one, `a/b`, `a@b`, `%zz`, `[`), with none at all on HTTP/1.0, or with an address of IPv6 and a zone (`[fe80::1%25eth0]:3000`, which the parser of Bun refuses), what it builds is a string that is not a URL: `http://]/`, or the request line alone. The router of the API reads the path of either without the parser of a URL, so the routes of the API answered as always; the middleware of the portal read it with `new URL` until the second review, which threw: a 500, and a line at `error` for each request. The dev server answers such a request 400 itself, with a line that says why, as Bun answers 400 to an HTTP/1.1 request without a `Host` header (RFC 9112, 3.2).
 - A 304 is logged at debug, as the probes are: there is one for every file a browser holds on every page it opens.
 
+### D-18 The graph of documents: links, the references of headers, and nothing read by a model
+
+**Decision (proposed on 2026-12-05 at the request of the product owner; a proposal until he has read it): the graph of Blueprint is the graph of its documents.** Its nodes are documents. Its edges are of two kinds, and each is read from what an author wrote: a link in the body of a Markdown document, a row of `document_links` since R1.8, and a document reference in a header, a row of `document_references` from R2.7 on. The relations of a document to collections are not edges of it: they stay in its header, and the filters of R2.5 read them (FR-L2). No model reads a text to find what it mentions, and no source code is parsed.
+
+**How the question came (2026-12-05).** The product owner asked whether Blueprint builds a knowledge graph of the documents it stores, and then whether it needs what Gortex and Graphify do. Read from the code that day: the links of bodies are extracted with their positions and resolved once, at indexing (section 6.4), and `GET /v1/documents/{id}/links` lists them; that is all. The two tools were read in their READMEs and not run (section 15):
+
+| | Gortex | Graphify |
+|---|---|---|
+| What it graphs | Code: functions, classes, call chains, HTTP routes and the contracts between services, across repositories | A codebase with its docs, PDFs, images and video |
+| How | Tree-sitter for 258 grammars, and compiler-grade resolution for sixteen languages and more. No model is needed to index | Tree-sitter for the code of about 40 languages, with no model; a model makes a "semantic pass" over docs and media, on a provider that may be Bedrock |
+| How it is asked | A CLI, MCP and a versioned HTTP API; a web UI that draws the graph | A CLI and MCP tools, among them `get_neighbors`, `affected` and `shortest_path`; every edge is tagged EXTRACTED or INFERRED |
+
+Neither is a thing to build into Blueprint: both graph code, and Blueprint holds documents. Three things are taken from them, and the rest is left.
+
+**The references of headers become rows (R2.7; FR-K7).** The module of the header asks the store, once, whether each document reference of a header names a live document (section 6.2, step 4), and returns a warning when it does not. The fields that hold one are listed in one place (`referencesOf` in `src/markdown/header/index.ts`): `related`, `supersedes`, `superseded_by`, and among the type blocks `architecture.decisions` alone. What a reference named is kept nowhere else, and `deriveFile` (R1.8) reads the body alone. So the ADRs an architecture rests on are checked on the day it is written and cannot be asked for afterwards: nothing answers which architectures cite an ADR, and the backlinks of R2.7, asked over `document_links.resolved_document_id` as every section of this document said until this one, would not have shown them. From R2.7 on:
+
+| What | Rule |
+|---|---|
+| The table | `document_references`: one row for each document reference of the effective header of the revision, with `field` (`related`, `supersedes`, `superseded_by`, `architecture.decisions`), `ord` from 1, `target` as written, `fragment` as a link keeps it, and `resolved_document_id`. Primary key `(document_id, field, ord)`. `resolved_document_id` references `documents` with `on delete set null`, and is indexed with the same column of `document_links` |
+| Why not rows of `document_links` | The rewriting on read (section 6.5) splices the bytes at the offsets of every live row of `document_links`, and a header must never be rewritten into URLs: it is the author's YAML, and FR-D4 lets the service rewrite the header block only for a change of the header. And `kind` of a link names a syntax of Markdown, which a field of a header is not |
+| Who writes it | The worker, in the transaction of `replaceDerived`, with the other three tables. The references are read from the effective header of the revision (`document_versions.header`), which a file that is not Markdown has too, by the function the header module uses on write, so that a field that comes to hold a document reference is checked and indexed together |
+| When it is resolved | As a link is (section 6.4; plan.md, decision 28): once, at the indexing of the document that holds it, by its id, by its path or by a path it had. FR-K5 recomputes the referrers of a document that is renamed, deleted or purged, over both tables |
+| Who reads it | The backlinks and the issues of R2.7, over both tables: a row whose `resolved_document_id` is null is the warning that FR-H8 asks for in the issues list, without a question to the store for each reference. And `GET /v1/documents/{id}/references` (R2.16). Every reader asks `revision = current_revision`, as for a link (FR-I4) |
+
+**The reads of a graph (R2.16; FR-K8 to FR-K10).** Four questions are asked of such a graph, and each is answered from the two tables:
+
+| Question | Read | Release |
+|---|---|---|
+| What does this document refer to? | `GET /v1/documents/{id}/links` for the links of its body, as built; `GET /v1/documents/{id}/references` for the references of its header, each with the document it names, if that one is live, or with none | R1.11; R2.16 |
+| What refers to this document? | `GET /v1/documents/{id}/backlinks`: a link or a document reference, the field of a reference, and where it stands | R2.7 |
+| What may a change to this document touch? | `GET /v1/documents/{id}/affected`: the documents that reach it through resolved links and references, to the depth asked for within a limit the service sets (three proposed), each with its distance and one chain to the document. A deleted document is not a step. The answer is one page of the size of a listing, with a cursor | R2.16 |
+| Which documents are one step from this one? | On MCP, `get_document_neighbours`: both directions and both kinds in one bounded answer, since a call of an agent is expensive and the two reads above are three calls. `list_backlinks`, which FR-M2 names, stays as the incoming half | R2.13 |
+
+`references` and `affected` need `docs:read`, as the other derived reads do, and carry the `ETag` of their document, as `/links` does (section 9.5). `references` is not paginated, as `/links` is not (plan.md, decision 39): a header is bounded at 64 KiB (prd.md, section 7.6). R2.16 is built after R2.7, which brings the rows and the index, and before R2.13, so that the MCP server builds the tools of FR-M2 once. Not measured, and to be measured in the slice on the seeded corpus of R1.14: `affected` is a recursive query over an indexed column, and costs what the number of documents referring to one makes; a document that half the corpus refers to fills a page at the first step.
+
+**The pairing with a graph of code (PD-27).** Nothing is built. An agent that has the MCP server of Blueprint (R2.13) and that of a code-intelligence tool reads the documents about a service and the code of it. What joins the two is in a header already: `links` of type `repo` names the repository a document is about, and `applications`, `infrastructure` and `initiatives` of a type block name the collections it belongs to (prd.md, sections 7.3 and 7.4). Whether an agent goes from one to the other is tried with the agent measurement (plan.md, section 8).
+
+**What is not built.**
+
+- A graph of the entities a document mentions, read from its text by a model, which is the pass Graphify makes over documents. It is Later (PD-27). In version 1 the header and the links carry what it would infer, and a document is written for them; an edge a model reads is never approved, in a store whose value is that a person approved a version; and in production it is a call on Bedrock for every revision (NFR-7), which the index lag of NFR-3 would carry. The decision is taken after the first agent measurement. If it is built: a table of its own, in which every edge says that a model read it and which model, as Graphify tags each edge EXTRACTED or INFERRED; the model in the index profile, so that a change of it forces a reindex (FR-I5, FR-S8); and never a step of `affected`.
+- A graph of code (prd.md, section 3). A code-intelligence tool stands beside Blueprint, as above.
+- The chain between two documents (FR-K11, Later). Of the three reads of Graphify that this decision looked at, it is the one for which no question of the users of this product was found.
+- A picture of the graph in the portal. Gortex draws its graph, and Graphify draws 5,000 nodes by default and an aggregated view beyond. At the 100,000 documents of NFR-1 a picture of the corpus says nothing. The Links screen (ui.md, section 6.8) shows the documents around one as lists, which is what the reads give it; plan.md, decision 50.
+
 ## 3. System context
 
 ```mermaid
@@ -768,6 +813,7 @@ erDiagram
     documents ||--o{ document_sections : current
     documents ||--o{ document_chunks : current
     documents ||--o{ document_links : current
+    documents ||--o{ document_references : current
     documents ||--o{ document_relations : current
     documents }o--|| index_profiles : indexed_with
     clients ||--o{ audit_events : acts
@@ -776,7 +822,7 @@ erDiagram
 
 ### 5.1 Application tables
 
-Derived tables (sections, chunks, links, relations) hold the revision that was indexed last and are replaced on every indexing, all the rows of a document in one transaction, under the lock of its row and only while that revision is the current one (section 6.3). A reader asks for the rows of the revision the document is at. The rows of the three tables of R1.8 exist only because the document does: their key to `documents` removes them with the document, which the purge of R2.10 needs, and the key from the target of a link sets it to none when the document it named is purged.
+Derived tables (sections, chunks, links, references, relations) hold the revision that was indexed last and are replaced on every indexing, all the rows of a document in one transaction, under the lock of its row and only while that revision is the current one (section 6.3). A reader asks for the rows of the revision the document is at. The rows of the three tables of R1.8 exist only because the document does: their key to `documents` removes them with the document, which the purge of R2.10 needs, and the key from the target of a link sets it to none when the document it named is purged.
 
 | Table | Key columns | Notes |
 |---|---|---|
@@ -787,7 +833,8 @@ Derived tables (sections, chunks, links, relations) hold the revision that was i
 | `document_sections` | `document_id`, `revision`, `ord`, `depth`, `heading_text`, `slug`, `start_offset`, `end_offset` | The outline (R1.8). One row a heading, in the order of the file; the offsets are bytes into the stored file, from the heading to the next heading of its level or above. Primary key `(document_id, ord)` |
 | `document_chunks` | `id`, `document_id`, `revision`, `ord`, `section_ord`, `heading_path`, `text`, `token_count`, `source`, `search_vector` | The chunks (R1.8). GIN on `search_vector`; the id, `<document id>:<revision>:<ord>`, is unique; primary key `(document_id, ord)`. The column is `revision`, as on the other two tables, where this table had `document_revision` |
 | `document_links` | `document_id`, `revision`, `ord`, `kind`, `raw_target`, `target`, `target_kind`, `fragment`, `resolved_document_id`, `resolved_asset_id`, `start_offset`, `end_offset`, `line`, `column` | The references (R1.8; `resolved_asset_id` added in R1.12). Offsets of the target in the stored bytes. Primary key `(document_id, ord)`. `resolved_document_id` has no index yet (R2.7 adds it for backlinks). `resolved_asset_id` carries a partial index (`where resolved_asset_id is not null`) and `on delete set null` |
-| `document_relations` | `document_id`, `revision`, `role`, `target_collection_id` | From type blocks |
+| `document_references` | `document_id`, `revision`, `field`, `ord`, `target`, `fragment`, `resolved_document_id` | The document references of the header of the revision (R2.7; D-18): one row for each value of `related`, `supersedes` and `superseded_by`, and of each document reference of a type block, as `architecture.decisions`. `field` names where it stands. Primary key `(document_id, field, ord)`. `resolved_document_id` references `documents` with `on delete set null`, and is indexed with the same column of `document_links`. Not built |
+| `document_relations` | `document_id`, `revision`, `role`, `target_collection_id` | From type blocks: the relations of a document to collections, for the filters of R2.5. Not edges of the document graph (D-18). Not built |
 | `assets` | `id` (UUIDv7), `document_id`, `name`, `content_type`, `current_version`, `sha256`, `size_bytes`, `deleted_at`, `created_at`, `updated_at` | `unique (document_id, name) where deleted_at is null` (`assets_live_name_key`); index on `document_id` (`assets_document_idx`). Built in R1.12 (`0008_assets.sql`) |
 | `asset_versions` | `asset_id`, `version`, `sha256`, `size_bytes`, `content_type`, `author`, `author_client_id`, `created_at` | PK `(asset_id, version)`; immutable. Built in R1.12 (`0008_assets.sql`) |
 | `blobs` | `sha256`, `size_bytes`, `media_type`, `ref_count` | Drives garbage collection. Not built: it comes with it (R2.10). Until then the versions of a document say which blobs it needs |
@@ -799,7 +846,7 @@ Derived tables (sections, chunks, links, relations) hold the revision that was i
 `documents.header` stores the authored header as validated, including the type block. Facet columns are promoted from it on write so that filters are ordinary indexed columns.
 Built in R1.4, with the migration `0003_documents.sql`: `documents`, `document_versions`, `document_aliases`, `jobs`, and the foreign key of `audit_events.document_id`. `index_status` is `pending` by default, so a document waits for the indexer from the moment it exists. The review of R1.4 added the index of `document_aliases.document_id`, with the migration `0004_document_aliases_document_index.sql`: every read of a document asks for its former paths by that column, and without the index the read scanned the whole table (section 14). R1.5 writes the later versions without a migration: a write that changes a document updates the columns it copies from its header, `current_revision`, `current_sha256`, `current_size_bytes`, `updated_at` and `index_status` (`pending`), and adds a row of `document_versions` with its change note, in the transaction of the write and under a lock on the row of the document (section 9.2). The list of the versions is served by the primary key. R1.6 needs no migration. A move that makes no version sets `path`, the `aliases` of `header` and `index_status` (`pending`); a move to another collection is a version, and its write sets `path` and `collection_id` too. A deletion sets `deleted_at`, and a restoring clears it and sets `path` when the document comes back elsewhere; both leave every other column as it was, except that the restoring writes into `header` the former paths the document still has. A former path is a row of `document_aliases`. The `aliases` of `header` are a copy that the document's own writes refresh: a path that another document takes meanwhile leaves the table without a write of the document that had it, so every answer reads the former paths from the table, in `aliases` and in the header alike, and nothing else reads the copy (section 9.2, the third table; found in the review of R1.6). The sixth migration, `0005_listing.sql` (R1.7), gives a document its milestone as a column, since a list filters on it and sorts by it (FR-L1, FR-L3) and it lived only in the header: the migration copies it from the header of every document that exists, and every write copies it with the other columns. The same migration adds the indexes of the listing, none partial, so that a caller who may delete reads the documents that are deleted through them too.
 
-The seventh migration, `0006_derived.sql` (R1.8), creates `document_sections`, `document_chunks` and `document_links`, with the GIN index on the search vector. It copies nothing: the documents that exist waited for the worker as every document did, with `index_status` at `pending`, until the worker of R1.9 indexed them. `document_relations` is not built: the relations of a document are a question on its header, and they come with the filters that read them (R2.5).
+The seventh migration, `0006_derived.sql` (R1.8), creates `document_sections`, `document_chunks` and `document_links`, with the GIN index on the search vector. It copies nothing: the documents that exist waited for the worker as every document did, with `index_status` at `pending`, until the worker of R1.9 indexed them. `document_relations` is not built: the relations of a document are a question on its header, and they come with the filters that read them (R2.5). `document_references` (D-18) comes with R2.7, in a migration of its own.
 
 The eighth migration, `0007_jobs.sql` (R1.9), gives a job `created_at` and `finished_at`, and the jobs of one document their index. The jobs that existed had never been taken, since no worker existed before, so the migration sets the time each was queued to the time it was due, which is the same moment. In the database of the local stack it gave 147 jobs their time, and the worker then took them.
 
@@ -912,6 +959,8 @@ The outline and the references are read from the syntax tree (D-04), and the tex
 
 `listSections`, `listLinks` and `listChunks` read the rows of a document back, in the order of the file.
 
+**The references of the header are not rows yet (D-18).** `deriveFile` reads the body alone, and the header is indexed from the columns of the document. A document reference of the header (`related`, `supersedes`, `superseded_by`, `architecture.decisions`) is asked for once, on write, and only to warn when no live document has it (section 6.2, step 4): the document it named is kept nowhere. R2.7 makes each one a row of `document_references`, written in the transaction of `replaceDerived`.
+
 The rules, fixed where prd.md is silent (2026-11-30; the product owner has not read them; plan.md, decisions 25 to 28):
 
 | What | Rule |
@@ -951,6 +1000,8 @@ When a live asset is uploaded, renamed, deleted or restored on an already-indexe
 The target is looked up once, at the indexing of the document that holds it, and the answer is kept in the row. The ids and the paths are asked for in batches of a thousand, as the rows are written: a document may name more targets than the 65,535 parameters a statement takes, and 66,000 links to as many paths are a file of 1 MiB (the second review of R1.8). A document created after that is not found by a link written before it until the referrer is indexed again, and a target that is deleted is not resolved when the link is indexed (the row of a link that was indexed before the deletion still names the document, and a reader asks whether it is live). Recomputing the referrers of a changed document is FR-K5, in R2.7. How a link was found is not kept: it is read from the document afterwards, its id, its path or a path it no longer has (plan.md, decision 28).
 
 A `#fragment` is kept in `fragment`, as the parser reads it, and checked against the anchors of the target's outline when there are issues (R2.7).
+
+**A document reference of a header (D-18).** It names a document as a link does: by its id, by an absolute path or by a path relative to the document that holds it. On write, the module of the header asks only whether a live document has it (section 6.2, step 4). From R2.7 on it is a row of `document_references`, resolved by the rules above at the indexing of the document that holds it. It is never rewritten on read: the header is the author's YAML, and the rewriting of section 6.5 reads `document_links` alone.
 
 ### 6.5 Link rewriting on read
 
@@ -1026,13 +1077,14 @@ Bun.serve({ port, fetch: app.fetch, maxRequestBodySize: MAX_BODY })
 | Tool | `search_documents` | `search` | R2 |
 | Tool | `get_document_outline` | `docs:read` | R2 |
 | Tool | `list_backlinks`, `get_document_issues` | `docs:read` | R2 |
+| Tool | `get_document_neighbours`, `get_affected_documents` (D-18) | `docs:read` | R2 |
 | Tool | `create_document` | `docs:write` | R3 |
 | Tool | `update_document_content`, `update_document_header` | `docs:write` | R3 |
 | Tool | `delete_document` | `docs:delete` | R3 |
 | Resource | `blueprint://documents/{id}` and `…/versions/{n}` | `docs:read` | R2 |
 | Resource template | `blueprint://collections/{kind}/{slug}` | `docs:read` | R2 |
 
-Tools are thin wrappers over the service layer and declare `outputSchema`, so clients receive `structuredContent` in addition to text; with the schema declared, the SDK answers both. Responses are capped (default 20,000 characters) and truncate with a pointer to the continuation. Each tool checks the caller's scopes before it runs and refuses otherwise.
+Tools are thin wrappers over the service layer and declare `outputSchema`, so clients receive `structuredContent` in addition to text; with the schema declared, the SDK answers both. Responses are capped (default 20,000 characters) and truncate with a pointer to the continuation. Each tool checks the caller's scopes before it runs and refuses otherwise. `get_document_neighbours` answers in one call the documents one step from a document, in both directions and over the links of bodies and the references of headers; `list_backlinks` is its incoming half, kept as FR-M2 names it. `get_affected_documents` answers the documents that reach one, to a bounded depth (D-18).
 
 **`tools/list` differs per caller.** That was open until revision 17, when it was settled by the server per request: the factory receives the caller's scopes and registers only what they allow. In the scratch run a reader is shown three tools and a writer four, and a reader's call of a write tool is answered `Tool create_document not found`.
 
@@ -1055,7 +1107,7 @@ MCP clients are service principals, so they can never approve. `update_document_
 | Collections | `GET/POST /v1/collections`, `GET/PATCH/DELETE /v1/collections/{kind}/{slug}` |
 | Documents | `GET/POST /v1/documents`, `GET /v1/documents/folders`, `GET /v1/documents/facets`, `GET/PATCH/DELETE /v1/documents/{id}`, `GET/PUT /v1/documents/{id}/content`, `POST /v1/documents/{id}/restore`, `GET /v1/resolve` |
 | Versions | `GET /v1/documents/{id}/versions`, `GET /v1/documents/{id}/versions/{n}`, `GET …/versions/{n}/content`, `GET …/versions/{n}/diff?against={m}`, `POST /v1/documents/{id}/revert` |
-| Derived data | `GET /v1/documents/{id}/outline`, `…/links`, `…/backlinks`, `…/issues` |
+| Derived data | `GET /v1/documents/{id}/outline`, `…/links`, `…/references`, `…/backlinks`, `…/issues`, `…/affected` |
 | Assets | `GET/POST /v1/documents/{id}/assets`, `GET/PATCH/DELETE /v1/documents/{id}/assets/{name}`, `GET …/assets/{name}/versions`, `GET …/assets/{name}/versions/{n}`, `POST /v1/assets/{id}/restore` |
 | Search | `GET /v1/search` |
 | Templates | `GET /v1/templates/{type}` |
@@ -1528,7 +1580,7 @@ The portal is built against the same releases; its screens per release are liste
 |---|---|
 | R0 | Service skeleton on Bun, configuration, Dockerfile and Compose profiles, image build in CI, migrations, health checks, OpenAPI scaffold, **S3 contract test** (put, conditional put, streaming get, checksums, presigned URLs, versioning). Built on 2026-11-29 and pushed as `77c8abd`; the CI workflow was green on its first run on GitHub |
 | R1 | Collections, documents, header validation and stamping, versions, assets (with their versions, soft delete and restore), the queue and the indexer (sections, references, keyword rows), listing and the listing of folders, link rewriting, service tokens and audit, Basic authentication for human users and human-only approval; the portal's two settings and its serving by the API (D-17). Service tokens, human accounts, scopes and audit events are built (R1.1, 2026-11-29), and so is the header module, with its validation and stamping (R1.2, 2026-11-29), the home of the documentation with its checks (R1.D1, 2026-11-29), collections, with the check of the collections a header names (R1.3, 2026-11-29; section 9.1), documents, created, read and resolved, with the limit of a request body (R1.4, 2026-11-29; section 9.2), and the writes on a document that exists with its versions: replacing its content under `If-Match`, a change of the header without the file, the versions listed and read, a revert, and the refusal of an approval by a service client (R1.5, 2026-11-29; section 9.2), and moving and renaming a document, with every former path still resolving to it, deleting it and bringing it back (R1.6, 2026-11-29; section 9.2), and the listing of documents, with its filters, its order, its pages and its cursor, and the folders of a collection one level at a time (R1.7, 2026-11-30; section 9.2), and the Markdown pipeline, which gives the indexer the outline, the references and the chunks of a revision with their search vectors, and the three tables that hold them (R1.8, 2026-11-30; sections 5.1, 6.3 and D-10) The queue and the worker that indexes documents are built (R1.9, 2026-11-30), with the three operations on jobs for administrators, the queue as a dependency of `/readyz`, and the eighth migration. Keyword search (R1.10), link rewriting on read (R1.11) and assets (R1.12) are built, and templates with the query of the audit log (R1.13, 2026-12-01; sections 9.7 and 9.8), with the ninth and the tenth migration |
-| R2 | Embeddings (Bedrock in production, local in development) and the vector index, semantic and hybrid search, backlinks and issues, facets, reindex, blob garbage collection, MCP read tools and resources, metrics; static hosting of the portal and cross-origin calls (`PORTAL_ORIGINS`) |
+| R2 | Embeddings (Bedrock in production, local in development) and the vector index, semantic and hybrid search, backlinks and issues over the links of bodies and the references of headers, the reads of the document graph (D-18), facets, reindex, blob garbage collection, MCP read tools and resources, metrics; static hosting of the portal and cross-origin calls (`PORTAL_ORIGINS`) |
 | R3 | MCP write tools, bulk import, presigned URLs, idempotent create, batch upsert, change subscriptions, search evaluation |
 
 ### 12.6 The documentation, and how it is kept true
@@ -1605,6 +1657,7 @@ At 13 sections per second, 100,000 sections take about two hours per indexer pro
 | A file written to keep the indexer busy | The parser takes a time that grows with the square of the length of some shapes: 40,000 brackets followed by their closers take 7.8 s, 100,000 more than a minute, and 300,000 wiki links or 400,000 unclosed links 33 to 35 s, in the parser alone (D-04). Nothing in Blueprint can interrupt it from its own thread. Each part of the pipeline of its own was made linear and is held so by tests and by a fuzz (section 14). Since R1.9 the file is parsed in a thread of its own, which the worker's thread ends when the job passes `JOB_TIMEOUT_SECONDS`, 30 s by default: checked against real stores, 200,000 pairs of brackets, which take more than four minutes in the parser, are dead after five attempts of half a second, in 3.5 s (D-11). The read of the file is bounded by the same limit since the review of R1.9: before it, a store that took the connection and never answering held the worker on one job for as long as its lease was renewed, and the worker could not be stopped cleanly. What is not bounded: a fault in the engine itself on such a file would take the process down, and the job waits for its lease and is tried again; none was seen |
 | The tokenizer of the chunker reads a run of letters in a time that grows with the square of its length | A run of more than 16 characters is counted in pieces of 16 (D-10), in a time that grows with the length. Before that: 20,000 letters of one kind took 13 s, and 200 emoji 15 ms (section 14) |
 | A link is resolved when its document is indexed, and not afterwards | A document created later is not found by a link written before it until the referrer is indexed again; FR-K5 (R2.7) recomputes the referrers of a changed document. A target that is deleted is not resolved when the link is indexed, and the purge of a target sets the link to none (section 6.4; plan.md, decision 28) |
+| A read over the document graph walks more of it than it should | The depth is bounded, an answer is one page with a cursor, a deleted document is not a step of a chain, and the cost is measured on the seeded corpus before R2.16 is done (D-18) |
 | The memory the parser takes on a file built to be hostile | 2.8 GB resident for a 1.2 MB file of 150,000 links and 3.8 GB for 2 MB of 100,000 rows of a table, in a process without a limit on memory (section 14). Since R1.9 a job is ended when it takes more than `JOB_MEMORY_LIMIT_MB`, 2,048 by default, read in the memory of the process while it runs and in the heap of its own thread once its file is read (D-11): 100,000 headings are dead after five attempts under a limit of 256 MB. Nothing in Bun caps the heap of a thread (`Worker` has no `resourceLimits`), and the reading in the process can be late by what the parser allocates between two looks, 25 ms, and blind to memory the job reuses, which the reading in the thread covers once the job is done. The backstop is the limit of the worker's container, which the deployment sets: none of the services of the Compose file has one |
 | A worker and the API in one process, under the hot reload | `ROLE=all` is the default, and the Compose file starts the API with `bun --hot`, which runs the entry again in the same process at every edit. The entry stops the worker, the server and the connection pool of the run before it starts its own, and registers the handler of unhandled rejections once, while each run adds one handler of each signal, which does nothing once its run has stopped (section 4). Seen in the container before that was built: three workers after two edits, none stopped; after it: five started, four stopped. A production start is never under `--hot` |
 | Done jobs are never deleted | Every job stays in the table with its `finished_at`: about 300 bytes a job, and a few for every version of a document. The claims and the lag read their index and never scan the table; the list by state reads its index and sorts what it finds. A purge of the jobs that are done comes with the reindex of R2.9 or the garbage collection of R2.10, which decide how long a job is kept |
@@ -1877,3 +1930,4 @@ At 13 sections per second, 100,000 sections take about two hours per indexer pro
 - GLM Coding Plan: <https://docs.z.ai/devpack/overview>; Mastra's embedding providers: <https://mastra.ai/models/embeddings>
 - AWS SDK for JavaScript S3 checksums: <https://docs.aws.amazon.com/sdk-for-javascript/v3/developer-guide/s3-checksums.html>; conditional writes: <https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html>; versioning: <https://docs.aws.amazon.com/AmazonS3/latest/userguide/Versioning.html>
 - remark: <https://github.com/remarkjs/remark>; `yaml`: <https://github.com/eemeli/yaml>
+- Gortex: <https://github.com/zzet/gortex>; Graphify: <https://github.com/Graphify-Labs/graphify>. Their READMEs, read on 2026-12-05 for D-18; neither was run

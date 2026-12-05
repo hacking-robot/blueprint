@@ -7,8 +7,8 @@ collection: applications/blueprint
 owners: [blueprint]
 authors: [david]
 created: 2026-11-29
-updated: 2026-11-29
-revision: 12
+updated: 2026-12-05
+revision: 13
 approved_by: david
 approved_at: 2026-11-29
 tags: [prd, blueprint, rest, mcp, search, markdown, portal, documentation]
@@ -35,7 +35,7 @@ Blueprint is one product in two parts: an API, a REST service with an MCP endpoi
 
 Every file in the store is either a **document** or an **asset**. Documents carry a **validated metadata header** that captures the PRD and architecture information needed to list and filter the corpus by initiative, application and infrastructure context. Assets are files attached to a document, such as an image referenced from Markdown.
 
-Documents are searchable by keyword and by meaning. PostgreSQL holds metadata, versions, the full-text index and vectors; S3-compatible object storage holds file content.
+Documents are searchable by keyword and by meaning. PostgreSQL holds metadata, versions, the full-text index and vectors; S3-compatible object storage holds file content. The references between documents, links in their bodies and document references in their headers, are kept as a graph that is read from either end.
 
 The portal can be served by the API, on the same server, or hosted on its own as static files, for example in an S3 bucket behind CloudFront. A second setting tells a portal hosted elsewhere where the API is. The portal's requirements are in section 8.14; its design is in [ui.md](ui.md).
 
@@ -69,6 +69,7 @@ Confirmed by the product owner on 2026-11-29: the corpus is English-only in v1, 
 - G8. **Runs locally with open components** and deploys on managed PostgreSQL and S3 without code changes.
 - G9. **Two parts that run apart.** The API is complete on its own. The portal is switched on by a setting, can point at an API running elsewhere, and can be hosted as static files.
 - G10. **A document for each user.** People learn the portal from a manual, developers integrate from a guide, and every operation is in a reference that cannot fall behind the code.
+- G11. **The graph of documents.** Every reference between two documents, a link in a body or a document reference in a header, is kept with the document it names, can be read from either end, and shows which documents a change touches.
 
 ### Non-goals
 
@@ -79,6 +80,7 @@ Confirmed by the product owner on 2026-11-29: the corpus is English-only in v1, 
 - Multi-tenant SaaS. One organisation per deployment.
 - Answer generation ("chat with your docs"). The service retrieves documents; generation happens in the client.
 - Evaluating content. No MDX/JSX execution, no HTML sanitising, no fetching of external links.
+- A graph of code. Blueprint holds documents, not source. Call chains and contracts between services are read from repositories by a code-intelligence tool, which an agent can use beside Blueprint, each through its own MCP server. A document names its repository in `links` (section 7.3).
 
 ## 4. Users and roles
 
@@ -116,6 +118,7 @@ Confirmed by the product owner on 2026-11-29: the corpus is English-only in v1, 
 | UC-16 | Reindex after an embedding model change; monitor indexing lag | Operator | R2 |
 | UC-17 | Integrate Blueprint into an application, a pipeline or an agent, working from the developer guide and the API reference | Developer | R1 |
 | UC-18 | Learn the portal from its user manual | Author, reviewer, operator | R1 |
+| UC-19 | From one document, see the documents it refers to and those that refer to it, by a link or by a header reference, and which documents a change to it touches | Author, agent | R2 |
 
 ## 6. Core concepts
 
@@ -128,6 +131,7 @@ Confirmed by the product owner on 2026-11-29: the corpus is English-only in v1, 
 | **Version** | An immutable snapshot of a document's bytes and header, created by every write. | Numbered from 1, never overwritten |
 | **Asset** | A file attached to a document (image, diagram, PDF…), addressed by name inside the document. | Name unique per document; replaceable, versioned |
 | **Section / chunk** | A heading-delimited part of a Markdown document, used for search and retrieval. | Derived data; rebuilt on every version |
+| **Document graph** | The documents of the store and the references between them: links in the bodies of Markdown documents and document references in the headers. The relations of a document to collections are not part of it: they are read from its header and filtered in listing (FR-L2). | Derived data; rebuilt on every version; only the current version is read |
 | **Index profile** | The embedding model and chunking settings used to build the vector index. | Changing it requires a full reindex |
 
 Two rules follow from this model:
@@ -471,6 +475,13 @@ Priorities: **R1** Store, **R2** Retrieve, **R3** Connect (together they form v1
 | FR-K4 | Report issues: broken document links, missing assets, unknown anchors, raw HTML, header warnings | R2 |
 | FR-K5 | Recompute referrers' issues after a document or asset is deleted or renamed | R2 |
 | FR-K6 | Accept a document id, an absolute path or a relative path as a link target | R1 |
+| FR-K7 | Keep every document reference of a header (`related`, `supersedes`, `superseded_by` and the document references of type blocks, today `architecture.decisions`) with the document it resolves to, as a link is kept, naming the field it stands in. Read it with the links: among the backlinks of the document it names (FR-K3), and among the issues of the document that holds it when it names none (FR-H8, FR-K4) | R2 |
+| FR-K8 | List the document references of a document's header, each with the document it names or that it names none | R2 |
+| FR-K9 | For an agent, read in one call the documents one step from a document: those it refers to and those that refer to it, by a link or by a document reference, each edge saying its kind, the field of a document reference and where it stands | R2 |
+| FR-K10 | Read the documents a change to one may touch: those that reach it through links and document references, to a depth the caller asks for within a limit the service sets, each with its distance and one chain that reaches it | R2 |
+| FR-K11 | Read the shortest chain of links and document references between two documents | Later |
+
+FR-K7 to FR-K11 were added on 2026-12-05 at the request of the product owner, after he asked whether Blueprint builds a knowledge graph of its documents and whether it needs what Gortex and Graphify do (PD-26, PD-27; architecture.md, D-18). They are a proposal until he has read them. Until FR-K7 is built, a document reference of a header is checked on write and kept nowhere else, so the backlinks of FR-K3 would show the links of bodies alone. Not asked for anywhere: a graph of the entities a document mentions, read from its text by a model (section 12), and a picture of the graph in the portal (ui.md, section 6.8).
 
 ### 8.9 Indexing
 
@@ -487,7 +498,7 @@ Priorities: **R1** Store, **R2** Retrieve, **R3** Connect (together they form v1
 | ID | Requirement | Priority |
 |---|---|---|
 | FR-M1 | Serve MCP at `/mcp` over Streamable HTTP, stateless, for current 2025 protocol revisions and the 2026-07-28 revision | R2 |
-| FR-M2 | Read tools: `list_documents`, `get_document`, `search_documents`, `get_document_outline`, `list_backlinks`, `get_document_issues` | R2 |
+| FR-M2 | Read tools: `list_documents`, `get_document`, `search_documents`, `get_document_outline`, `list_backlinks`, `get_document_issues`, `get_document_neighbours`, `get_affected_documents` (the last two since 2026-12-05: FR-K9, FR-K10) | R2 |
 | FR-M3 | Write tools: `create_document`, `update_document_content`, `update_document_header`, `delete_document` | R3 |
 | FR-M4 | Resources: current and versioned document content; collection listings through resource templates | R2 |
 | FR-M5 | Tools enforce the caller's scopes. Write tools are unavailable to read-only clients | R2 |
@@ -563,7 +574,7 @@ Where the manual and the guide are read, on GitHub or as a site built from them,
 | Collections | `GET/POST /v1/collections`, `GET/PATCH/DELETE /v1/collections/{kind}/{slug}` |
 | Documents | `GET/POST /v1/documents`, `GET /v1/documents/folders`, `GET /v1/documents/facets`, `GET/PATCH/DELETE /v1/documents/{id}`, `GET/PUT /v1/documents/{id}/content`, `POST /v1/documents/{id}/restore`, `GET /v1/resolve` |
 | Versions | `GET /v1/documents/{id}/versions`, `GET /v1/documents/{id}/versions/{n}`, `GET …/versions/{n}/content`, `GET …/versions/{n}/diff?against={m}`, `POST /v1/documents/{id}/revert` |
-| Derived data | `GET /v1/documents/{id}/outline`, `…/links`, `…/backlinks`, `…/issues` |
+| Derived data | `GET /v1/documents/{id}/outline`, `…/links`, `…/references`, `…/backlinks`, `…/issues`, `…/affected` |
 | Assets | `GET/POST /v1/documents/{id}/assets`, `GET/PATCH/DELETE /v1/documents/{id}/assets/{name}`, `GET …/assets/{name}/versions`, `GET …/assets/{name}/versions/{n}`, `POST /v1/assets/{id}/restore` |
 | Search | `GET /v1/search` |
 | Templates | `GET /v1/templates/{type}` |
@@ -607,9 +618,9 @@ Where the manual and the guide are read, on GitHub or as a site built from them,
 |---|---|---|
 | **R0** | Walking skeleton | Service skeleton on Bun, configuration, container image and Compose stack, migrations, health checks, OpenAPI scaffold |
 | **R1** | Store | Collections, documents and versions, header validation and stamping, assets, listing, the indexing queue, keyword search, link extraction and rewriting on read, service tokens and audit, Basic authentication for human users and human-only approval, templates, and the first version of the user manual, the developer guide and the API reference |
-| **R2** | Retrieve | Semantic and hybrid search, outline and sections, backlinks and issues, facets, indexing metrics, reindex, blob garbage collection, MCP read tools and resources, with the pages of the user manual and of the developer guide for what it adds |
+| **R2** | Retrieve | Semantic and hybrid search, outline and sections, the document graph (backlinks and issues over the links of bodies and the references of headers, the references of a header, the documents one step from one and those a change to one touches), facets, indexing metrics, reindex, blob garbage collection, MCP read tools and resources, with the pages of the user manual and of the developer guide for what it adds |
 | **R3** | Connect | MCP write tools, bulk import, presigned URLs, idempotent create, batch upsert, change subscriptions, search evaluation, with the three documents complete for v1 |
-| **Later** | | OpenID Connect sign-in, access control by classification, PDF and Office text extraction, reranking, configurable approval workflows, git export |
+| **Later** | | OpenID Connect sign-in, access control by classification, PDF and Office text extraction, reranking, configurable approval workflows, git export, the shortest chain between two documents (FR-K11), a graph of the entities documents mention read by a model (decided after the agent measurement; PD-27) |
 
 The portal ([ui.md](ui.md)) is built against these releases, and its screens per release are listed there. Its two settings and its serving by the API land in R1; hosting it as static files, with the API accepting its calls from another origin, lands in R2.
 
@@ -632,6 +643,7 @@ The documentation ([section 8.15](#815-documentation)) is written with each rele
 | Agents treat retrieved content as instructions | Tool descriptions and response metadata flag content as untrusted |
 | A portal hosted on another server | The API answers only the origins listed for it, and the portal sends the credentials itself, never in cookies (architecture.md, section 10) |
 | The documentation falls behind the product | The reference is generated from the code, the examples of the guide are sent by the tests, and a slice changes its pages in the same change as the code (section 8.15) |
+| A question over the document graph walks more of it than it should | The depth is bounded, an answer is one page with a cursor, and the cost is measured on the seeded corpus before R2.16 is done (architecture.md, D-18) |
 
 ### Decisions confirmed on 2026-11-29
 
@@ -677,6 +689,9 @@ Three are open about the documentation (plan.md, section 10): where the user man
 | Frontmatter | A YAML block between `---` lines at the top of a Markdown file |
 | RRF | Reciprocal Rank Fusion, a way to combine two ranked lists |
 | Section | The text under one heading, down to the next heading of the same or higher level |
+| Link | A reference written in the body of a Markdown document: a link, an image, a reference definition, an autolink, a wiki link, or the `src` or `href` of raw HTML (FR-K2). Kept with its position and the document it resolves to |
+| Document reference | A value of the header that names another document by its id, its absolute path or a path relative to the document (section 7.3): in `related`, `supersedes`, `superseded_by` or `architecture.decisions` |
+| Document graph | The documents of the store and the links and document references between them (section 6, section 8.8) |
 | API | The REST and MCP service of Blueprint. Called **Blueprint API** when it must be told apart from the portal |
 | Portal | The browser application of Blueprint for people, described in ui.md. Earlier documents called it the web interface |
 | User manual | The document that teaches people to use the portal (section 8.15) |
@@ -712,6 +727,8 @@ Three are open about the documentation (plan.md, section 10): where the user man
 | PD-23 | The portal runs in S3 behind CloudFront or in a container on a server. Locally everything runs in containers and `bun run dev` starts backend and frontend as the settings say (confirmed 2026-11-29) | The API on the host in development; a portal that only runs one way |
 | PD-24 | The API lists the folders of a collection itself, one level at a time (FR-L7) | The portal pages through every document of the collection to build the folder tree |
 | PD-25 | Three documents, one for each kind of user: a user manual for the portal, a developer guide, and an API reference generated from the code (requested 2026-11-29). The first two are Markdown in the repository, which is proposed | An API reference alone; documentation written after v1; the manual stored in Blueprint itself, which nobody can read before the product runs |
+| PD-26 | The graph of Blueprint is the graph of its documents: the links of bodies and the document references of headers, each kept with the document it names and read from either end, and the documents a change touches read from it (FR-K7 to FR-K10; added 2026-12-05) | The links of bodies alone, with the references of headers checked on write and kept nowhere; a graph of entities read from the text by a model |
+| PD-27 | No graph of code: Blueprint holds documents, and a code-intelligence tool stands beside it for an agent. A graph of the entities documents mention, read by a model, is Later and is decided after the first agent measurement (added 2026-12-05) | Building into Blueprint what Gortex and Graphify build |
 
 ## Appendix B. Research sources
 
@@ -739,3 +756,8 @@ Three are open about the documentation (plan.md, section 10): where the user man
 - Kubernetes labels: <https://kubernetes.io/docs/concepts/overview/working-with-objects/labels/>
 - Microsoft Learn metadata: <https://learn.microsoft.com/en-us/contribute/content/metadata>
 - RFC 9562 (UUID, including UUIDv7): <https://www.rfc-editor.org/rfc/rfc9562>
+
+**Graph tools**
+
+- Gortex, a code-intelligence engine: <https://github.com/zzet/gortex> (its README, read on 2026-12-05 for PD-26 and PD-27; not run)
+- Graphify, which maps a codebase and its documents into a knowledge graph: <https://github.com/Graphify-Labs/graphify> (its README, read the same day; not run)
