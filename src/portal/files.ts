@@ -76,6 +76,11 @@ export function isPortalRequest(request: Request): boolean {
  * encoded slash reaches a handler as it was sent, and nothing outside the
  * directory is sent. A link inside the directory is followed as any file is:
  * the directory is what the image built, or the checkout of the developer.
+ *
+ * The `config.json` of the directory is never one of its files: the API makes
+ * that answer from its setting, under the one path that asks for it
+ * (`answerTo`). Any other spelling that would name the same file
+ * (`/config.json/`, `//config.json`, `/%2fconfig.json`) is the entry page.
  */
 async function fileOf(portal: PortalFiles, path: string | undefined): Promise<BunFile> {
   // Resolved here as well, so that the directory is compared as a path is, however it was written.
@@ -84,7 +89,16 @@ async function fileOf(portal: PortalFiles, path: string | undefined): Promise<Bu
   if (path === undefined) return entry
   const target = resolve(root, `.${path}`)
   if (!target.startsWith(`${root}${sep}`)) return entry
-  const file = Bun.file(target)
+  // Without regard to case, as a file system may find the file under another.
+  if (target.toLowerCase() === join(root, 'config.json').toLowerCase()) return entry
+  let file: BunFile
+  try {
+    file = Bun.file(target)
+  } catch {
+    // A path the system cannot open is not the name of a file. `Bun.file` throws for one longer
+    // than it takes (1,024 bytes on macOS, 4,096 on Linux), and the answer was a 500.
+    return entry
+  }
   return (await file.exists()) ? file : entry
 }
 

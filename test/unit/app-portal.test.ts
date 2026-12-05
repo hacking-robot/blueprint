@@ -91,7 +91,12 @@ describe('the portal switched off', () => {
     const { app } = createTestApp()
     await expectNoRoute(await app.request('/config.json'), '/config.json')
     await expectNoRoute(await app.request('/d/123'), '/d/123')
-    expect(app.routes.some((route) => route.handler.name === 'portalMiddleware')).toBe(false)
+    // The switch adds one registration, a middleware on every path, last of all. It is counted, not
+    // named: its handler has no name, and a test that looked for one by name could not fail.
+    const shape = (routes: typeof app.routes) => routes.map(({ method, path }) => [method, path])
+    const switchedOn = shape(portal().routes)
+    expect(switchedOn.slice(0, -1)).toEqual(shape(app.routes))
+    expect(switchedOn.at(-1)).toEqual(['ALL', '/*'])
   })
 })
 
@@ -171,6 +176,42 @@ describe('the portal switched on', () => {
     // The fixture has a config.json of its own, which names another backend.
     const response = await portal({ apiBaseUrl: 'https://api.example.com' }).request('/config.json')
     expect(await response.text()).not.toContain('stale.example')
+  })
+
+  test('the config.json of the directory is not sent under another spelling that names it', async () => {
+    // Each of these names the config.json of the fixture, once resolved, and that file says another
+    // backend. They were served as they were, with that address (the review of P2). The URL parser
+    // folds a `%2e%2e` into the path, so `/x/%2e%2e/config.json` is the one path that asks for the config.
+    const app = portal({ apiBaseUrl: 'https://api.example.com' })
+    for (const path of [
+      '/config.json/',
+      '//config.json',
+      '///config.json',
+      '/config.json/.',
+      '/%2fconfig.json',
+      '/config.json%2f',
+      '/Config.json/',
+    ]) {
+      const response = await app.request(path)
+      expect(response.status, path).toBe(200)
+      expect(response.headers.get('Content-Type'), path).toBe('text/html;charset=utf-8')
+      expect(await response.text(), path).toBe(ENTRY)
+    }
+    // The one spelling that asks for the config gets the one made from the setting.
+    const asked = await app.request('/config.json')
+    expect(await asked.text()).toBe('{"apiBaseUrl":"https://api.example.com"}')
+  })
+
+  test('a path the system cannot open is the entry page, not a 500', async () => {
+    // `Bun.file` throws for a path longer than the system takes: 1,024 bytes on macOS and 4,096 on
+    // Linux. The lengths are over the one and over the other, so that each system tells the answer
+    // that was, a 500, from the one that is (the review of P2).
+    const app = portal()
+    for (const length of [1_100, 4_100, 20_000]) {
+      const response = await app.request(`/${'a'.repeat(length)}`)
+      expect(response.status, `a path of ${length}`).toBe(200)
+      expect(await response.text()).toBe(ENTRY)
+    }
   })
 
   test('HEAD answers the headers of the GET and no body', async () => {
@@ -343,12 +384,44 @@ describe('the portal switched on', () => {
       expect(page.toLowerCase()).toContain(`content-length: ${Buffer.byteLength(ENTRY)}`)
       expect(page).toMatch(/^X-Request-Id: [\da-f-]{36}/m)
       expect(page).toContain('X-Content-Type-Options: nosniff')
+      // A doubled slash and a trailing one reach the handler as they were sent, and name the
+      // config.json of the directory, which says another backend and is never sent.
+      for (const target of ['//config.json', '/config.json/', '/%2fconfig.json']) {
+        const answer = await get(target)
+        expect(answer, target).toContain('200 OK')
+        expect(answer, target).toContain(ENTRY.trim())
+        expect(answer, target).not.toContain('stale.example')
+      }
+      // A path longer than the system takes to open one, 4,096 bytes in the image.
+      const long = await get(`/${'a'.repeat(16_000)}`)
+      expect(long).toContain('200 OK')
+      expect(long).toContain(ENTRY.trim())
       // Bun gives no length to a body it must not send: the answer names it.
       const head = await ask('HEAD / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n')
       expect(head).toContain('200 OK')
       expect(head.toLowerCase()).toContain(`content-length: ${Buffer.byteLength(ENTRY)}`)
       expect(head.endsWith('\r\n\r\n')).toBe(true)
       expect(head).not.toContain('Blueprint')
+    } finally {
+      server.stop(true)
+    }
+  })
+
+  test('a Range is answered with the part asked for, by Bun', async () => {
+    // Measured on Bun 1.4.5: a file sent under Bun.serve is asked for by bytes. The validator and
+    // the headers of the whole answer are there as well.
+    const server = Bun.serve({ port: 0, fetch: portal().fetch })
+    const { port } = server
+    if (port === undefined) throw new Error('the server of the test opened no port')
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}/assets/app-7f3a9c.js`, {
+        headers: { Range: 'bytes=0-6' },
+      })
+      expect(response.status).toBe(206)
+      expect(response.headers.get('Content-Range')).toBe('bytes 0-6/19')
+      expect(response.headers.get('Cache-Control')).toBe('no-cache')
+      expect(response.headers.get('ETag')).toMatch(/^"[\da-f]+-[\da-f]+"$/)
+      expect(await response.text()).toBe('console')
     } finally {
       server.stop(true)
     }

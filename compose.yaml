@@ -68,10 +68,10 @@ services:
 
   # Creates the bucket and gives it versioning and the lifecycle rules.
   #
-  # It is the one service that builds the image. `migrate` and `api` take the image by its
-  # name: `up --build` builds it before any container starts. With `api` building as well,
-  # the two were built at once under the one tag, and on a machine without the image the
-  # export of one failed with "already exists" (2 of 4 runs on 2026-12-04, 3 of 3 on
+  # It is the one service that builds the image. `migrate`, `api` and `web` take the image
+  # by its name: `up --build` builds it before any container starts. With `api` building as
+  # well, the two were built at once under the one tag, and on a machine without the image
+  # the export of one failed with "already exists" (2 of 4 runs on 2026-12-04, 3 of 3 on
   # 2026-11-30), so the first `bun run dev` of a checkout stopped before a container
   # started. A test holds one builder per image (test/contract/compose.test.ts).
   s3-init:
@@ -148,8 +148,10 @@ services:
   # disk on each request: an edit shows on the next load of the page.
   web:
     profiles: ["portal"]
-    image: oven/bun:1.4.5-slim
-    working_dir: /app
+    # The image `s3-init` builds, as `api`: the server reads src/config.ts, and so a dependency of
+    # the image. On the plain image of Bun, with only sources mounted, it had none: Bun fetched zod
+    # from the registry at each start of the container, whatever version was the latest, and as root.
+    image: blueprint:local
     command: ["bun", "scripts/portal-dev.ts"]
     environment:
       PORTAL_DEV_DIRECTORY: /app/web

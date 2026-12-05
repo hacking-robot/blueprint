@@ -47,6 +47,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      # A build of the portal on the host is never taken into the image (architecture, D-16): `.dockerignore` keeps
+      # `web/dist` out of the context, so the image has that directory from the stage `portal` alone. Its pattern
+      # `dist` names the root of the context alone, and a checkout holds a `web/dist` once the portal is built there.
+      # A file is put under it before the build; the step that switches the portal on asks the image for it.
+      - run: mkdir -p web/dist && echo "a stale file of a build on the host" > web/dist/of-a-build-on-the-host.txt
       - uses: docker/setup-buildx-action@v4
       - uses: docker/build-push-action@v7
         with:
@@ -129,6 +134,8 @@ jobs:
             test "$(status /healthz)" = 200
             test "$(status /readyz)" = 503
             test "$(status /mcp)" = 404
+            # And a build of the portal on the host is not in the image: put under web/dist before the build, the path answers the entry page.
+            ! curl -fsS "http://127.0.0.1:$port/of-a-build-on-the-host.txt" | grep -q 'a stale file'
           }
           start blueprint-portal 3001 https://api.blueprint.example
           check 3001
@@ -139,7 +146,7 @@ jobs:
           check 3001
           test "$(curl -fsS http://127.0.0.1:3001/config.json)" = '{"apiBaseUrl":""}'
           docker rm -f blueprint-portal-own-origin
-          echo "PORTAL_ENABLED=true: / is the entry page, config.json names the backend or is empty, API paths stay the API's"
+          echo "PORTAL_ENABLED=true: / is the entry page, config.json names the backend or is empty, API paths stay the API's, a build of the portal on the host is not in the image"
       # The same image is the worker that indexes documents (R1.9; architecture, D-11). With
       # ROLE=worker it must start, open no port, and keep running while the queue cannot be
       # reached, since a worker that runs for good looks again.

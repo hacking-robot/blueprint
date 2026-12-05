@@ -13,6 +13,8 @@ const SCRIPT = 'console.log("app")\n'
 const where = mkdtempSync(join(tmpdir(), 'blueprint-portal-dev-'))
 writeFileSync(join(where, 'index.html'), ENTRY)
 writeFileSync(join(where, 'app.js'), SCRIPT)
+// A file of a build that names a backend. The API makes its answer from its setting, and this file is never sent.
+writeFileSync(join(where, 'config.json'), '{"apiBaseUrl":"https://stale.example"}')
 
 /** An answer of the API of the test: an echo of the method, the path with its query, the headers that matter, and the body. */
 interface Echo {
@@ -86,6 +88,22 @@ describe('the dev server of the portal', () => {
     const response = await fetch(`${dev.url}/config.json`)
     // The answer of the API, not the one the server would make itself for a portal that calls its own origin.
     expect(await response.json()).toMatchObject({ method: 'GET', path: '/config.json' })
+  })
+
+  test('does not send the config.json of the directory under another spelling that names it', async () => {
+    // `/config.json/` resolves to that file, which says another backend; it was sent as it was (the review of P2).
+    const response = await fetch(`${dev.url}/config.json/`)
+    expect(response.status).toBe(200)
+    expect(response.headers.get('Content-Type')).toBe('text/html;charset=utf-8')
+    expect(await response.text()).toBe(ENTRY)
+  })
+
+  test('a path the system cannot open is the entry page here too, not a 500', async () => {
+    // `Bun.file` throws for a path longer than the system takes (1,024 bytes on macOS, 4,096 on
+    // Linux), and Bun answered 500 and wrote the path to the log (the review of P2).
+    const response = await fetch(`${dev.url}/${'a'.repeat(4_100)}`)
+    expect(response.status).toBe(200)
+    expect(await response.text()).toBe(ENTRY)
   })
 
   test('sends the method, the headers, the query and the body as they came', async () => {

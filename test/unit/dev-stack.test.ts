@@ -49,11 +49,56 @@ describe('what `bun run dev` runs', () => {
     expect(scripts.dev).toBe('bun scripts/dev.ts')
     const script = readFileSync('scripts/dev.ts', 'utf8')
     expect(script).toContain(
-      "process.execve(docker, ['docker', ...devStackArguments(process.env)], environment)",
+      'const compose = [...devStackArguments(process.env), ...process.argv.slice(2)]',
     )
+    expect(script).toContain("process.execve(docker, ['docker', ...compose], environment)")
     expect(script).toContain('dockerOnThePath(process.env.PATH)')
     // A process that waited on compose and passed a signal on would send it a second interrupt, which stops the containers by force.
     expect(script).not.toMatch(/Bun\.spawn|process\.on\('SIG/)
+  })
+
+  test('gives compose what it is given after `--`, as it did before the command was a script', () => {
+    // Before P2 the command stood in package.json and `bun run dev -- -d` reached compose as
+    // `up --build -d`. The script built its own list and dropped the rest (the review of P2).
+    // A stand-in for docker, first on the PATH, writes what it is called with. The script is run
+    // in a process of its own, so this is not under the coverage.
+    const where = mkdtempSync(join(tmpdir(), 'blueprint-dev-args-'))
+    const captured = join(where, 'arguments.txt')
+    writeFileSync(
+      join(where, 'docker'),
+      '#!/bin/sh\nprintf "%s\\n" "$@" > "$CAPTURED_IN"\nexit 7\n',
+    )
+    chmodSync(join(where, 'docker'), 0o755)
+    try {
+      const run = Bun.spawnSync([process.execPath, 'scripts/dev.ts', '-d', '--no-deps'], {
+        env: {
+          ...process.env,
+          PATH: `${where}${process.env.PATH === undefined ? '' : `:${process.env.PATH}`}`,
+          CAPTURED_IN: captured,
+          PORTAL_ENABLED: 'true',
+        },
+        stdout: 'pipe',
+        stderr: 'pipe',
+      })
+      // The exit code is the one docker ended with: the script has become it.
+      expect(run.exitCode).toBe(7)
+      const given = readFileSync(captured, 'utf8')
+        .split('\n')
+        .filter((line) => line !== '')
+      expect(given).toEqual([
+        'compose',
+        '--profile',
+        'app',
+        '--profile',
+        'portal',
+        'up',
+        '--build',
+        '-d',
+        '--no-deps',
+      ])
+    } finally {
+      rmSync(where, { recursive: true, force: true })
+    }
   })
 
   test('`bun run compose:down` reaches the services of every profile', () => {

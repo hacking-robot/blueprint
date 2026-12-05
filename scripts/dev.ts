@@ -11,6 +11,10 @@
 // and it, so Ctrl-C reaches compose as it does when the command stands alone, and the
 // stack stops gracefully. A script that waited on compose and passed a signal on would
 // send a second one, and a second interrupt makes compose stop the containers by force.
+//
+// What is given to `bun run dev` after `--` is given to `up`, after its own arguments,
+// as it was when the command stood in package.json: `bun run dev -- -d` starts the stack
+// detached, and `bun run dev -- --force-recreate` makes its containers anew.
 
 import { devStackArguments, dockerOnThePath } from '../src/scripts/dev-stack'
 
@@ -39,7 +43,8 @@ if (docker === undefined) {
 }
 
 try {
-  process.execve(docker, ['docker', ...devStackArguments(process.env)], environment)
+  const compose = [...devStackArguments(process.env), ...process.argv.slice(2)]
+  process.execve(docker, ['docker', ...compose], environment)
 } catch (error) {
   console.error(
     `bun run dev could not run ${docker}: ${error instanceof Error ? error.message : String(error)}`,

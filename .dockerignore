@@ -9,6 +9,10 @@
 coverage
 out
 dist
+# A build of the portal on the host is never taken into the image, which has web/dist from the stage
+# `portal` alone (architecture, D-16). A pattern of this file names the root of the context alone:
+# `dist` above keeps out a dist there and not this one.
+web/dist
 
 .env
 .env.*

@@ -111,6 +111,22 @@ describe('the Compose file of the local stack', () => {
     expect(host).toBe('5173')
   })
 
+  test('the dev server of the portal runs on the image of the service, which carries what its code reads', async () => {
+    // `scripts/portal-dev.ts` reads `src/config.ts`, and so `zod`. Only sources are mounted into the
+    // container: on the plain image of Bun there was no dependency to read, and Bun fetched zod from
+    // the registry at each start, under whatever version was the latest, and as root; with no network
+    // it did not start (the review of P2).
+    const all = await services()
+    expect(all.web?.image).toBe(all.api?.image)
+    expect(all.web?.build).toBeUndefined()
+    // Nothing else is mounted than the sources the server shares with the API.
+    expect(all.web?.volumes?.map((volume) => volume.split(':')[0])).toEqual([
+      './web',
+      './scripts',
+      './src',
+    ])
+  })
+
   test('reads an account entry of a .env file as written in single quotes, or in double quotes with a backslash', async () => {
     // The quick start asks for an account entry in a `.env` file of the repository. An
     // entry Compose has expanded makes the account take another password, as a shell
