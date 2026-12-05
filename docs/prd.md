@@ -8,7 +8,7 @@ owners: [blueprint]
 authors: [david]
 created: 2026-11-29
 updated: 2026-12-05
-revision: 13
+revision: 14
 approved_by: david
 approved_at: 2026-11-29
 tags: [prd, blueprint, rest, mcp, search, markdown, portal, documentation]
@@ -477,11 +477,11 @@ Priorities: **R1** Store, **R2** Retrieve, **R3** Connect (together they form v1
 | FR-K6 | Accept a document id, an absolute path or a relative path as a link target | R1 |
 | FR-K7 | Keep every document reference of a header (`related`, `supersedes`, `superseded_by` and the document references of type blocks, today `architecture.decisions`) with the document it resolves to, as a link is kept, naming the field it stands in. Read it with the links: among the backlinks of the document it names (FR-K3), and among the issues of the document that holds it when it names none (FR-H8, FR-K4) | R2 |
 | FR-K8 | List the document references of a document's header, each with the document it names or that it names none | R2 |
-| FR-K9 | For an agent, read in one call the documents one step from a document: those it refers to and those that refer to it, by a link or by a document reference, each edge saying its kind, the field of a document reference and where it stands | R2 |
+| FR-K9 | For an agent, read the documents one step from a document, in one call each way: those it refers to and those that refer to it, by a link or by a document reference, each edge saying its kind, the field of a document reference and where it stands | R2 |
 | FR-K10 | Read the documents a change to one may touch: those that reach it through links and document references, to a depth the caller asks for within a limit the service sets, each with its distance and one chain that reaches it | R2 |
 | FR-K11 | Read the shortest chain of links and document references between two documents | Later |
 
-FR-K7 to FR-K11 were added on 2026-12-05 at the request of the product owner, after he asked whether Blueprint builds a knowledge graph of its documents and whether it needs what Gortex and Graphify do (PD-26, PD-27; architecture.md, D-18). They are a proposal until he has read them. Until FR-K7 is built, a document reference of a header is checked on write and kept nowhere else, so the backlinks of FR-K3 would show the links of bodies alone. Not asked for anywhere: a graph of the entities a document mentions, read from its text by a model (section 12), and a picture of the graph in the portal (ui.md, section 6.8).
+FR-K7 to FR-K11 were added on 2026-12-05 at the request of the product owner, after he asked whether Blueprint builds a knowledge graph of its documents and whether it needs what Gortex and Graphify do (PD-26, PD-27; architecture.md, D-18). They are a proposal until he has read them. Two things are his decisions of the same day (plan.md, decisions 50 and 53): the reads fold into two, the links of a document with the references of its header and its backlinks with a depth; and the Links screen of the portal shows, beside its lists, a small picture of the documents one step from one. Until FR-K7 is built, a document reference of a header is checked on write and kept nowhere else, so the backlinks of FR-K3 would show the links of bodies alone. Not asked for anywhere: a graph of the entities a document mentions, read from its text by a model (section 12).
 
 ### 8.9 Indexing
 
@@ -498,7 +498,7 @@ FR-K7 to FR-K11 were added on 2026-12-05 at the request of the product owner, af
 | ID | Requirement | Priority |
 |---|---|---|
 | FR-M1 | Serve MCP at `/mcp` over Streamable HTTP, stateless, for current 2025 protocol revisions and the 2026-07-28 revision | R2 |
-| FR-M2 | Read tools: `list_documents`, `get_document`, `search_documents`, `get_document_outline`, `list_backlinks`, `get_document_issues`, `get_document_neighbours`, `get_affected_documents` (the last two since 2026-12-05: FR-K9, FR-K10) | R2 |
+| FR-M2 | Read tools: `list_documents`, `get_document`, `search_documents`, `get_document_outline`, `list_links`, `list_backlinks`, `get_document_issues`; `list_backlinks` takes a depth (`list_links` and the depth since 2026-12-05: FR-K8 to FR-K10) | R2 |
 | FR-M3 | Write tools: `create_document`, `update_document_content`, `update_document_header`, `delete_document` | R3 |
 | FR-M4 | Resources: current and versioned document content; collection listings through resource templates | R2 |
 | FR-M5 | Tools enforce the caller's scopes. Write tools are unavailable to read-only clients | R2 |
@@ -574,7 +574,7 @@ Where the manual and the guide are read, on GitHub or as a site built from them,
 | Collections | `GET/POST /v1/collections`, `GET/PATCH/DELETE /v1/collections/{kind}/{slug}` |
 | Documents | `GET/POST /v1/documents`, `GET /v1/documents/folders`, `GET /v1/documents/facets`, `GET/PATCH/DELETE /v1/documents/{id}`, `GET/PUT /v1/documents/{id}/content`, `POST /v1/documents/{id}/restore`, `GET /v1/resolve` |
 | Versions | `GET /v1/documents/{id}/versions`, `GET /v1/documents/{id}/versions/{n}`, `GET …/versions/{n}/content`, `GET …/versions/{n}/diff?against={m}`, `POST /v1/documents/{id}/revert` |
-| Derived data | `GET /v1/documents/{id}/outline`, `…/links`, `…/references`, `…/backlinks`, `…/issues`, `…/affected` |
+| Derived data | `GET /v1/documents/{id}/outline`, `…/links` (with the references of the header), `…/backlinks` (with a depth), `…/issues` |
 | Assets | `GET/POST /v1/documents/{id}/assets`, `GET/PATCH/DELETE /v1/documents/{id}/assets/{name}`, `GET …/assets/{name}/versions`, `GET …/assets/{name}/versions/{n}`, `POST /v1/assets/{id}/restore` |
 | Search | `GET /v1/search` |
 | Templates | `GET /v1/templates/{type}` |
@@ -618,7 +618,7 @@ Where the manual and the guide are read, on GitHub or as a site built from them,
 |---|---|---|
 | **R0** | Walking skeleton | Service skeleton on Bun, configuration, container image and Compose stack, migrations, health checks, OpenAPI scaffold |
 | **R1** | Store | Collections, documents and versions, header validation and stamping, assets, listing, the indexing queue, keyword search, link extraction and rewriting on read, service tokens and audit, Basic authentication for human users and human-only approval, templates, and the first version of the user manual, the developer guide and the API reference |
-| **R2** | Retrieve | Semantic and hybrid search, outline and sections, the document graph (backlinks and issues over the links of bodies and the references of headers, the references of a header, the documents one step from one and those a change to one touches), facets, indexing metrics, reindex, blob garbage collection, MCP read tools and resources, with the pages of the user manual and of the developer guide for what it adds |
+| **R2** | Retrieve | Semantic and hybrid search, outline and sections, the document graph (backlinks and issues over the links of bodies and the references of headers, the references of a header with the links of a document, and backlinks to a depth), facets, indexing metrics, reindex, blob garbage collection, MCP read tools and resources, with the pages of the user manual and of the developer guide for what it adds |
 | **R3** | Connect | MCP write tools, bulk import, presigned URLs, idempotent create, batch upsert, change subscriptions, search evaluation, with the three documents complete for v1 |
 | **Later** | | OpenID Connect sign-in, access control by classification, PDF and Office text extraction, reranking, configurable approval workflows, git export, the shortest chain between two documents (FR-K11), a graph of the entities documents mention read by a model (decided after the agent measurement; PD-27) |
 

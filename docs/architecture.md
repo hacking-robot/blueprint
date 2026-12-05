@@ -8,7 +8,7 @@ owners: [blueprint]
 authors: [david]
 created: 2026-11-29
 updated: 2026-12-05
-revision: 64
+revision: 65
 approved_by: david
 approved_at: 2026-11-29
 tags: [architecture, bun, docker, hono, mastra, postgres, s3, mcp, search, portal]
@@ -716,27 +716,28 @@ Neither is a thing to build into Blueprint: both graph code, and Blueprint holds
 | Why not rows of `document_links` | The rewriting on read (section 6.5) splices the bytes at the offsets of every live row of `document_links`, and a header must never be rewritten into URLs: it is the author's YAML, and FR-D4 lets the service rewrite the header block only for a change of the header. And `kind` of a link names a syntax of Markdown, which a field of a header is not |
 | Who writes it | The worker, in the transaction of `replaceDerived`, with the other three tables. The references are read from the effective header of the revision (`document_versions.header`), which a file that is not Markdown has too, by the function the header module uses on write, so that a field that comes to hold a document reference is checked and indexed together |
 | When it is resolved | As a link is (section 6.4; plan.md, decision 28): once, at the indexing of the document that holds it, by its id, by its path or by a path it had. FR-K5 recomputes the referrers of a document that is renamed, deleted or purged, over both tables |
-| Who reads it | The backlinks and the issues of R2.7, over both tables: a row whose `resolved_document_id` is null is the warning that FR-H8 asks for in the issues list, without a question to the store for each reference. And `GET /v1/documents/{id}/references` (R2.16). Every reader asks `revision = current_revision`, as for a link (FR-I4) |
+| Who reads it | The backlinks and the issues of R2.7, over both tables: a row whose `resolved_document_id` is null is the warning that FR-H8 asks for in the issues list, without a question to the store for each reference. And the `references` of `GET /v1/documents/{id}/links` (R2.16). Every reader asks `revision = current_revision`, as for a link (FR-I4) |
 
-**The reads of a graph (R2.16; FR-K8 to FR-K10).** Four questions are asked of such a graph, and each is answered from the two tables:
+**The reads of a graph (R2.16; FR-K8 to FR-K10).** Three questions are asked of such a graph, and each is answered from the two tables. There are two reads, and they are the two that exist (decided by the product owner on 2026-12-05; plan.md, decision 53):
 
 | Question | Read | Release |
 |---|---|---|
-| What does this document refer to? | `GET /v1/documents/{id}/links` for the links of its body, as built; `GET /v1/documents/{id}/references` for the references of its header, each with the document it names, if that one is live, or with none | R1.11; R2.16 |
+| What does this document refer to? | `GET /v1/documents/{id}/links`: `links`, the links of its body, as built; and `references`, the references of its header, each with the document it names, if that one is live, or with none | R1.11; R2.16 |
 | What refers to this document? | `GET /v1/documents/{id}/backlinks`: a link or a document reference, the field of a reference, and where it stands | R2.7 |
-| What may a change to this document touch? | `GET /v1/documents/{id}/affected`: the documents that reach it through resolved links and references, to the depth asked for within a limit the service sets (three proposed), each with its distance and one chain to the document. A deleted document is not a step. The answer is one page of the size of a listing, with a cursor | R2.16 |
-| Which documents are one step from this one? | On MCP, `get_document_neighbours`: both directions and both kinds in one bounded answer, since a call of an agent is expensive and the two reads above are three calls. `list_backlinks`, which FR-M2 names, stays as the incoming half | R2.13 |
+| What may a change to this document touch? | The same read with `depth`: the documents that reach it through resolved links and references, to the depth asked for within a limit the service sets (three proposed), each with its distance and one chain to the document. A deleted document is not a step. From the second step on, the answer is one page of the size of a listing, with a cursor | R2.16 |
 
-`references` and `affected` need `docs:read`, as the other derived reads do, and carry the `ETag` of their document, as `/links` does (section 9.5). `references` is not paginated, as `/links` is not (plan.md, decision 39): a header is bounded at 64 KiB (prd.md, section 7.6). R2.16 is built after R2.7, which brings the rows and the index, and before R2.13, so that the MCP server builds the tools of FR-M2 once. Not measured, and to be measured in the slice on the seeded corpus of R1.14: `affected` is a recursive query over an indexed column, and costs what the number of documents referring to one makes; a document that half the corpus refers to fills a page at the first step.
+On MCP the two are `list_links` and `list_backlinks`, and `list_backlinks` takes the same `depth`. An agent asks each way in a call of its own, and each answer stays the smaller under the cap of 20,000 characters (section 8). What was proposed first, a read of its own for the references of the header, one for the documents affected and one tool for both directions, is left: `references` already means the links of bodies in this document and in the plan (R1.8), backlinks and the documents affected are one read at depth 1, and REST and MCP name the same reads.
+
+`references` of `/links` changes nothing in `links`: the answer of R1.11 grows and nothing in it moves (FR-X4). `references` is not paginated, as `links` is not (plan.md, decision 39): a header is bounded at 64 KiB (prd.md, section 7.6). R2.16 is built after R2.7, which brings the rows, the index and `/backlinks`, and before R2.13, so that the MCP server builds the tools of FR-M2 once. Not measured, and to be measured in the slice on the seeded corpus of R1.14: a depth on the backlinks is a recursive query over an indexed column, and costs what the number of documents referring to one makes; a document that half the corpus refers to fills a page at the first step.
 
 **The pairing with a graph of code (PD-27).** Nothing is built. An agent that has the MCP server of Blueprint (R2.13) and that of a code-intelligence tool reads the documents about a service and the code of it. What joins the two is in a header already: `links` of type `repo` names the repository a document is about, and `applications`, `infrastructure` and `initiatives` of a type block name the collections it belongs to (prd.md, sections 7.3 and 7.4). Whether an agent goes from one to the other is tried with the agent measurement (plan.md, section 8).
 
 **What is not built.**
 
-- A graph of the entities a document mentions, read from its text by a model, which is the pass Graphify makes over documents. It is Later (PD-27). In version 1 the header and the links carry what it would infer, and a document is written for them; an edge a model reads is never approved, in a store whose value is that a person approved a version; and in production it is a call on Bedrock for every revision (NFR-7), which the index lag of NFR-3 would carry. The decision is taken after the first agent measurement. If it is built: a table of its own, in which every edge says that a model read it and which model, as Graphify tags each edge EXTRACTED or INFERRED; the model in the index profile, so that a change of it forces a reindex (FR-I5, FR-S8); and never a step of `affected`.
+- A graph of the entities a document mentions, read from its text by a model, which is the pass Graphify makes over documents. It is Later (PD-27). In version 1 the header and the links carry what it would infer, and a document is written for them; an edge a model reads is never approved, in a store whose value is that a person approved a version; and in production it is a call on Bedrock for every revision (NFR-7), which the index lag of NFR-3 would carry. The decision is taken after the first agent measurement. If it is built: a table of its own, in which every edge says that a model read it and which model, as Graphify tags each edge EXTRACTED or INFERRED; the model in the index profile, so that a change of it forces a reindex (FR-I5, FR-S8); and never a step of the backlinks with a depth.
 - A graph of code (prd.md, section 3). A code-intelligence tool stands beside Blueprint, as above.
 - The chain between two documents (FR-K11, Later). Of the three reads of Graphify that this decision looked at, it is the one for which no question of the users of this product was found.
-- A picture of the graph in the portal. Gortex draws its graph, and Graphify draws 5,000 nodes by default and an aggregated view beyond. At the 100,000 documents of NFR-1 a picture of the corpus says nothing. The Links screen (ui.md, section 6.8) shows the documents around one as lists, which is what the reads give it; plan.md, decision 50.
+- A map of the document graph in the portal. The product owner decided on 2026-12-05 what there is of a picture (plan.md, decision 50): on the Links screen, above its lists, a small one of the documents one step from the document, drawn with Mermaid, which ui.md, section 13.2, proposes for the diagrams of documents, and only while at most about 30 documents are around one. It reads `/links` and `/backlinks` as the lists do, so the API changes nothing for it. A map of a collection or of the corpus is not built: Gortex draws its graph, and Graphify draws 5,000 nodes by default and an aggregated view beyond, and at the 100,000 documents of NFR-1 such a picture says nothing. ui.md, section 6.8, is to say so; it is the UI session's to change.
 
 ## 3. System context
 
@@ -1077,14 +1078,14 @@ Bun.serve({ port, fetch: app.fetch, maxRequestBodySize: MAX_BODY })
 | Tool | `search_documents` | `search` | R2 |
 | Tool | `get_document_outline` | `docs:read` | R2 |
 | Tool | `list_backlinks`, `get_document_issues` | `docs:read` | R2 |
-| Tool | `get_document_neighbours`, `get_affected_documents` (D-18) | `docs:read` | R2 |
+| Tool | `list_links`; `list_backlinks` takes a `depth` (D-18) | `docs:read` | R2 |
 | Tool | `create_document` | `docs:write` | R3 |
 | Tool | `update_document_content`, `update_document_header` | `docs:write` | R3 |
 | Tool | `delete_document` | `docs:delete` | R3 |
 | Resource | `blueprint://documents/{id}` and `…/versions/{n}` | `docs:read` | R2 |
 | Resource template | `blueprint://collections/{kind}/{slug}` | `docs:read` | R2 |
 
-Tools are thin wrappers over the service layer and declare `outputSchema`, so clients receive `structuredContent` in addition to text; with the schema declared, the SDK answers both. Responses are capped (default 20,000 characters) and truncate with a pointer to the continuation. Each tool checks the caller's scopes before it runs and refuses otherwise. `get_document_neighbours` answers in one call the documents one step from a document, in both directions and over the links of bodies and the references of headers; `list_backlinks` is its incoming half, kept as FR-M2 names it. `get_affected_documents` answers the documents that reach one, to a bounded depth (D-18).
+Tools are thin wrappers over the service layer and declare `outputSchema`, so clients receive `structuredContent` in addition to text; with the schema declared, the SDK answers both. Responses are capped (default 20,000 characters) and truncate with a pointer to the continuation. Each tool checks the caller's scopes before it runs and refuses otherwise. `list_links` answers what `GET /v1/documents/{id}/links` answers, the links of the body and the references of the header, and `list_backlinks` takes a `depth` and answers the documents that reach one (D-18).
 
 **`tools/list` differs per caller.** That was open until revision 17, when it was settled by the server per request: the factory receives the caller's scopes and registers only what they allow. In the scratch run a reader is shown three tools and a writer four, and a reader's call of a write tool is answered `Tool create_document not found`.
 
@@ -1107,7 +1108,7 @@ MCP clients are service principals, so they can never approve. `update_document_
 | Collections | `GET/POST /v1/collections`, `GET/PATCH/DELETE /v1/collections/{kind}/{slug}` |
 | Documents | `GET/POST /v1/documents`, `GET /v1/documents/folders`, `GET /v1/documents/facets`, `GET/PATCH/DELETE /v1/documents/{id}`, `GET/PUT /v1/documents/{id}/content`, `POST /v1/documents/{id}/restore`, `GET /v1/resolve` |
 | Versions | `GET /v1/documents/{id}/versions`, `GET /v1/documents/{id}/versions/{n}`, `GET …/versions/{n}/content`, `GET …/versions/{n}/diff?against={m}`, `POST /v1/documents/{id}/revert` |
-| Derived data | `GET /v1/documents/{id}/outline`, `…/links`, `…/references`, `…/backlinks`, `…/issues`, `…/affected` |
+| Derived data | `GET /v1/documents/{id}/outline`, `…/links` (with `references`), `…/backlinks` (with `depth`), `…/issues` |
 | Assets | `GET/POST /v1/documents/{id}/assets`, `GET/PATCH/DELETE /v1/documents/{id}/assets/{name}`, `GET …/assets/{name}/versions`, `GET …/assets/{name}/versions/{n}`, `POST /v1/assets/{id}/restore` |
 | Search | `GET /v1/search` |
 | Templates | `GET /v1/templates/{type}` |
