@@ -33,7 +33,15 @@ Add your GitHub account to [`contributors.json`](contributors.json) in a pull re
 "your-login": "2026-12-05"
 ```
 
-It can be the pull request that holds your change: the commit that adds the line is your agreement, and the line is merged with the change. A check runs on every pull request and fails until the account of its author is on the list. The maintainer holds the copyright, and is the one account it does not ask.
+It can be the pull request that holds your change: the commit that adds the line is your agreement, and the maintainer merges the line with the change. You add the line yourself, for your own account alone: the maintainer does not merge a pull request that adds a line for another account.
+
+You need no checkout to do it. In the pull request, under "Files changed", edit `contributors.json`; GitHub commits the line to your fork.
+
+### The check
+
+Every pull request runs a check named "The contributor agreement". A check is a result, pass or fail, that an automated job attaches to a commit; the rules of the repository let a pull request merge only when it passes.
+
+This one passes when the account of the author of the pull request is on the list, in the pull request as it would be merged. Until it is, the check fails, and its log says the line to add: under "Checks", open "The contributor agreement". It reads no comment and no description; the item of the template is a reminder. The maintainer holds the copyright, and is the one account it does not ask.
 
 ### For a company
 

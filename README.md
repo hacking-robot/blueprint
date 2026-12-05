@@ -94,7 +94,7 @@ bun run test:coverage   # with coverage, below 90 % the run fails
 
 ## Contributing
 
-Changes are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) says what a change holds and how to send it. Every contribution is made under the [contributor agreement](CLA.md): the author of a pull request agrees by adding their GitHub account to `contributors.json`, and a check on the pull request asks for it.
+Changes are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) says what a change holds, how to send it and how to agree to the [contributor agreement](CLA.md): the author of a pull request agrees by adding their GitHub account to `contributors.json`, and a check on the pull request asks for it.
 
 ## Layout
 
