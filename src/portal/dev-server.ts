@@ -11,9 +11,13 @@ export interface PortalDevServerOptions {
   port?: number
 }
 
-/** Headers that name the connection a request came on. The request the API gets carries none of them: its own connection sets them. */
+/**
+ * Headers that name the connection a request came on. The request the API gets
+ * carries none of them: its own connection sets them.
+ */
 const OF_THE_CONNECTION = [
   'connection',
+  'proxy-connection',
   'content-length',
   'host',
   'keep-alive',
@@ -25,31 +29,58 @@ const OF_THE_CONNECTION = [
 ]
 
 /**
+ * The headers of a request as the API gets them: those it came with, without
+ * the ones of its connection and without the headers its `Connection` header
+ * names (RFC 9110, 7.6.1: a field named there is for the connection alone, and
+ * an intermediary takes it out as well). The header that names them is read
+ * before it is taken out. `Connection: X-For-The-Connection` with that header
+ * sent reached the API until the third review of P2.
+ */
+function headersForTheApi(request: Request): Headers {
+  const headers = new Headers(request.headers)
+  const named = (headers.get('connection') ?? '')
+    .split(',')
+    .map((name) => name.trim().toLowerCase())
+    .filter((name) => name !== '')
+  for (const name of [...OF_THE_CONNECTION, ...named]) headers.delete(name)
+  return headers
+}
+
+/**
  * Sends a request to the API as it came, but for its address: its method, its
  * headers and its body. When the API does not answer, the browser gets a 502
  * that says so, and the log of the dev server a line.
+ *
+ * A caller that goes away is not that, and is logged as nothing. Its body may
+ * stop arriving, or its connection may close while the API answers: Bun ends
+ * the request then (`request.signal`), the read of the body or the call fails,
+ * and there is no connection left to answer on. Until the third review of P2
+ * each wrote the line that says the API did not answer: one in the log of
+ * `web` for every upload cut off and every page left while a call was on its
+ * way.
  */
 async function forward(request: Request, api: URL): Promise<Response> {
   const target = new URL(request.url)
   target.protocol = api.protocol
   target.host = api.host
   target.hash = ''
-  const headers = new Headers(request.headers)
-  for (const name of OF_THE_CONNECTION) headers.delete(name)
+  let body: ArrayBuffer | undefined
   try {
     // Read whole, as a body sent on is not streamed by `fetch` without more.
-    const body =
-      request.method === 'GET' || request.method === 'HEAD'
-        ? undefined
-        : await request.arrayBuffer()
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      body = await request.arrayBuffer()
+    }
     return await fetch(target, {
       method: request.method,
-      headers,
+      headers: headersForTheApi(request),
       body,
       redirect: 'manual',
       signal: request.signal,
     })
   } catch (error) {
+    // The caller went away: the API is not to blame, and nothing can be sent. 499 is what nginx
+    // logs for a request its caller closed.
+    if (request.signal.aborted) return new Response(null, { status: 499 })
     const reason = error instanceof Error ? error.message : String(error)
     console.error(`the API did not answer at ${api.origin}: ${reason}`)
     return new Response(`The API did not answer at ${api.origin}: ${reason}\n`, {

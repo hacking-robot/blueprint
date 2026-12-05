@@ -21,6 +21,21 @@ function ask(port: number, request: string): Promise<string> {
   })
 }
 
+/** Sends a request and closes the socket `afterMs`, as a browser does that leaves a page while a call is on its way. */
+function leave(port: number, request: string, afterMs: number): Promise<void> {
+  return new Promise((done) => {
+    const socket = connect(port, '127.0.0.1', () => {
+      socket.write(request)
+      setTimeout(() => socket.destroy(), afterMs)
+    })
+    socket.on('close', () => done())
+    socket.on('error', () => done())
+  })
+}
+
+/** How long the API of the test takes to answer `/v1/slow`. */
+const SLOW_MS = 1_500
+
 /** The files of the portal, as a checkout has them while they are edited. */
 const where = mkdtempSync(join(tmpdir(), 'blueprint-portal-dev-'))
 writeFileSync(join(where, 'index.html'), ENTRY)
@@ -28,7 +43,7 @@ writeFileSync(join(where, 'app.js'), SCRIPT)
 // A file of a build that names a backend. The API makes its answer from its setting, and this file is never sent.
 writeFileSync(join(where, 'config.json'), '{"apiBaseUrl":"https://stale.example"}')
 
-/** An answer of the API of the test: an echo of the method, the path with its query, the headers that matter, and the body. */
+/** An answer of the API of the test: an echo of the method, the path with its query, every header, and the body. */
 interface Echo {
   method: string
   url: string
@@ -36,21 +51,23 @@ interface Echo {
   body: string | null
 }
 
-/** The headers a request to the API carries that the test reads back. */
-const KEPT = ['authorization', 'content-type', 'if-match', 'x-request-id']
-
 /** What the API was asked, in order. */
 let asked: Echo[] = []
 const api = Bun.serve({
   port: 0,
   async fetch(request) {
+    const path = new URL(request.url).pathname
     const echo: Echo = { method: request.method, url: request.url, headers: {}, body: null }
-    for (const [name, value] of request.headers) {
-      if (KEPT.includes(name)) echo.headers[name] = value
+    // Every header, with the name as the API reads it: a test holds which of them are not there.
+    for (const [name, value] of request.headers) echo.headers[name] = value
+    if (path === '/v1/slow') {
+      asked.push(echo)
+      await Bun.sleep(SLOW_MS)
+      return Response.json({ ...echo, path })
     }
     if (request.method !== 'GET' && request.method !== 'HEAD') echo.body = await request.text()
     asked.push(echo)
-    return Response.json({ ...echo, path: new URL(request.url).pathname })
+    return Response.json({ ...echo, path })
   },
 })
 
@@ -219,6 +236,73 @@ describe('the dev server of the portal', () => {
     const response = await fetch(`${dev.url}/d/123`, { method: 'PUT', body: 'x' })
     expect(await response.json()).toMatchObject({ method: 'PUT', path: '/d/123' })
   })
+
+  test('sends no header of the connection, and none that the Connection header names', async () => {
+    // A proxy takes out the headers of the connection and those its `Connection` header names (RFC
+    // 9110, 7.6.1). The second half was not done until the third review of P2: a header named there,
+    // and `Proxy-Connection`, reached the API.
+    asked = []
+    const { port } = dev.server
+    if (port === undefined) throw new Error('the dev server of the test opened no port')
+    const answer = await ask(
+      port,
+      [
+        'GET /v1/whoami HTTP/1.1',
+        'Host: localhost:5173',
+        'Authorization: Bearer a-token-of-a-client',
+        'Connection: close, X-For-The-Connection',
+        'X-For-The-Connection: for the connection alone',
+        'Keep-Alive: timeout=5',
+        'Proxy-Connection: keep-alive',
+        'Upgrade: websocket',
+        'X-Kept: a header of the request',
+        '',
+        '',
+      ].join('\r\n'),
+    )
+    expect(answer).toContain('200 OK')
+    const headers = asked[0]?.headers ?? {}
+    const names = Object.keys(headers)
+    for (const name of ['x-for-the-connection', 'proxy-connection', 'keep-alive', 'upgrade']) {
+      expect(names, name).not.toContain(name)
+    }
+    // `Connection` itself is the one of the API's own connection: what the caller named there did not pass.
+    expect(headers.connection ?? '').not.toContain('X-For-The-Connection')
+    for (const name of ['authorization', 'x-kept']) expect(names, name).toContain(name)
+  })
+
+  test('blames the API for nothing, and logs nothing, when the caller goes away', async () => {
+    // Until the third review of P2 each of these wrote "the API did not answer at …" to the log of
+    // the dev server: measured in the container of the stack, one line for an upload cut off and
+    // one for a page left while a call was on its way. The read of the body fails when the caller's
+    // body stops arriving, and the call fails when its connection closes while the API answers:
+    // Bun ends the request in both, and there is nobody left to answer. A server of the API that
+    // is really down is still named (the test below).
+    const logged = spyOn(console, 'error').mockImplementation(() => {})
+    const { port } = dev.server
+    if (port === undefined) throw new Error('the dev server of the test opened no port')
+    try {
+      // Ten megabytes declared, a hundred bytes sent, and the socket closed: the API is asked nothing.
+      asked = []
+      await leave(
+        port,
+        `POST /v1/documents HTTP/1.1\r\nHost: localhost:5173\r\nContent-Type: application/json\r\nContent-Length: 10000000\r\n\r\n${'a'.repeat(100)}`,
+        100,
+      )
+      await Bun.sleep(300)
+      expect(asked).toEqual([])
+      // The caller leaves while the API takes its time to answer.
+      await leave(port, 'GET /v1/slow HTTP/1.1\r\nHost: localhost:5173\r\n\r\n', 100)
+      await Bun.sleep(SLOW_MS + 300)
+      expect(asked.map((request) => new URL(request.url).pathname)).toEqual(['/v1/slow'])
+      expect(logged).not.toHaveBeenCalled()
+    } finally {
+      logged.mockRestore()
+    }
+    // And it goes on serving, and sending to the API.
+    expect(await (await fetch(`${dev.url}/`)).text()).toBe(ENTRY)
+    expect((await fetch(`${dev.url}/v1/whoami`)).status).toBe(200)
+  }, 30_000)
 
   test('answers 502, naming the API, when the API does not answer', async () => {
     // A port that was free a moment ago, and nothing listens on.

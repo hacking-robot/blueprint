@@ -112,7 +112,7 @@ describe('the Compose file of the local stack', () => {
   })
 
   test('the dev server serves the files of the portal as they are on the host, and listens where Compose publishes it', async () => {
-    // "On the sources mounted from `web/`, with hot reload" (architecture.md, D-17): the directory is a bind mount, as the sources of the API are.
+    // "On the sources mounted from `web/`" (architecture.md, D-17): the directory is a bind mount, as the sources of the API are.
     const web = (await services()).web
     expect(web?.volumes).toContain('./web:/app/web')
     expect(web?.environment?.PORTAL_DEV_DIRECTORY).toBe('/app/web')
