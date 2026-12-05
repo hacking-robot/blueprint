@@ -124,3 +124,12 @@ Dockerfile         one image for every role, with the files of the portal
 compose.yaml       the stores without a profile; the migrations and the API under "app";
                    the portal's dev server under "portal"
 ```
+
+## License
+
+Blueprint is free software under the [GNU Affero General Public License,
+version 3 or later](LICENSE). Anyone may run it, change it and build on it,
+including as a network service, as long as what is shared or served carries
+the same license and offers its source.
+
+Copyright (C) 2026 Hacking Robot
