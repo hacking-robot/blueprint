@@ -154,7 +154,7 @@ The real call to Bedrock comes first: it is the one claim in the architecture th
 | R2.P | Portal screens: Search with Hybrid and Semantic, Links and issues, index state, facets, revision diff, Admin (Jobs, Search index, Storage, Audit log) | ui.md, section 14 | |
 | R2.D | Documentation of R2: the guide and the reference for semantic and hybrid search, the outline and sections, backlinks and issues, facets, jobs and reindex, and the tools and resources of MCP, described from the `tools/list` snapshot; the manual for the screens of R2.P | FR-G2, G3, G4 | Every operation, tool and screen of R2 has its page, and every example is sent by a test |
 
-Also in R2, outside the slices: the golden query set is collected during the pilot of search, and the baseline of nDCG@10 is measured on it.
+Also in R2, outside the slices: the golden query set is collected during the pilot of search, and the baseline of nDCG@10 is measured on it. Two more tasks stand there since 2026-12-04, each added at the request of the product owner after a study of Mastra's Knowledge and written in tasks.md: matching lines of a document, after R2.6, and the context set of an application, after R2.5, R2.6 and R2.13.
 
 ## 7. R3, Connect
 
