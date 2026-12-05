@@ -37,19 +37,26 @@ jobs:
 
   agreement:
     name: The contributor agreement
-    # On a pull request alone. The checkout is the pull request as it would be merged, so one that
-    # adds its own author to contributors.json passes. The script reads that file alone.
-    if: github.event_name == 'pull_request'
+    # On every run: GitHub offers a check to a rule only once it has reported a result on the branch.
+    # A pull request is checked; the checkout is the pull request as it would be merged, so one that
+    # adds its own author to contributors.json passes. The script reads that file alone. A push to
+    # the branch is a maintainer's, who needs no agreement: the check passes and says so.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.5
-      - run: bun scripts/contributor-agreement.ts --author "$AUTHOR" --maintainer "$MAINTAINER"
+      - name: The author of a pull request is on the list
+        if: github.event_name == 'pull_request'
+        run: bun scripts/contributor-agreement.ts --author "$AUTHOR" --maintainer "$MAINTAINER"
         env:
           AUTHOR: ${{ github.event.pull_request.user.login }}
           MAINTAINER: ${{ github.repository_owner }}
+      - name: A push to the branch is not asked
+        if: github.event_name != 'pull_request'
+        run: |
+          echo 'Not a pull request: a push to the branch is made by a maintainer, who needs no agreement.'
 
   compose:
     name: Compose file
