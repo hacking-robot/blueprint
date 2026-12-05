@@ -215,6 +215,29 @@ describe('the portal', () => {
     expect(history.location.href).toBe('/%')
   })
 
+  test('nor through an address that leads to the sign-in page once the router has resolved it', async () => {
+    // Before it matches a page, the router resolves an address as a browser does: `.` and `..` are taken out, a
+    // backslash is a slash, and a space at the end of a path is not kept. As written, each of these read as another
+    // page; sent to, each led to the sign-in page again. The page asks the router where an address leads now.
+    for (const at of [
+      '/signin?redirect=%2F.%2Fsignin',
+      '/signin?redirect=%2Fdocuments%2F..%2Fsignin',
+      '/signin?redirect=%2Fsignin%2F.',
+      '/signin?redirect=%2F%252e%2Fsignin',
+      '/signin?redirect=%2Fsignin%5C',
+      '/signin?redirect=%2Fsignin%20',
+    ]) {
+      const wire = fakeFetch(() => principal('alice'))
+      const { history } = open(at, wire)
+      await signInForm()
+      signInAs()
+      await screen.findByText(/You are signed in as/)
+      expect(history.location.href, at).toBe('/')
+      cleanup()
+      clearCredentials()
+    }
+  })
+
   test('asks the API when the page changes, and not when the pointer passes over a link', async () => {
     keepCredentials({ authorization: ALICE })
     const wire = fakeFetch(() => principal('alice'))
@@ -290,6 +313,32 @@ describe('the portal', () => {
       wire.answerWith(() => principal('alice'))
       fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
       await screen.findByText(/You are signed in as/)
+    }),
+  )
+
+  test(
+    'does not say the API could not be reached when it answered what its document does not say',
+    failing(async () => {
+      // A host that answers every path with its entry page, as a static host does when `config.json` names it for the
+      // API: the API is reached, and it is not there. Until the second review the panel said the API did not answer,
+      // and sent whoever reads the report to look for an API that is not running or does not allow the portal.
+      keepCredentials({ authorization: ALICE })
+      open(
+        '/',
+        fakeFetch(
+          () =>
+            new Response('<!doctype html><title>Blueprint</title>', {
+              status: 200,
+              headers: { 'Content-Type': 'text/html' },
+            }),
+        ),
+      )
+      await screen.findByText('Blueprint could not read what the API answered')
+      expect(document.body.textContent).toContain(
+        'The API answered 200, and not what its document says: the answer is not JSON',
+      )
+      expect(screen.queryByText('The API could not be reached')).toBeNull()
+      expect(document.body.textContent).not.toContain('did not answer')
     }),
   )
 

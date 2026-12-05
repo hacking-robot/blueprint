@@ -220,6 +220,37 @@ describe('the client of the API', () => {
       'The API answered 206, and not what its document says: the answer has no kind and name of a principal',
     )
   })
+
+  test('does not take for an API that did not answer one that answered what is not JSON', async () => {
+    // A static host that answers every path with its entry page, or a captive portal. The client read the body as
+    // JSON inside its call, and the failure of that reading was taken for a call that did not complete: until the
+    // second review this was an ApiUnreachableError, which says the API is not running or does not allow the portal.
+    for (const answer of [
+      () =>
+        new Response('<!doctype html><title>Blueprint</title>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html' },
+        }),
+      () => new Response('Not Found', { status: 200 }),
+      () =>
+        new Response('{not json', { status: 200, headers: { 'Content-Type': 'application/json' } }),
+    ]) {
+      const { client } = over(answer)
+      await expect(client.whoami()).rejects.toBeInstanceOf(ApiProtocolError)
+      await expect(client.whoami()).rejects.toThrow(
+        'The API answered 200, and not what its document says: the answer is not JSON',
+      )
+    }
+    // A body that stops arriving on its way is an answer that did not complete.
+    const cut = new Response(
+      new ReadableStream<Uint8Array>({
+        pull: (controller) => controller.error(new TypeError('terminated')),
+      }),
+      { status: 200 },
+    )
+    const { client } = over(() => cut)
+    await expect(client.whoami()).rejects.toBeInstanceOf(ApiUnreachableError)
+  })
 })
 
 describe('what the client knows of the document of the API', () => {

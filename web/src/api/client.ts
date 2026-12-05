@@ -77,6 +77,22 @@ export function principalOf(value: unknown, status = 200): Principal {
   return { kind, name, scopes: scopes as Principal['scopes'] }
 }
 
+/**
+ * The document of an answer that is not a refusal, or the error when the
+ * answer is not JSON. A host that answers every path with its entry page
+ * answers a call too, and the API did not write it. `status` is the one the
+ * answer came with.
+ */
+function documentOf(body: string | undefined, status: number): unknown {
+  // An answer with no body is given as nothing (openapi-fetch 0.17.0): not a document, and no fault of the reading.
+  if (body === undefined || body === '') return undefined
+  try {
+    return JSON.parse(body)
+  } catch {
+    throw new ApiProtocolError(status, 'the answer is not JSON')
+  }
+}
+
 export interface ApiClient {
   /** `GET /v1/whoami`: who the API takes the caller for. Any valid credentials are accepted. */
   whoami(options?: WhoamiOptions): Promise<Principal>
@@ -121,10 +137,14 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       const { data, error, response } = await send(() =>
         client.GET('/v1/whoami', {
           headers: authorization === undefined ? {} : { Authorization: authorization },
+          // The body comes as text, and is read as JSON outside the call. Read as JSON by the client, it failed
+          // inside the call when it was not JSON, where `send` cannot tell it from a call that did not complete,
+          // and a host that answered with its entry page was named as an API that did not answer.
+          parseAs: 'text',
         }),
       )
       if (!response.ok) return refused(response, error)
-      return principalOf(data, response.status)
+      return principalOf(documentOf(data, response.status), response.status)
     },
   }
 }

@@ -270,6 +270,25 @@ describe('the sign-in page', () => {
     expect(signedIn.calls).toHaveLength(0)
   })
 
+  test('does not say the API could not be reached when it answered what its document does not say', async () => {
+    // A host that answers every path with its entry page answers this call too: the API is reached, and it is not there.
+    const wire = fakeFetch(
+      () =>
+        new Response('<!doctype html><title>Blueprint</title>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html' },
+        }),
+    )
+    const signedIn = page(wire)
+    asAlice()
+    submit()
+    await screen.findByText('Blueprint could not read what the API answered')
+    expect(screen.queryByText('The API could not be reached')).toBeNull()
+    expect(document.body.textContent).not.toContain('did not answer')
+    expect(signedIn.calls).toHaveLength(0)
+    expect(readCredentials()).toBeUndefined()
+  })
+
   test('waits with the timers of the browser when a page gives it none, and a wait can be stopped', async () => {
     let ran = 0
     await new Promise<void>((done) => {

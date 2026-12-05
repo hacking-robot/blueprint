@@ -1,3 +1,6 @@
+import type { NavigateOptions } from '@tanstack/react-router'
+import type { PortalRouter } from './router'
+
 /**
  * The sign-in page of the portal (ui.md, section 7.7) and where it sends a
  * person once signed in.
@@ -11,7 +14,8 @@ export interface SignInSearch {
   /**
    * The address asked for before the sign-in page opened. Home when it was
    * none, when it is not a page of the portal, and when it is the sign-in page
-   * itself.
+   * itself as its address is written. An address that leads to that page only
+   * once the router has resolved it is Home too when the person is sent on.
    */
   readonly redirect: string
 }
@@ -27,19 +31,19 @@ export function isInside(href: string): boolean {
 }
 
 /**
- * Whether an address is the sign-in page itself, as the router matches that
- * page: whatever the case of its path, with its letters percent-encoded, and
- * with slashes to spare. The sign-in page sends a person to every page of the
- * portal but itself.
+ * Whether a pathname is the sign-in page, for one as the router hands it over
+ * (`location.pathname`) or as one is written: whatever the case of its path,
+ * with its letters percent-encoded, and with slashes to spare. The router
+ * matches that page under each of those spellings, and the portal took each
+ * for another page: a person who opened `/SIGNIN` was sent to the sign-in page
+ * with that address as the one to come back to, and having signed in was shown
+ * the form again, signed in.
  *
- * Compared as it was written, the router still matched each of those
- * spellings to the sign-in page, and the portal took it for another one: a
- * person who opened `/SIGNIN` was sent to the sign-in page with that address
- * as the one to come back to, and having signed in was shown the form again,
- * signed in.
+ * It does not say where an address leads once the router has resolved it,
+ * which is asked of the router (`leadsToTheSignInPage`).
  */
-export function isTheSignInPage(href: string): boolean {
-  const path = /^[^?#]*/.exec(href)?.[0] ?? ''
+export function isTheSignInPage(pathname: string): boolean {
+  const path = /^[^?#]*/.exec(pathname)?.[0] ?? ''
   let decoded = path
   try {
     decoded = decodeURI(path)
@@ -55,9 +59,31 @@ export function isTheSignInPage(href: string): boolean {
 }
 
 /**
- * Where the sign-in page sends a person once signed in: the address asked for
- * before it opened, when it is a page of the portal other than the sign-in
- * page, and Home otherwise.
+ * Whether an address leads to the sign-in page once the router has resolved
+ * it, as it resolves it when a person is sent there. Before it matches a
+ * page, the router takes `.` and `..` out of an address, reads a backslash as
+ * a slash, and keeps no tab around a path and no space at the end of one: so
+ * `/./signin`, `/d/../signin`, `/%2E/signin`, `/signin\` and `/signin ` all
+ * lead to the sign-in page, and each reads as another page as it is written.
+ * The first review kept each of them as the page to come back to, and a person
+ * was shown the form again through each. The router is asked here, and the
+ * answer is the matching it would do.
+ */
+export function leadsToTheSignInPage(router: PortalRouter, address: string): boolean {
+  // A navigation by `href`, as `navigate` takes one. `buildLocation` reads it for `navigate`, but its type names `to`
+  // alone.
+  const going: NavigateOptions = { href: address }
+  // The pathname that navigation would have, and the route matched there.
+  const { pathname } = router.buildLocation(going)
+  return router.getMatchedRoutes(pathname)[2]?.id === SIGN_IN
+}
+
+/**
+ * The address asked for before the sign-in page opened, when it is a page of
+ * the portal, and Home otherwise. Home too when the address is the sign-in
+ * page as it is written: nobody is sent back to that page from it. An address
+ * that leads there only once the router has resolved it is told apart when the
+ * person is sent on (`leadsToTheSignInPage`).
  */
 export function redirectOf(address: unknown): string {
   return typeof address === 'string' && isInside(address) && !isTheSignInPage(address)
