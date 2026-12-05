@@ -55,15 +55,16 @@ export function ifMatch(document: Revisioned): string {
 /**
  * Checks that what the API answered is the principal its document describes.
  * The types come from the document; this holds the answer to it at run time,
- * since what a server sends is not what a file says.
+ * since what a server sends is not what a file says. `status` is the one the
+ * answer came with, for the error that names it.
  */
-export function principalOf(value: unknown): Principal {
+export function principalOf(value: unknown, status = 200): Principal {
   if (typeof value !== 'object' || value === null) {
-    throw new ApiProtocolError(200, 'the answer is not a principal')
+    throw new ApiProtocolError(status, 'the answer is not a principal')
   }
   const { kind, name, scopes } = value as Record<string, unknown>
   if ((kind !== 'human' && kind !== 'service') || typeof name !== 'string') {
-    throw new ApiProtocolError(200, 'the answer has no kind and name of a principal')
+    throw new ApiProtocolError(status, 'the answer has no kind and name of a principal')
   }
   if (
     !Array.isArray(scopes) ||
@@ -71,7 +72,7 @@ export function principalOf(value: unknown): Principal {
       (scope) => typeof scope !== 'string' || !(SCOPES as readonly string[]).includes(scope),
     )
   ) {
-    throw new ApiProtocolError(200, 'the answer has no scopes of a principal')
+    throw new ApiProtocolError(status, 'the answer has no scopes of a principal')
   }
   return { kind, name, scopes: scopes as Principal['scopes'] }
 }
@@ -123,7 +124,7 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
         }),
       )
       if (!response.ok) return refused(response, error)
-      return principalOf(data)
+      return principalOf(data, response.status)
     },
   }
 }

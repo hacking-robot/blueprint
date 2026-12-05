@@ -19,6 +19,7 @@ import { basicCredentials, keepCredentials } from '../credentials'
 import { SIGNING_IN } from '../links'
 import { ErrorPanel } from './ErrorPanel'
 import { Logo } from './Logo'
+import { NotReady } from './NotReady'
 
 /** After this many attempts the API did not recognise, the page also says who to ask (ui.md, section 8). */
 export const WHO_TO_ASK_AFTER = 3
@@ -30,7 +31,7 @@ export type SignInFailure =
   | { readonly kind: 'colon' }
   | { readonly kind: 'not-recognised' }
   | { readonly kind: 'unreachable' }
-  | { readonly kind: 'not-ready' }
+  | { readonly kind: 'not-ready'; readonly requestId: string | undefined }
   | { readonly kind: 'rate-limited'; readonly seconds: number }
   | { readonly kind: 'refused'; readonly error: Error }
 
@@ -39,7 +40,7 @@ export function failureOf(error: unknown): SignInFailure {
   if (error instanceof ApiUnreachableError) return { kind: 'unreachable' }
   if (error instanceof ApiProblemError) {
     if (error.status === 401) return { kind: 'not-recognised' }
-    if (error.status === 503) return { kind: 'not-ready' }
+    if (error.status === 503) return { kind: 'not-ready', requestId: error.requestId }
     if (error.status === 429 && error.retryAfter !== undefined) {
       return { kind: 'rate-limited', seconds: error.retryAfter }
     }
@@ -159,20 +160,7 @@ export function SignIn({ api, apiOrigin, onSignedIn, schedule = withTimers }: Si
           </Alert>
         )
       case 'not-ready':
-        return (
-          <Alert color="orange" title="Blueprint is not ready">
-            <Stack gap="xs" align="flex-start">
-              <Text>The API is starting, or it is being maintained. Try again in a moment.</Text>
-              <Button
-                variant="outline"
-                leftSection={<IconRefresh />}
-                onClick={() => void latest.current()}
-              >
-                Retry
-              </Button>
-            </Stack>
-          </Alert>
-        )
+        return <NotReady onRetry={() => void latest.current()} requestId={failure.requestId} />
       case 'rate-limited':
         return (
           <Text role="alert" size="sm">

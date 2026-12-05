@@ -212,6 +212,14 @@ describe('the client of the API', () => {
       await expect(client.whoami(), JSON.stringify(value)).rejects.toBeInstanceOf(ApiProtocolError)
     }
   })
+
+  test('names the status of an answer that is not what the document says', async () => {
+    // Until the review it said 200 whatever the answer was.
+    const { client } = over(() => new Response('{"name":"alice"}', { status: 206 }))
+    await expect(client.whoami()).rejects.toThrow(
+      'The API answered 206, and not what its document says: the answer has no kind and name of a principal',
+    )
+  })
 })
 
 describe('what the client knows of the document of the API', () => {

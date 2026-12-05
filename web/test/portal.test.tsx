@@ -181,6 +181,98 @@ describe('the portal', () => {
     expect(history.location.href).toBe('/signin?redirect=%2F')
   })
 
+  test('sends nobody from the sign-in page back to it, however its address is spelled', async () => {
+    // The router matches the sign-in page whatever the case of its path, with its letters percent-encoded and with
+    // slashes to spare. Compared as it was written, each of these was taken for another page: the person was sent to
+    // the sign-in page with that address as the one to come back to, and signed in there found the form again.
+    for (const at of [
+      '/SIGNIN',
+      '/Signin?x=1',
+      '/%73ignin',
+      '/signin?redirect=%2Fsignin',
+      '/signin?redirect=%2FSIGNIN%3Fx%3D1',
+      '/signin?redirect=%2F%2573ignin',
+    ]) {
+      const wire = fakeFetch(() => principal('alice'))
+      const { history } = open(at, wire)
+      await signInForm()
+      signInAs()
+      await screen.findByText(/You are signed in as/)
+      expect(history.location.href, at).toBe('/')
+      cleanup()
+      clearCredentials()
+    }
+  })
+
+  test('keeps as where to come back to an address that is nearly the sign-in page and is not it', async () => {
+    // Percent-encoded letters are the sign-in page to the router. An escape that is not one is no page the router
+    // knows, and still a page of the portal: the person comes back to it, and finds that there is no page there.
+    const wire = fakeFetch(() => principal('alice'))
+    const { history } = open('/signin?redirect=%2F%25', wire)
+    await signInForm()
+    signInAs()
+    await screen.findByText('There is no page at this address')
+    expect(history.location.href).toBe('/%')
+  })
+
+  test('asks the API when the page changes, and not when the pointer passes over a link', async () => {
+    keepCredentials({ authorization: ALICE })
+    const wire = fakeFetch(() => principal('alice'))
+    const { router } = open('/', wire)
+    const brand = await screen.findByRole('link', { name: /Blueprint/ })
+    expect(wire.asked).toHaveLength(1)
+    // A link is loaded when the pointer comes over it. The frame asks who is signed in at each change of page, and
+    // asked it for each pass of the pointer as well: one call to the API for every link the pointer crossed.
+    for (let crossed = 0; crossed < 5; crossed += 1) {
+      fireEvent.mouseEnter(brand)
+      await new Promise((done) => setTimeout(done, 40))
+    }
+    await new Promise((done) => setTimeout(done, 100))
+    expect(wire.asked).toHaveLength(1)
+    // The page after the link is there when it is followed, and the frame asks then.
+    await act(async () => {
+      await router.navigate({ href: '/nothing-here' })
+    })
+    await waitFor(() => expect(wire.asked).toHaveLength(2))
+    await screen.findByText('There is no page at this address')
+    expect(screen.getByRole('button', { name: 'Account of alice' })).toBeTruthy()
+  })
+
+  test(
+    'says Blueprint is not ready when the API answers 503 to the person signed in, with the request id, and tries again',
+    failing(async () => {
+      // A plain page that says so (ui.md, section 8), as the sign-in page says it. Before the review the frame showed
+      // the 503 as a refusal, titled with the problem and saying it again as the body.
+      keepCredentials({ authorization: ALICE })
+      const wire = fakeFetch(() => problem(503, { title: 'Request timeout', requestId: 'req_503' }))
+      open('/', wire)
+      await screen.findByText('Blueprint is not ready')
+      expect(
+        screen.getByText(
+          'Blueprint is starting, or it is being maintained. Try again in a moment.',
+        ),
+      ).toBeTruthy()
+      expect(screen.queryByText('Request timeout')).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Account of alice' })).toBeNull()
+      // No way on to a page that is not ready either.
+      expect(screen.queryByRole('link', { name: /Back to the home page/ })).toBeNull()
+      // The request id of the answer: a report is matched to the logs by it.
+      expect(document.body.textContent).toContain('Request id: req_503')
+      wire.answerWith(() => principal('alice'))
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+      await screen.findByText(/You are signed in as/)
+      cleanup()
+      // With no document, as a server between the portal and the API answers: the page, and no refusal invented.
+      open(
+        '/',
+        fakeFetch(() => new Response(null, { status: 503 })),
+      )
+      await screen.findByText('Blueprint is not ready')
+      expect(screen.queryByText('The API refused the request')).toBeNull()
+      expect(screen.queryByText(/Request id:/)).toBeNull()
+    }),
+  )
+
   test(
     'says when the API does not answer, with its address and a way to try again, and then goes on',
     failing(async () => {
@@ -191,6 +283,9 @@ describe('the portal', () => {
       open('/', wire)
       await screen.findByText(/The API did not answer at/)
       expect(document.body.textContent).toContain(ORIGIN)
+      // Titled in words, as the sign-in page titles it, and not with the name of the class of the error.
+      expect(screen.getByText('The API could not be reached')).toBeTruthy()
+      expect(document.body.textContent).not.toContain('ApiUnreachableError')
       expect(screen.queryByRole('button', { name: 'Account of alice' })).toBeNull()
       wire.answerWith(() => principal('alice'))
       fireEvent.click(screen.getByRole('button', { name: 'Retry' }))

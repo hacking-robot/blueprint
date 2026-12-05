@@ -206,13 +206,15 @@ describe('the sign-in page', () => {
     expect(readCredentials()).toEqual({ authorization: ALICE })
   })
 
-  test('says Blueprint is not ready when the API answers 503, and tries again', async () => {
-    const wire = fakeFetch(() => new Response(null, { status: 503 }))
+  test('says Blueprint is not ready when the API answers 503, with the request id, and tries again', async () => {
+    const wire = fakeFetch(() => problem(503, { title: 'Request timeout', requestId: 'req_503' }))
     const signedIn = page(wire)
     asAlice()
     submit()
     await screen.findByText('Blueprint is not ready')
     expect(signedIn.calls).toHaveLength(0)
+    // The id of the request, which a report is matched to the logs by.
+    expect(document.body.textContent).toContain('Request id: req_503')
     wire.answerWith(() => principal('alice'))
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     await waitFor(() => expect(signedIn.calls).toHaveLength(1))

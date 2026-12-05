@@ -6,7 +6,9 @@ registerDom()
 const { cleanup, fireEvent, render, screen } = await import('@testing-library/react')
 const { MantineProvider } = await import('@mantine/core')
 const { ErrorPanel } = await import('../src/components/ErrorPanel')
-const { ApiProblemError, ApiUnreachableError } = await import('../src/api/problems')
+const { ApiProblemError, ApiProtocolError, ApiUnreachableError } = await import(
+  '../src/api/problems'
+)
 
 afterEach(cleanup)
 afterAll(unregisterDom)
@@ -43,13 +45,42 @@ describe('the panel of an error', () => {
     expect(tries.count).toBe(1)
   })
 
-  test('names an API that did not answer by the name of its error, with no request id', () => {
-    // Nothing answered, so there is no request to match to a log.
+  test('names an API that did not answer in words, as the sign-in page does, with no request id', () => {
+    // Nothing answered, so there is no request to match to a log. Until the review the title was the name of the
+    // class of the error.
     const unreachable = new ApiUnreachableError(ORIGIN)
     draw(unreachable, () => {})
-    expect(screen.getByText('ApiUnreachableError')).toBeTruthy()
+    expect(screen.getByText('The API could not be reached')).toBeTruthy()
     expect(screen.getByText(unreachable.message)).toBeTruthy()
+    expect(screen.queryByText('ApiUnreachableError')).toBeNull()
     expect(screen.queryByText(/Request id:/)).toBeNull()
+  })
+
+  test('names an answer that is not what the document says in words', () => {
+    const odd = new ApiProtocolError(200, 'the answer is not a principal')
+    draw(odd, () => {})
+    expect(screen.getByText('Blueprint could not read what the API answered')).toBeTruthy()
+    expect(screen.getByText(odd.message)).toBeTruthy()
+    expect(screen.queryByText('ApiProtocolError')).toBeNull()
+  })
+
+  test('does not say a refusal twice: with no detail, the title is all the API said', () => {
+    // The message of the error is its detail, or its title when there is none: shown under the same title, it read
+    // as the same line twice.
+    const bare = new ApiProblemError({
+      type: 'about:blank',
+      title: 'The API refused the request',
+      status: 503,
+    })
+    draw(bare, () => {})
+    expect(screen.getAllByText('The API refused the request')).toHaveLength(1)
+  })
+
+  test('names a fault of the page by the name of its error', () => {
+    const fault = new TypeError('x is not a function')
+    draw(fault, () => {})
+    expect(screen.getByText('TypeError')).toBeTruthy()
+    expect(screen.getByText('x is not a function')).toBeTruthy()
   })
 
   test('shows what was thrown and is no error, under a title that says so', () => {

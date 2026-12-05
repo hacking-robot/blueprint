@@ -1,12 +1,12 @@
 import { createFileRoute, useRouter } from '@tanstack/react-router'
 import { SignIn } from '../components/SignIn'
-import { isInside } from '../sign-in'
+import { redirectOf, type SignInSearch } from '../sign-in'
 
 export const Route = createFileRoute('/signin')({
-  // The address asked for before this page opened, or Home. One that is not a page of this portal is Home.
-  validateSearch: (search: Record<string, unknown>): { redirect: string } => ({
-    redirect:
-      typeof search.redirect === 'string' && isInside(search.redirect) ? search.redirect : '/',
+  // The address asked for before this page opened, or Home. Home for one that is not a page of this portal, and for
+  // this page itself: nobody is sent back to the sign-in page from it.
+  validateSearch: (search: Record<string, unknown>): SignInSearch => ({
+    redirect: redirectOf(search.redirect),
   }),
   component: SignInPage,
 })
