@@ -90,6 +90,18 @@ describe('the Compose file of the local stack', () => {
     expect(DEV_PROFILES.stack).toBe('app')
   })
 
+  test('the backend the portal calls reaches the API of the stack from the environment, as the switch does', async () => {
+    // Given in the shell or in a `.env` file, as `.env.example` shows, PORTAL_API_BASE_URL reached
+    // no container until the second review of P2: the API of the stack answered config.json with
+    // an empty address, whatever was given. Left out, it is empty, and the answer names the API's
+    // own origin.
+    const all = await services()
+    expect(all.api?.environment?.PORTAL_API_BASE_URL).toBe(`\${PORTAL_API_BASE_URL:-}`)
+    expect(all['s3-init']?.environment?.PORTAL_API_BASE_URL).toBe(
+      all.api?.environment?.PORTAL_API_BASE_URL,
+    )
+  })
+
   test('the dev server of the portal waits for a healthy API, and sends the paths of the API to it', async () => {
     // The server forwards what is not a file of the portal (D-17): it needs an API to send to.
     const all = await services()

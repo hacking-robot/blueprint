@@ -1,6 +1,5 @@
 import { ConfigError } from '../config'
-import { isPortalRequest, loadPortalFiles, portalResponse } from './files'
-import { PORTAL_CONFIG_PATH } from './paths'
+import { asksForTheConfig, isPortalRequest, loadPortalFiles, portalResponse, urlOf } from './files'
 
 /** What the dev server of the portal needs (D-17). */
 export interface PortalDevServerOptions {
@@ -61,12 +60,32 @@ async function forward(request: Request, api: URL): Promise<Response> {
 }
 
 /**
+ * The answer to a request whose URL cannot be read (`urlOf`): there is no
+ * path to serve and none to send on. Bun answers 400 itself to an HTTP/1.1
+ * request without a `Host` header; one whose header is not a host gets the
+ * same here, as RFC 9112, 3.2 asks. Made for each request, as a response is
+ * sent once.
+ */
+function unreadableRequest(): Response {
+  return new Response(
+    'Bad Request: the request has no URL that can be read. Its Host header is missing, empty, or not a host.\n',
+    {
+      status: 400,
+      headers: { 'Cache-Control': 'no-store', 'Content-Type': 'text/plain; charset=utf-8' },
+    },
+  )
+}
+
+/**
  * The dev server of the portal, as the Compose service `web` runs it. It
  * serves the files of the portal from the directory they are edited in, and
  * sends everything else to the API: the paths that stay the API's (FR-P3), a
  * write, and `config.json`, which the API makes from its setting as when it
- * serves the portal itself. So the browser sees one origin, as in the
- * deployment where the API serves the portal.
+ * serves the portal itself, under every spelling that asks for it. So the
+ * browser sees one origin, as in the deployment where the API serves the
+ * portal. A request whose URL cannot be read, as with a `Host` header that is
+ * not a host, has no path to serve or to send on: it is answered 400 here
+ * (`unreadableRequest`).
  *
  * The portal has no build of its own yet (P3 gives it one), so a file is read
  * from the disk on each request: an edit shows on the next load of the page.
@@ -94,10 +113,13 @@ export function startPortalDevServer(options: PortalDevServerOptions): {
     port: options.port ?? 5173,
     idleTimeout: 30,
     async fetch(request) {
-      const config = new URL(request.url).pathname === PORTAL_CONFIG_PATH
-      return !isPortalRequest(request) || config
+      // Read here, once: what follows needs a URL, and one that cannot be read is answered at once.
+      const url = urlOf(request)
+      if (url === undefined) return unreadableRequest()
+      // `config.json` goes to the API by the path as it decodes, as the API itself answers it.
+      return !isPortalRequest(request, url) || asksForTheConfig(url)
         ? forward(request, api)
-        : portalResponse(portal, request)
+        : portalResponse(portal, request, url)
     },
   })
   const { port } = server

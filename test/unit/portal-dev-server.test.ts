@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, spyOn, test } from 'bun:test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ConfigError } from '../../src/config'
@@ -8,6 +9,17 @@ import { API_PATHS } from '../../src/portal/paths'
 
 const ENTRY = '<!doctype html>\n<html lang="en">\n  <title>Blueprint</title>\n</html>\n'
 const SCRIPT = 'console.log("app")\n'
+
+/** The whole answer of a socket to a request as a client writes it, read until the socket closes. */
+function ask(port: number, request: string): Promise<string> {
+  return new Promise((done) => {
+    const socket = connect(port, '127.0.0.1', () => socket.write(request))
+    let received = ''
+    socket.on('data', (chunk) => (received += chunk.toString()))
+    socket.on('close', () => done(received))
+    socket.on('error', () => done(received))
+  })
+}
 
 /** The files of the portal, as a checkout has them while they are edited. */
 const where = mkdtempSync(join(tmpdir(), 'blueprint-portal-dev-'))
@@ -90,6 +102,32 @@ describe('the dev server of the portal', () => {
     expect(await response.json()).toMatchObject({ method: 'GET', path: '/config.json' })
   })
 
+  test('sends every spelling that asks for config.json to the API, as the API answers each from its setting', async () => {
+    // The path was compared as it was sent, and a letter or the dot encoded made the server answer
+    // by itself, with an empty address, without asking the API: where the API answers the same
+    // spellings from its setting (the second review of P2). A spelling that is encoded is sent as
+    // the client wrote it, and the API decodes it; the dot segments that the parser of a URL folds
+    // are folded before they are sent, and they are written on a socket here, as `fetch` folds them
+    // before the server sees them.
+    asked = []
+    const { port } = dev.server
+    if (port === undefined) throw new Error('the dev server of the test opened no port')
+    for (const path of ['/%63onfig.json', '/con%66ig.json', '/config%2Ejson', '/%63onfig%2Ejson']) {
+      const response = await fetch(`${dev.url}${path}`)
+      expect(response.status, path).toBe(200)
+      expect(await response.json(), path).toMatchObject({ method: 'GET', path })
+    }
+    for (const path of ['/./config.json', '/x/../config.json']) {
+      const answer = await ask(
+        port,
+        `GET ${path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n`,
+      )
+      expect(answer, path).toContain('200 OK')
+      expect(answer, path).toContain('"path":"/config.json"')
+    }
+    expect(asked).toHaveLength(6)
+  })
+
   test('does not send the config.json of the directory under another spelling that names it', async () => {
     // `/config.json/` resolves to that file, which says another backend; it was sent as it was (the review of P2).
     const response = await fetch(`${dev.url}/config.json/`)
@@ -104,6 +142,38 @@ describe('the dev server of the portal', () => {
     const response = await fetch(`${dev.url}/${'a'.repeat(4_100)}`)
     expect(response.status).toBe(200)
     expect(await response.text()).toBe(ENTRY)
+  })
+
+  test('answers 400 to a request whose Host header is not a host, asks the API nothing, and goes on serving', async () => {
+    // Bun builds `request.url` from the `Host` header: with one that is not a host, and with none
+    // at all on HTTP/1.0, it is a string that is not a URL. The server read it with `new URL` before
+    // anything else, which threw: Bun's own 500, on the paths of the API as well as on the files
+    // (the second review of P2). There is no path to serve and none to send on: as Bun answers 400
+    // itself to an HTTP/1.1 request without a `Host` header.
+    asked = []
+    const { port } = dev.server
+    if (port === undefined) throw new Error('the dev server of the test opened no port')
+    for (const [version, host] of [
+      ['HTTP/1.1', 'Host: ]\r\n'],
+      ['HTTP/1.1', 'Host: a b\r\n'],
+      ['HTTP/1.1', 'Host:\r\n'],
+      ['HTTP/1.1', 'Host: a/b\r\n'],
+      ['HTTP/1.1', 'Host: a@b\r\n'],
+      ['HTTP/1.1', 'Host: %zz\r\n'],
+      ['HTTP/1.1', 'Host: [\r\n'],
+      ['HTTP/1.0', ''],
+    ]) {
+      for (const path of ['/', '/config.json', '/v1/whoami']) {
+        const sent = `${host || `${version} without a Host header`} ${path}`
+        const answer = await ask(port, `GET ${path} ${version}\r\n${host}Connection: close\r\n\r\n`)
+        expect(answer.split('\r\n')[0], sent).toMatch(/^HTTP\/1\.[01] 400 /)
+        expect(answer, sent).toContain('Bad Request')
+      }
+    }
+    expect(asked).toEqual([])
+    // And it goes on serving the files, and sending to the API.
+    expect(await (await fetch(`${dev.url}/`)).text()).toBe(ENTRY)
+    expect((await fetch(`${dev.url}/v1/whoami`)).status).toBe(200)
   })
 
   test('sends the method, the headers, the query and the body as they came', async () => {

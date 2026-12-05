@@ -23,11 +23,14 @@ x-app-environment: &app-environment
   S3_SECRET_ACCESS_KEY: rustfsadmin
   PUBLIC_BASE_URL: http://localhost:3000
   LOG_LEVEL: debug
-  # Set by the developer, in the shell or in a .env file: the accounts of the portal, and whether it runs (D-17).
-  # With the switch on, the API answers the portal's files at http://localhost:3000/ from the image,
-  # and config.json names the API's own origin: PORTAL_API_BASE_URL is left out here.
+  # Set by the developer, in the shell or in a .env file: the accounts of the portal, whether it
+  # runs, and the backend the portal sends its calls to (D-17). With the switch on, the API answers
+  # the portal's files at http://localhost:3000/ from the image. Left out, the address is empty and
+  # config.json names the API's own origin; given, it reaches the API as the switch does (it reached
+  # no container until the second review of P2), and config.json names that backend.
   AUTH_BASIC_USERS: ${AUTH_BASIC_USERS:-}
   PORTAL_ENABLED: ${PORTAL_ENABLED:-false}
+  PORTAL_API_BASE_URL: ${PORTAL_API_BASE_URL:-}
 
 services:
   postgres:

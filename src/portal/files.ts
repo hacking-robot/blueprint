@@ -40,14 +40,30 @@ export function loadPortalFiles(apiBaseUrl: string, directory = PORTAL_DIRECTORY
 }
 
 /**
+ * The URL of a request, or `undefined` when it has none that can be read.
+ * Bun builds `request.url` from the `Host` header: with none at all it is
+ * what the request line holds, and with a header that is not a host (`]`,
+ * `a b`, `%zz`) a string that is not a URL. Such a request was a 500 on the
+ * API and on the dev server, with a line at `error` for each, until the second
+ * review of P2.
+ */
+export function urlOf(request: Request): URL | undefined {
+  try {
+    return new URL(request.url)
+  } catch {
+    return undefined
+  }
+}
+
+/**
  * The path of a request, decoded, or `undefined` when it cannot be the path
  * of a file: an encoding that is not valid, or a NUL byte, which Bun refuses
  * in the path of a file.
  */
-function decodedPath(url: string): string | undefined {
+function decodedPath(url: URL): string | undefined {
   let path: string
   try {
-    path = decodeURIComponent(new URL(url).pathname)
+    path = decodeURIComponent(url.pathname)
   } catch {
     return undefined
   }
@@ -59,12 +75,26 @@ function decodedPath(url: string): string | undefined {
  * the API, in the spelling it was sent in or in the one it decodes to. A
  * write is never the portal's, as it has none: the API answers it as a route
  * that does not exist.
+ *
+ * `url` is as `urlOf` read it. A request whose URL cannot be read is not
+ * brought here: the API answers it as it does with the portal off, and the
+ * dev server with a 400.
  */
-export function isPortalRequest(request: Request): boolean {
+export function isPortalRequest(request: Request, url: URL): boolean {
   if (request.method !== 'GET' && request.method !== 'HEAD') return false
-  if (isApiPath(new URL(request.url).pathname)) return false
-  const path = decodedPath(request.url)
+  if (isApiPath(url.pathname)) return false
+  const path = decodedPath(url)
   return path === undefined || !isApiPath(path)
+}
+
+/**
+ * Whether a request asks for `config.json`, by the one path that names it:
+ * the path as it decodes, as `answerTo` reads it. The API and the dev server
+ * decide on it alike, so that a spelling that is encoded (`/%63onfig.json`)
+ * is answered from the setting on both, and never by the dev server alone.
+ */
+export function asksForTheConfig(url: URL): boolean {
+  return decodedPath(url) === PORTAL_CONFIG_PATH
 }
 
 /**
@@ -78,9 +108,9 @@ export function isPortalRequest(request: Request): boolean {
  * the directory is what the image built, or the checkout of the developer.
  *
  * The `config.json` of the directory is never one of its files: the API makes
- * that answer from its setting, under the one path that asks for it
- * (`answerTo`). Any other spelling that would name the same file
- * (`/config.json/`, `//config.json`, `/%2fconfig.json`) is the entry page.
+ * that answer from its setting, under the one path that asks for it, as it
+ * decodes (`asksForTheConfig`). Any other spelling that would name the same
+ * file (`/config.json/`, `//config.json`, `/%2fconfig.json`) is the entry page.
  */
 async function fileOf(portal: PortalFiles, path: string | undefined): Promise<BunFile> {
   // Resolved here as well, so that the directory is compared as a path is, however it was written.
@@ -157,12 +187,11 @@ function configAnswer(apiBaseUrl: string, method: string): PortalAnswer {
 /**
  * Answers a request for the files of the portal (FR-P3): `config.json` from
  * the setting, a file of the directory when the path is one, and the entry
- * page for any other path. For a `GET` and a `HEAD`.
+ * page for any other path. For a `GET` and a `HEAD` whose URL `urlOf` read.
  */
-async function answerTo(portal: PortalFiles, request: Request): Promise<PortalAnswer> {
-  const path = decodedPath(request.url)
-  if (path === PORTAL_CONFIG_PATH) return configAnswer(portal.apiBaseUrl, request.method)
-  const file = await fileOf(portal, path)
+async function answerTo(portal: PortalFiles, request: Request, url: URL): Promise<PortalAnswer> {
+  if (asksForTheConfig(url)) return configAnswer(portal.apiBaseUrl, request.method)
+  const file = await fileOf(portal, decodedPath(url))
   const etag = etagOf(file)
   const headers = new Headers({ 'Cache-Control': NO_CACHE, ETag: etag })
   if (holdsCurrent(request, etag))
@@ -175,9 +204,13 @@ async function answerTo(portal: PortalFiles, request: Request): Promise<PortalAn
   return { body: file, response: new Response(null, { headers }) }
 }
 
-/** The answer to a request for the files of the portal, as a response. */
-export async function portalResponse(portal: PortalFiles, request: Request): Promise<Response> {
-  const { body, response } = await answerTo(portal, request)
+/** The answer to a request for the files of the portal, as a response. For a request `isPortalRequest` took, with the URL it was given. */
+export async function portalResponse(
+  portal: PortalFiles,
+  request: Request,
+  url: URL,
+): Promise<Response> {
+  const { body, response } = await answerTo(portal, request, url)
   return new Response(body, response)
 }
 
@@ -185,12 +218,15 @@ export async function portalResponse(portal: PortalFiles, request: Request): Pro
  * Answers with the files of the portal what no route of the API answered. It
  * is registered after the routes, so that a request an API route answers
  * never reaches it, and it lets a path of the API through to the 404 of the
- * API, as for a route that does not exist under one of them.
+ * API, as for a route that does not exist under one of them. A request whose
+ * URL cannot be read is left to the API as well: it answers 404 for a path
+ * of the portal, as with the portal off.
  */
 export function portalMiddleware(portal: PortalFiles): MiddlewareHandler<AppEnv> {
   return async (c, next) => {
-    if (!isPortalRequest(c.req.raw)) return next()
-    const { body, response } = await answerTo(portal, c.req.raw)
+    const url = urlOf(c.req.raw)
+    if (url === undefined || !isPortalRequest(c.req.raw, url)) return next()
+    const { body, response } = await answerTo(portal, c.req.raw, url)
     // Made through the context, which adds the headers set on it before this
     // handler ran, as the request ID: a response made without it gets none of
     // them. The file itself is what is passed, so that Bun sends it with its

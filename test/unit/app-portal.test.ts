@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path'
 import type { AppDeps } from '../../src/app'
 import { ConfigError } from '../../src/config'
 import { problemTypes } from '../../src/domain/problems'
+import type { Logger } from '../../src/obs/logger'
 import { loadPortalFiles, PORTAL_DIRECTORY } from '../../src/portal/files'
 import { API_PATHS, isApiPath } from '../../src/portal/paths'
 import { createTestApp, HUMANS } from '../helpers/app'
@@ -15,6 +16,26 @@ import { basicCredentials } from '../helpers/auth'
 const ENTRY = '<!doctype html>\n<html lang="en">\n  <title>Blueprint</title>\n</html>\n'
 /** What the file outside the files of the portal says. No answer may carry it. */
 const OUTSIDE = 'a file outside the files of the portal'
+
+/**
+ * The whole answer of a socket to a request as a client writes it, read until
+ * the socket closes. A `Request` cannot stand in for this: it resolves a
+ * plain `..`, folds a doubled slash, and gives its URL whatever `Host` header
+ * it is given.
+ */
+function ask(port: number, request: string): Promise<string> {
+  return new Promise((done) => {
+    const socket = connect(port, '127.0.0.1', () => socket.write(request))
+    let received = ''
+    socket.on('data', (chunk) => (received += chunk.toString()))
+    socket.on('close', () => done(received))
+    socket.on('error', () => done(received))
+  })
+}
+
+/** The answer of a socket to a plain `GET` of a path. */
+const get = (port: number, target: string) =>
+  ask(port, `GET ${target} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n`)
 
 /** A directory with the files of a portal, and a file outside them. */
 const where = mkdtempSync(join(tmpdir(), 'blueprint-portal-'))
@@ -356,16 +377,6 @@ describe('the portal switched on', () => {
     const server = Bun.serve({ port: 0, fetch: app.fetch })
     const { port } = server
     if (port === undefined) throw new Error('the server of the test opened no port')
-    const ask = (request: string) =>
-      new Promise<string>((done) => {
-        const socket = connect(port, '127.0.0.1', () => socket.write(request))
-        let received = ''
-        socket.on('data', (chunk) => (received += chunk.toString()))
-        socket.on('close', () => done(received))
-        socket.on('error', () => done(received))
-      })
-    const get = (target: string) =>
-      ask(`GET ${target} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n`)
     try {
       for (const target of [
         '/assets/..%2f..%2foutside%2fsecret.txt',
@@ -374,12 +385,12 @@ describe('the portal switched on', () => {
         '/%2e%2e/outside/secret.txt',
         '/assets/../../outside/secret.txt',
       ]) {
-        const answer = await get(target)
+        const answer = await get(port, target)
         expect(answer).toContain('200 OK')
         expect(answer).toContain(ENTRY.trim())
         expect(answer).not.toContain(OUTSIDE)
       }
-      const page = await get('/')
+      const page = await get(port, '/')
       expect(page).toContain(ENTRY.trim())
       expect(page.toLowerCase()).toContain(`content-length: ${Buffer.byteLength(ENTRY)}`)
       expect(page).toMatch(/^X-Request-Id: [\da-f-]{36}/m)
@@ -387,21 +398,78 @@ describe('the portal switched on', () => {
       // A doubled slash and a trailing one reach the handler as they were sent, and name the
       // config.json of the directory, which says another backend and is never sent.
       for (const target of ['//config.json', '/config.json/', '/%2fconfig.json']) {
-        const answer = await get(target)
+        const answer = await get(port, target)
         expect(answer, target).toContain('200 OK')
         expect(answer, target).toContain(ENTRY.trim())
         expect(answer, target).not.toContain('stale.example')
       }
       // A path longer than the system takes to open one, 4,096 bytes in the image.
-      const long = await get(`/${'a'.repeat(16_000)}`)
+      const long = await get(port, `/${'a'.repeat(16_000)}`)
       expect(long).toContain('200 OK')
       expect(long).toContain(ENTRY.trim())
       // Bun gives no length to a body it must not send: the answer names it.
-      const head = await ask('HEAD / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n')
+      const head = await ask(
+        port,
+        'HEAD / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n',
+      )
       expect(head).toContain('200 OK')
       expect(head.toLowerCase()).toContain(`content-length: ${Buffer.byteLength(ENTRY)}`)
       expect(head.endsWith('\r\n\r\n')).toBe(true)
       expect(head).not.toContain('Blueprint')
+    } finally {
+      server.stop(true)
+    }
+  })
+
+  test("a request whose Host header is not a host is the API's 404, as with the portal off, and nothing is logged at error", async () => {
+    // Bun builds `request.url` from the `Host` header: with one that is not a host, and with none
+    // at all on HTTP/1.0, it is a string that is not a URL. The middleware of the portal read it
+    // with `new URL`, which threw: a 500 where the API answers 404 with the portal off, and a line
+    // at `error` for each request (the second review of P2). A `Request` cannot be given such a
+    // header: its URL is the one it was made with.
+    const errors: string[] = []
+    const logger = {
+      child: () => logger,
+      debug() {},
+      info() {},
+      warn() {},
+      error(fields: unknown, message?: string) {
+        errors.push(message ?? String(fields))
+      },
+    } as unknown as Logger
+    const server = Bun.serve({
+      port: 0,
+      fetch: createTestApp({ portal: { directory, apiBaseUrl: '' }, logger }).app.fetch,
+    })
+    const { port } = server
+    if (port === undefined) throw new Error('the server of the test opened no port')
+    try {
+      for (const [version, host] of [
+        ['HTTP/1.1', 'Host: ]\r\n'],
+        ['HTTP/1.1', 'Host: a b\r\n'],
+        ['HTTP/1.1', 'Host:\r\n'],
+        ['HTTP/1.1', 'Host: a/b\r\n'],
+        ['HTTP/1.1', 'Host: a@b\r\n'],
+        ['HTTP/1.1', 'Host: %zz\r\n'],
+        ['HTTP/1.1', 'Host: [\r\n'],
+        ['HTTP/1.0', ''],
+      ]) {
+        for (const path of ['/', '/config.json', '/d/123']) {
+          const sent = `${host || `${version} without a Host header`} ${path}`
+          const answer = await ask(
+            port,
+            `GET ${path} ${version}\r\n${host}Connection: close\r\n\r\n`,
+          )
+          expect(answer.split('\r\n')[0], sent).toMatch(/^HTTP\/1\.[01] 404 /)
+          expect(answer, sent).toContain('application/problem+json')
+          // Nothing of the portal is sent to a request whose URL cannot be read.
+          expect(answer, sent).not.toContain('<title>Blueprint</title>')
+        }
+      }
+      // Each was a line at `error`, with the stack of a `TypeError`.
+      expect(errors).toEqual([])
+      // And the portal is served after them.
+      expect(await get(port, '/')).toContain(ENTRY.trim())
     } finally {
       server.stop(true)
     }
