@@ -1,0 +1,15 @@
+# Bun configuration of the conductor. Bun reads bunfig.toml from the directory it runs in alone:
+# measured on 2026-12-06, an install made in this folder does not see the file at the root of the
+# repository, so what the conductor asks of its tools is written here.
+
+[install]
+# As at the root of the repository: versions published less than three days ago are not resolved,
+# which limits the damage a compromised package release can do.
+minimumReleaseAge = "3d"
+
+[test]
+# As at the root of the repository. Coverage is collected when `bun test --coverage` is run.
+coverageSkipTestFiles = true
+coverageReporter = ["text", "lcov"]
+# A floor against regressions, not a target. A run below it fails.
+coverageThreshold = { lines = 0.9, functions = 0.9 }

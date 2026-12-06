@@ -22,6 +22,10 @@ web/dist
 docs
 test
 examples
+# The conductor is a package of its own (conductor/docs/plan.md, section 2), kept out whole: `.env` and
+# `.env.*` above name the root of the context alone, so the token of its service client, put in
+# conductor/.env, or a file left in its scratch would be copied into the image with everything else.
+conductor
 Dockerfile
 compose.yaml
 drizzle.config.ts

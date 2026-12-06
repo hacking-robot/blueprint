@@ -1,0 +1,6 @@
+{
+  // The options of the repository, as at its root; the files are the conductor's alone.
+  // A file of the repository outside this folder is checked by the root's own `bun check`.
+  "extends": ["../tsconfig.json"],
+  "include": ["src", "test"]
+}

@@ -1,0 +1,13 @@
+# The environment of the conductor: the address of the service and the token of its service client.
+.env
+.env.*
+!.env.example
+
+# What a session writes to work with, and nothing committed reads. Biome reads a hidden directory too,
+# so this line is what keeps scratch out of the repository's lint.
+.scratch/
+
+# Written by the tools: the install, and a run under coverage.
+node_modules
+coverage
+*.lcov

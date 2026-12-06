@@ -26,6 +26,14 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run lint
       - run: bun run typecheck
+      # The conductor is a package of its own, outside the workspaces, with a lockfile of its own
+      # (conductor/docs/plan.md, section 2): this checks that conductor/bun.lock records exactly what
+      # its package.json names. The lint of the root covers its files and the run below its tests; the
+      # typecheck of the root reads nothing under conductor/, so the folder checks its own types.
+      - run: bun install --frozen-lockfile
+        working-directory: conductor
+      - run: bun run typecheck
+        working-directory: conductor
       # Docker is present on the runner: the integration and contract tests start
       # their own PostgreSQL and RustFS containers.
       - run: bun test --coverage
