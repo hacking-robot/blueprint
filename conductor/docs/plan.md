@@ -23,7 +23,7 @@ guide:
 
 The product's requirements are in [prd.md](../../docs/prd.md), the design in [architecture.md](../../docs/architecture.md), the product's plan in [plan.md](../../docs/plan.md), its tasks in [tasks.md](../../docs/tasks.md). The conductor's own tasks, with their status, are in [tasks.md](tasks.md).
 
-> This plan was proposed on 2026-12-06, after a study of GitHub Spec Kit (v1.4.8, commit `be0c8d6`) and AWS AI-DLC (v2.11.5, commit `00b1e06`), reported to the product owner the same day. Revised later that day at his requirement: the stages are driven by the harness's own model, through an MCP server and per-harness command files, as Spec Kit's commands and AI-DLC's `/aidlc` are. It is a proposal until he has read it. Seven decisions are open; they are in the last section.
+> This plan was proposed on 2026-12-06, after a study of GitHub Spec Kit (v1.4.8, commit `be0c8d6`) and AWS AI-DLC (v2.11.5, commit `00b1e06`), reported to the product owner the same day. Revised later that day at his requirement: the stages are driven by the harness's own model, through an MCP server and per-harness command files, as Spec Kit's commands and AI-DLC's `/aidlc` are. It is a proposal until he has read it. Six decisions are open, in the last section; the name and the folder are decided (decision 2).
 
 ## 1. What the conductor is
 
@@ -39,7 +39,7 @@ It holds the boundary the plugin decision set on 2026-12-06: toward the product,
 
 ## 2. The rules the build keeps
 
-- **Outside the workspaces.** The conductor lives at `conductor/`, at the repository's top level (decision 2). It is not a member of the root `workspaces` (`packages/*` and `web` only); it carries its own `package.json` and its own lockfile, and deleting the folder removes the conductor, its plan and its tasks together.
+- **Outside the workspaces.** The conductor lives at `conductor/`, at the repository's top level (decision 2). It is not a member of the root `workspaces` (`packages/*` and `web` only); it carries its own `package.json` and its own lockfile, and deleting the folder removes the conductor, its plan and its tasks together. What names it outside the folder goes with it — the pattern of `.dockerignore` that keeps it out of the image, the steps of CI that install it, check its types and ask the image for it, and a sentence of CONTRIBUTING.md — and nothing in `src/`, `web/` or `packages/` reads the folder.
 - **No store changes in v1.** Everything the conductor needs is built: REST reads and writes with scoped tokens (R1.4, R1.5), the status lifecycle with approval by people only (R1.5), versions (R1.5), the audit log queried by document, client and time (R1.13), listing filtered by type and status (R1.7), templates (R1.13), keyword search (R1.10). The one store change that may come later is the shared-template change of decision 3, through the product's pipeline if he decides for it.
 - **No local authoritative state.** The only local files are the code, the per-harness command files, the environment with its service token, and scratch, and the MCP server keeps no state between calls. A crashed session loses nothing whose outcome mattered; the outcomes are documents and recorded decisions.
 - **Paths come from the store.** No artifact path or id is assembled by hand anywhere in the conductor; each is read from a store response. This is the defect the study found in Spec Kit, where eight of nine command prompts cite a constitution path that exists nowhere.

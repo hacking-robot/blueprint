@@ -4,7 +4,7 @@ Blueprint takes contributions: a defect and its fix, a gap in the documentation,
 
 ## What a change holds
 
-- **Its tests.** A change is sent once `bun run lint`, `bun run typecheck` and `bun test` pass. The integration and contract tests need Docker; `bun run test:unit` runs the others alone.
+- **Its tests.** A change is sent once `bun run lint`, `bun run typecheck` and `bun test` pass. The integration and contract tests need Docker; `bun run test:unit` runs the others alone. A change under `conductor/` is sent once `bun run typecheck` passes in that folder too, after `bun install` in it: the folder is a package of its own, and the typecheck of the root reads nothing there.
 - **Its page of the documentation**, when a reader meets the change. The guide is checked against the code: a test sends every request of the guide to the service, runs every command whose output is shown, and holds every file the guide shows whole equal to the file in the repository.
 
 "Run it locally" and "Check it" in the [README](README.md) say how a checkout is set up and what each command does.
