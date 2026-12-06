@@ -4,10 +4,26 @@ Blueprint takes contributions: a defect and its fix, a gap in the documentation,
 
 ## What a change holds
 
-- **Its tests.** A change is sent once `bun run lint`, `bun run typecheck` and `bun test` pass. The integration and contract tests need Docker; `bun run test:unit` runs the others alone.
+- **Its tests.** A change is sent once `bun run lint`, `bun run typecheck`, `bun test` and `bun run test:browser` pass. The integration and contract tests need Docker; `bun run test:unit` runs the others alone. The browser tests need the Chrome of the machine and nothing else: they build the portal and serve it from the application.
 - **Its page of the documentation**, when a reader meets the change. The guide is checked against the code: a test sends every request of the guide to the service, runs every command whose output is shown, and holds every file the guide shows whole equal to the file in the repository.
 
 "Run it locally" and "Check it" in the [README](README.md) say how a checkout is set up and what each command does.
+
+### The portal in a browser
+
+`bun run test:browser` opens the portal in Chrome, hidden, as the tests in `test/browser/` say. The application is the real one, with the services that need a store standing in, and a test chooses what the API answers.
+
+A test begins with what `test/browser/helpers.ts` gives: `signIn(page)` then `atHome(page)`, or `signedIn(page)` for both; `apiFor(page)` stands in for `GET /v1/whoami` and keeps its calls, and a test changes the answer with `answerWith`. When a page surprises, read `test/browser/.output/` for the test that failed before changing either.
+
+To look at the portal by hand, start the same server and open its address:
+
+```sh
+bun test/browser/serve.ts                        # builds the portal, then serves it on http://127.0.0.1:4318
+bunx playwright cli open http://127.0.0.1:4318   # in Chrome, hidden; `snapshot` gives the page as a tree
+bunx playwright cli close-all                     # when done
+```
+
+`playwright cli` is Playwright's command-line tool for an agent. It reads a page as a tree, clicks and types by what the tree names, lists the requests and the console, and answers the API for a page (`route`). It prints what it did as Playwright code, which is where a test begins. Its guide is in `.agents/skills/playwright-cli/`, which an agent loads by itself; `bunx playwright cli install --skills agents` writes it again once Playwright is changed. The account of the tests is `alice`, with the password `alice-password`. What the tool writes stays in `.playwright-cli/`, which Git ignores, since a snapshot may hold what was typed into a page.
 
 ## Send a pull request
 

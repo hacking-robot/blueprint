@@ -21,5 +21,9 @@
     "noUncheckedIndexedAccess": true,
     "noImplicitOverride": true
   },
-  "include": ["src", "packages", "scripts", "test", "examples", "drizzle.config.ts"]
+  // The browser tests, and what they share (helpers.ts), read what a page keeps and what its `fetch` answers, and
+  // need the types of the browser platform, which the API does not: they are checked apart
+  // (test/browser/tsconfig.json). The server of those tests and its configuration need none, and stay here.
+  "include": ["src", "packages", "scripts", "test", "examples", "drizzle.config.ts"],
+  "exclude": ["test/browser/*.browser.ts", "test/browser/helpers.ts"]
 }

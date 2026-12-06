@@ -30,6 +30,9 @@ report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
 .cache
 *.tsbuildinfo
 
+# what the browser tests write: for a test that failed, the page as a tree, a screenshot and a trace; and the report
+test/browser/.output
+
 # local model cache
 .models
 
@@ -39,3 +42,5 @@ report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
 
 # macOS
 .DS_Store
+# Playwright CLI output (may contain credentials)
+.playwright-cli/

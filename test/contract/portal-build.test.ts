@@ -1,12 +1,13 @@
 import { beforeAll, describe, expect, test } from 'bun:test'
 import { join } from 'node:path'
-import { loadPortalFiles } from '../../src/portal/files'
+import { loadPortalFiles, PORTAL_DIRECTORY } from '../../src/portal/files'
 import { contentSecurityPolicy } from '../../src/portal/policy'
 import { createTestApp } from '../helpers/app'
+import { buildThePortal } from '../helpers/portal-build'
 
 const REPOSITORY = join(import.meta.dir, '..', '..')
 /** Where the build writes, as the stage `portal` of the image does (`bun run build` in `web/`). */
-const DIST = join(REPOSITORY, 'web', 'dist')
+const DIST = PORTAL_DIRECTORY
 const API = 'https://api.example.com'
 const IMMUTABLE = 'public, max-age=31536000, immutable'
 
@@ -25,22 +26,6 @@ async function filesOfTheBuild(): Promise<string[]> {
     new Bun.Glob('**/*').scan({ cwd: DIST, onlyFiles: true, dot: true }),
   )
   return (files ?? []).sort()
-}
-
-/** Builds the portal where the API looks for its files. */
-async function buildThePortal(): Promise<void> {
-  const built = Bun.spawn(['bun', 'run', 'build'], {
-    cwd: join(REPOSITORY, 'web'),
-    // For production, as the stage `portal` of the image builds it, where NODE_ENV is not set and Vite chooses
-    // production. `bun test` runs with NODE_ENV=test, and the build inherited it until the fourth review of P3:
-    // Vite bundled the portal as for development, and these tests read a build that no image serves.
-    env: { ...process.env, NODE_ENV: 'production' },
-    stdout: 'pipe',
-    stderr: 'pipe',
-  })
-  const said = (await new Response(built.stdout).text()) + (await new Response(built.stderr).text())
-  const code = await built.exited
-  if (code !== 0) throw new Error(`the build of the portal ended with ${code}: ${said}`)
 }
 
 /** The API with the portal on, serving the build. */

@@ -92,7 +92,10 @@ bun run typecheck       # bun check
 bun test                # all tests; integration and contract tests start their own containers
 bun run test:unit       # unit tests only
 bun run test:coverage   # with coverage, below 90 % the run fails
+bun run test:browser    # the portal in Chrome: built first, served by the application, no container to start
 ```
+
+The browser tests open the portal as a person does, in the Chrome of the machine. For a test that failed they leave in `test/browser/.output/` the page as a tree, a screenshot and a trace.
 
 ## Contributing
 

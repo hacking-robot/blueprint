@@ -35,6 +35,28 @@ jobs:
           path: coverage/lcov.info
           if-no-files-found: error
 
+  browser:
+    name: Browser tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      # Installs exactly what bun.lock records, after the release-age gate of bunfig.toml.
+      - run: bun install --frozen-lockfile
+      # The browser tests build the portal, serve it from the application with the portal switched on, and open it
+      # in Chrome: the Chrome the runner holds, so no browser is installed. No store is started either: the services
+      # that need one are stand-ins.
+      - run: bun run test:browser
+      # What a failure left for each test: the page as a tree, a screenshot and a trace, and the report.
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: browser-tests
+          path: test/browser/.output
+          if-no-files-found: ignore
+
   agreement:
     name: The contributor agreement
     # On every run: GitHub offers a check to a rule only once it has reported a result on the branch.

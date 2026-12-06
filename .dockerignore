@@ -28,3 +28,6 @@ drizzle.config.ts
 biome.json
 contributors.json
 *.md
+# The skill with which an agent drives a browser in the checkout (.agents/skills), and what it writes there.
+.agents
+.playwright-cli
