@@ -8,10 +8,11 @@ import {
   IconDotsVertical,
   IconX,
 } from '@tabler/icons-react'
-import { Link, useNavigate } from '@tanstack/react-router'
+import { Link, useNavigate, useRouter } from '@tanstack/react-router'
 import { useEffect, useRef, useState } from 'react'
 import type { ApiClient, DocumentList, ListedDocument } from '../api/client'
 import { STAGES, STATUSES, TYPES } from '../api/client'
+import { ApiProblemError } from '../api/problems'
 import {
   addressOf,
   directionOf,
@@ -23,6 +24,7 @@ import {
   sorted,
   toggled,
 } from '../filters'
+import { signOutOf } from '../sign-in'
 import { ago, dayOf } from '../time'
 import { StageBadge, StatusBadge, TypeLabel } from './Badges'
 import { EmptyState } from './EmptyState'
@@ -314,6 +316,7 @@ export function DocTable({
  * more". It is drawn anew for each first page.
  */
 function Pages({ api, collection, filters, first, live, busy, onFilters }: DocTableProps) {
+  const router = useRouter()
   // The pages after the first, each with the cursor of the one after it.
   const [more, setMore] = useState<readonly DocumentList[]>([])
   const [reading, setReading] = useState(false)
@@ -333,7 +336,9 @@ function Pages({ api, collection, filters, first, live, busy, onFilters }: DocTa
   const isFiltered = filtered(filters)
 
   const loadMore = (): void => {
-    if (cursor === null || reading) return
+    // Not while the route reads the page again for other filters: the cursor is the one of the listing shown, which
+    // is not the one being read for. (Found in the first review of P4, 2026-12-06.)
+    if (cursor === null || reading || busy) return
     const ask = ++asking.current
     setReading(true)
     setFailure(undefined)
@@ -344,7 +349,10 @@ function Pages({ api, collection, filters, first, live, busy, onFilters }: DocTa
           if (asking.current === ask) setMore((pages) => [...pages, page])
         },
         (error: unknown) => {
-          if (asking.current === ask) setFailure(error)
+          if (asking.current !== ask) return
+          // The API no longer knows the credentials: the person signs in again, as for any page.
+          if (error instanceof ApiProblemError && error.status === 401) signOutOf(router)
+          setFailure(error)
         },
       )
       .finally(() => {
@@ -428,7 +436,14 @@ function Pages({ api, collection, filters, first, live, busy, onFilters }: DocTa
       )}
       {cursor !== null && documents.length > 0 && failure === undefined && (
         <div>
-          <Button variant="subtle" loading={reading} onClick={loadMore} className="bp-load-more">
+          <Button
+            variant="subtle"
+            loading={reading}
+            // Not while the route reads the page again for other filters (`loadMore`).
+            disabled={busy}
+            onClick={loadMore}
+            className="bp-load-more"
+          >
             Load more
           </Button>
         </div>

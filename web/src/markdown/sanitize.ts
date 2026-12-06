@@ -22,7 +22,11 @@
  * portal, and DOMPurify keeps them by default (measured on 2026-12-05: a form
  * with its action came through whole); a picture or a sound asked for by an
  * element of a document would be asked for without the credentials. A task is
- * drawn with an element of its own and not an `input` (`render.ts`).
+ * drawn with an element of its own and not an `input` (`render.ts`). For the
+ * same reason two attributes, which DOMPurify keeps as well, and which have
+ * the browser ask for a picture: `background` (found in Chrome 158 in the
+ * first review of P4, 2026-12-06: a table written with it kept it) and
+ * `poster`. `ping`, `longdesc` and the rest of that kind it refuses already.
  *
  * A drawing of Mermaid is not an article: it is drawn through the sanitiser
  * as well, with its defaults and none of these refusals, for its colours are
@@ -84,7 +88,7 @@ export const ARTICLE_REFUSALS: Refusals = {
     'meta',
     'base',
   ],
-  FORBID_ATTR: ['style', 'id', 'name'],
+  FORBID_ATTR: ['style', 'id', 'name', 'background', 'poster'],
 }
 
 /** Makes the sanitiser over a purifier. Held to return text: an answer that is not text is refused. */

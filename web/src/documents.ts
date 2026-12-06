@@ -42,6 +42,13 @@ export type DocumentAddress =
   | { readonly kind: 'revision'; readonly id: string; readonly revision: number }
   | { readonly kind: 'reference'; readonly reference: string }
 
+/**
+ * The greatest number of a revision the API keeps: a count of four bytes, as
+ * its table holds it. A greater one in an address is refused by the API as a
+ * request that does not match its schema, so it is no page.
+ */
+export const LAST_REVISION = 2_147_483_647
+
 /** Reads the address of a document: what stands after `/d/`, as the router gives it. */
 export function documentAt(splat: string): DocumentAddress {
   const parts = splat.split('/')
@@ -49,14 +56,15 @@ export function documentAt(splat: string): DocumentAddress {
   if (parts.length === 1 && id !== undefined && UUID.test(id)) {
     return { kind: 'document', id: id.toLowerCase() }
   }
-  // A revision is written as the API writes it: `v` and a count from one, without a zero in front.
+  // A revision is written as the API writes it: `v` and a count from one, without a zero in front, no greater than the API keeps. (Found in Chrome 158 in the first review of P4, 2026-12-06: a greater count was asked of the API, and the page said "Request validation failed", with a Retry.)
   if (
     parts.length === 3 &&
     id !== undefined &&
     UUID.test(id) &&
     of === 'v' &&
     revision !== undefined &&
-    /^[1-9]\d*$/.test(revision)
+    /^[1-9]\d*$/.test(revision) &&
+    Number(revision) <= LAST_REVISION
   ) {
     return { kind: 'revision', id: id.toLowerCase(), revision: Number(revision) }
   }
@@ -84,8 +92,8 @@ export const INACTIVE_STATUSES = STATUSES.filter(
 /**
  * Whether a document in review needs a person (ui.md, section 6.1): they are
  * one of its reviewers; and when it names no reviewer, one of its owners.
- * The API has no filter by reviewer in R1, so the listing gives the documents
- * a person owns, and this says which of them to show.
+ * The API has no filter by reviewer in R1, so Home reads the documents in
+ * review (`routes/index.tsx`), and this says which of them to show.
  */
 export function needsMe(document: Pick<ListedDocument, 'header'>, me: string): boolean {
   const { owners, reviewers } = document.header

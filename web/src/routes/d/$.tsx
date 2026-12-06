@@ -1,3 +1,4 @@
+import { anchorOf } from '@blueprint/schemas/anchors'
 import {
   Alert,
   Box,
@@ -22,7 +23,7 @@ import {
   useParams,
   useRouter,
 } from '@tanstack/react-router'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Document, Header, Version } from '../../api/client'
 import { ApiProblemError } from '../../api/problems'
 import { Article, type Composed, compose } from '../../components/Article'
@@ -126,7 +127,23 @@ function DocumentPage() {
   )
 }
 
-/** Scrolls to the part of the page a fragment names, as the headings of the article are named (ui.md, section 6.4). */
+/**
+ * Scrolls to the part of the page a fragment names (ui.md, section 6.4): an
+ * element that has it as its id, or a heading whose anchor it gives, as the
+ * rule that names headings makes one of a text (`anchorOf`). The second is for
+ * a link written with the text of the heading, as a wiki link writes it. Found
+ * in Chrome 158 in the first review of P4 (2026-12-06): looked up as written
+ * alone, `#Goals and non-goals` moved the page nowhere, though the address
+ * came to name it.
+ *
+ * The fragment is given whole, without its `#`: so the router gives the hash
+ * of an address (`useLocation`, read in router-core 1.171.39: the hash without
+ * its `#`, decoded, a percent sign kept as `%25`), and so the article gives
+ * what a link names (`targetOf`). Until the first review of P4 the first
+ * character was taken off it here, and nothing was found: a part was reached
+ * by the router's own scroll to an element named by the hash, which knows
+ * slugs alone.
+ */
 function toPart(hash: string): void {
   let id = hash
   try {
@@ -134,7 +151,48 @@ function toPart(hash: string): void {
   } catch {
     // Not an encoding: read as it is written.
   }
-  document.getElementById(id)?.scrollIntoView?.({ block: 'start' })
+  const part = document.getElementById(id) ?? document.getElementById(anchorOf(id))
+  part?.scrollIntoView?.({ block: 'start' })
+}
+
+/**
+ * Brings the page to the part its address names, and brings it back as often
+ * as what stands above that part changes its height (an image shown, a
+ * diagram drawn, a block of code coloured: `Article` says so through the
+ * function this gives), until the person scrolls from where the page was put.
+ * Found in Chrome 158 in the first review of P4 (2026-12-06): a page opened
+ * at its part, with an image above, stood 1,854 px above the part once the
+ * image was shown.
+ */
+function useStayingAtPart(hash: string): () => void {
+  // Where the page was put for its part: nothing when it was put nowhere, or the person has left that place.
+  const put = useRef<number | null>(null)
+  const part = useRef(hash)
+  part.current = hash
+  useEffect(() => {
+    // The person scrolls: what comes after is not to move the page under them.
+    const left = (): void => {
+      if (put.current !== null && Math.abs(window.scrollY - put.current) > 1) put.current = null
+    }
+    window.addEventListener('scroll', left, { passive: true })
+    return () => {
+      window.removeEventListener('scroll', left)
+      // Gone: what the article still has to show moves nothing.
+      put.current = null
+    }
+  }, [])
+  useEffect(() => {
+    // The page was opened at one of its parts, or sent there from a link, a reference or the outline.
+    put.current = null
+    if (hash === '') return
+    toPart(hash)
+    put.current = window.scrollY
+  }, [hash])
+  return (): void => {
+    if (put.current === null) return
+    toPart(part.current)
+    put.current = window.scrollY
+  }
 }
 
 /**
@@ -166,9 +224,12 @@ function Shown({ read }: { readonly read: Read }) {
   >(undefined)
   // The rail stands at the right from 1280 px; below that a button opens it as a panel (ui.md, section 10).
   const [rail, setRail] = useState(false)
+  const grew = useStayingAtPart(hash)
   useEffect(() => {
-    // The page was opened at one of its parts, or sent there from a reference that named one.
-    if (hash !== '') toPart(hash.slice(1))
+    // The panel of the rail, open for a line of its outline to be followed, closes when the address comes to name
+    // the part, that the part is seen. (Found in Chrome 158 in the first review of P4, 2026-12-06, at 390 px: it
+    // stayed open over the part.)
+    if (hash !== '') setRail(false)
   }, [hash])
 
   const current = read.version === null
@@ -367,6 +428,8 @@ function Shown({ read }: { readonly read: Read }) {
                       document.documentElement.getAttribute('data-mantine-color-scheme') === 'dark'
                     }
                     onOpen={open}
+                    onSignedOut={() => signOutOf(router)}
+                    onGrew={grew}
                   />
                 )}
               </Tabs.Panel>

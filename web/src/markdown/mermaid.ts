@@ -5,10 +5,21 @@
  * Three settings, each measured in Chrome 158 on 2026-12-05 under the policy
  * of the pages:
  *
- * - `securityLevel: 'strict'`: nothing in a diagram runs a script of its own,
- *   and a click that asked to would come out with no script. What Mermaid
- *   gives back is drawn through the sanitiser as well, as everything that
- *   comes from a document (`../components/Article.tsx`).
+ * - `securityLevel: 'strict'`: a click that asked to run a script comes out
+ *   with no script, and what Mermaid gives back is drawn through the sanitiser
+ *   as well, as everything that comes from a document
+ *   (`../components/Article.tsx`). While it draws, though, Mermaid writes the
+ *   markup of a label into the page as HTML, in an element of its own under
+ *   the body, and no sanitiser sees that: measured in Chrome 158 on
+ *   2026-12-06, a label `<img src=x onerror=…>` had the browser try its
+ *   handler, with `htmlLabels: false` as with a directive switching it on.
+ *   The policy of the pages is what stopped it (`src/portal/policy.ts`). So a
+ *   diagram is safe to draw under that policy, and under it alone: were a page
+ *   of the portal served without it, what a label of a diagram carries would
+ *   run. To draw without depending on the policy, Mermaid would have to draw
+ *   in a document apart, which is the product owner's to decide (tasks.md, the
+ *   first review of P4).
+ *   The links of a drawing are the article's once it is drawn (`directLinks`).
  * - `htmlLabels: false`: Mermaid writes the labels of eight kinds of diagram
  *   (a flowchart, a class, a state, an entity, a mind map, a journey, a
  *   requirement and a kanban) into an element `foreignObject`, which holds

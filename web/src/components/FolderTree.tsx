@@ -1,7 +1,10 @@
 import { Text } from '@mantine/core'
 import { IconChevronRight, IconFolder, IconFolderOpen } from '@tabler/icons-react'
+import { useRouter } from '@tanstack/react-router'
 import { type CSSProperties, type KeyboardEvent, useEffect, useId, useRef, useState } from 'react'
 import type { ApiClient, FolderList } from '../api/client'
+import { ApiProblemError } from '../api/problems'
+import { signOutOf } from '../sign-in'
 import { ErrorPanel } from './ErrorPanel'
 
 export interface FolderTreeProps {
@@ -132,31 +135,38 @@ function Undernote({
  * closes it where it is clicked on its mark.
  */
 export function FolderTree({ api, collection, root, selected, onSelect }: FolderTreeProps) {
+  const router = useRouter()
   const [open, setOpen] = useState<readonly string[]>([])
   const [under, setUnder] = useState<Readonly<Record<string, Under>>>({})
   // The line the tab comes to.
   const [at, setAt] = useState(0)
-  // What was asked for is dropped when the tree is gone, or asked for again: each ask has a number.
-  const asking = useRef(0)
+  // What was asked for is dropped when the tree is gone, or asked for again. Each ask has a number, kept by the folder
+  // asked for: two folders opened before either is answered are two asks, and the answer to the first is not dropped
+  // when the second is made. (Found in the first review of P4, 2026-12-06: one number served every read, so a folder
+  // stood on "Loading…" until the page was loaded again.)
+  const asking = useRef(new Map<string, number>())
   const tree = useId()
   useEffect(
     () => () => {
-      asking.current += 1
+      asking.current.clear()
     },
     [],
   )
 
   const read = (path: string): void => {
-    const ask = ++asking.current
+    const ask = (asking.current.get(path) ?? 0) + 1
+    asking.current.set(path, ask)
     setUnder((now) => ({ ...now, [path]: 'reading' }))
     api.listFolders({ collection, path }).then(
       (list) => {
-        if (asking.current === ask) {
-          setUnder((now) => ({ ...now, [path]: { folders: list.folders } }))
-        }
+        if (asking.current.get(path) !== ask) return
+        setUnder((now) => ({ ...now, [path]: { folders: list.folders } }))
       },
       (failed: unknown) => {
-        if (asking.current === ask) setUnder((now) => ({ ...now, [path]: { failed } }))
+        if (asking.current.get(path) !== ask) return
+        // The API no longer knows the credentials: the person signs in again, as for any page.
+        if (failed instanceof ApiProblemError && failed.status === 401) signOutOf(router)
+        setUnder((now) => ({ ...now, [path]: { failed } }))
       },
     )
   }

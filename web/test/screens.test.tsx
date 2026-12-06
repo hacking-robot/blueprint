@@ -128,18 +128,10 @@ const one = (document: unknown): Response => Response.json({ document })
 /** The listing of the documents as the screens ask for it: two pages where there are more than three. */
 function listing(request: Request): Response {
   const query = new URL(request.url).searchParams
-  // What needs a person: the documents in review that they own (ui.md, section 6.1).
-  const owner = query.get('owner')
-  if (owner !== null) {
-    return Response.json(
-      aList(
-        live.filter(
-          (document) =>
-            document.header.status === 'in-review' && document.header.owners.includes(owner),
-        ),
-        { count: 2 },
-      ),
-    )
+  // What needs a person (ui.md, section 6.1): the documents in review, all of them. The listing has no filter by
+  // reviewer, so Home chooses those that wait for the person.
+  if (query.get('status') === 'in-review' && query.get('collection') === null) {
+    return Response.json(aList(live.filter((document) => document.header.status === 'in-review')))
   }
   const collection = query.get('collection')
   if (collection === null) return Response.json(aList(live.slice(0, 3), { count: live.length }))
@@ -336,6 +328,19 @@ async function setWidth(width: number): Promise<void> {
 /** The state of the side navigation as it starts: shown, every group closed. */
 const START = { collapsed: false, open: { ...NO_GROUPS_OPEN } }
 
+/**
+ * What the page asked to be scrolled to, in order: the ids of the parts. The
+ * DOM of the tests lays nothing out, so `scrollIntoView` is a record here.
+ */
+function recordedScrolls() {
+  const scrolled: string[] = []
+  const was = Element.prototype.scrollIntoView
+  Element.prototype.scrollIntoView = function (this: Element): void {
+    scrolled.push(this.id)
+  }
+  return { scrolled, restore: () => (Element.prototype.scrollIntoView = was) }
+}
+
 /** A test knows the frame is drawn by the account of the person. */
 const signedIn = () => until(() => screen.findByRole('button', { name: 'Account of alice' }))
 
@@ -378,7 +383,7 @@ describe('Home (ui.md, section 6.1)', () => {
     const wire = anApi()
     open('/', wire)
     await greeting()
-    // In review for you: the documents in review that alice owns, and that wait for them alone.
+    // In review for you: the documents in review that wait for alice alone.
     const needs = screen.getByText('In review for you').closest('.bp-panel') as HTMLElement
     expect(needs.querySelector('p + p')?.textContent).toBe('1')
     expect(needs.querySelectorAll('li')).toHaveLength(1)
@@ -396,19 +401,108 @@ describe('Home (ui.md, section 6.1)', () => {
     await signedIn()
     expect(callsOf(wire)).toEqual([
       'GET /v1/whoami',
-      'GET /v1/documents?status=in-review&owner=alice&limit=100',
+      'GET /v1/documents?status=in-review&limit=100',
       'GET /v1/documents?sort=updated%3Adesc&limit=10&count=true',
     ])
+  })
+
+  test('a document that waits for the person as its reviewer is on the list, though somebody else owns it; and the listing is read page after page', async () => {
+    // Found in the first review of P4 (2026-12-06): Home asked the API for the documents in review that the person
+    // owns, and a document that named them its reviewer, and that somebody else owned, was not on their Home, as ui.md,
+    // section 6.1 says it is.
+    const inReview = [
+      aDocument({
+        id: '01a228c4-0000-7000-8000-000000000005',
+        title: 'Ledger: close the month',
+        path: 'initiative/ledger/prd/ledger-close.md',
+        owners: ['finance'],
+        reviewers: ['alice'],
+      }),
+      aDocument({
+        id: '01a228c4-0000-7000-8000-000000000006',
+        title: 'Kafka: upgrade the cluster',
+        type: 'runbook',
+        path: 'infrastructure/kafka/runbooks/upgrade.md',
+        owners: ['ops'],
+        reviewers: ['bob'],
+      }),
+      aDocument({
+        id: '01a228c4-0000-7000-8000-000000000007',
+        title: 'Ledger: run the backup',
+        type: 'runbook',
+        path: 'initiative/ledger/runbooks/backup.md',
+        owners: ['alice'],
+        reviewers: [],
+      }),
+    ].map((document) => ({ ...document, deleted_at: null }))
+    const wire = anApi({
+      '/v1/documents': (request) => {
+        const query = new URL(request.url).searchParams
+        if (query.get('status') !== 'in-review' || query.get('collection') !== null) {
+          return listing(request)
+        }
+        // In two pages: the second is asked for by the cursor of the first.
+        return Response.json(
+          aList(query.get('cursor') === null ? inReview.slice(0, 2) : inReview.slice(2), {
+            count: 3,
+            ...(query.get('cursor') === null ? { next: 'after-2' } : {}),
+          }),
+        )
+      },
+    })
+    open('/', wire)
+    await greeting()
+    const needs = screen.getByText('In review for you').closest('.bp-panel') as HTMLElement
+    expect(needs.querySelector('p + p')?.textContent).toBe('2')
+    expect([...needs.querySelectorAll('.bp-row-title')].map((link) => link.textContent)).toEqual([
+      'Ledger: close the month',
+      'Ledger: run the backup',
+    ])
+    await signedIn()
+    expect(callsOf(wire)).toContain('GET /v1/documents?status=in-review&limit=100')
+    expect(callsOf(wire)).toContain('GET /v1/documents?status=in-review&limit=100&cursor=after-2')
+  })
+
+  test('the documents in review are read page after page until the listing ends, and no further than a bound', async () => {
+    const { documentsInReview, IN_REVIEW_READ } = await import('../src/routes/index')
+    const many = Array.from({ length: 102 }, (_, at) => ({
+      ...prd,
+      id: `01a228c4-0000-7000-8000-${String(at).padStart(12, '0')}`,
+      deleted_at: null,
+    }))
+    let endless = false
+    const cursors: (string | undefined)[] = []
+    const api = {
+      listDocuments: async (query: { cursor?: string | undefined }) => {
+        cursors.push(query.cursor)
+        // A first page of a hundred and a cursor, then two and the end; and, when it never ends, a cursor for ever.
+        if (endless) return aList(many.slice(0, 100), { next: `after-${cursors.length}` })
+        return aList(query.cursor === undefined ? many.slice(0, 100) : many.slice(100), {
+          ...(query.cursor === undefined ? { next: 'after-100' } : {}),
+        })
+      },
+    }
+    expect((await documentsInReview(api)).map((document) => document.id)).toEqual(
+      many.map((document) => document.id),
+    )
+    expect(cursors).toEqual([undefined, 'after-100'])
+    // A listing that never ends is not read for ever: a bound, beyond which a document in review is not on Home.
+    endless = true
+    cursors.length = 0
+    expect(await documentsInReview(api)).toHaveLength(IN_REVIEW_READ)
+    expect(cursors).toHaveLength(IN_REVIEW_READ / 100)
   })
 
   test('nothing waits for the person', async () => {
     open(
       '/',
       anApi({
-        '/v1/documents': (request) =>
-          new URL(request.url).searchParams.get('owner') !== null
+        '/v1/documents': (request) => {
+          const query = new URL(request.url).searchParams
+          return query.get('status') === 'in-review' && query.get('collection') === null
             ? Response.json(aList([], { count: 0 }))
-            : listing(request),
+            : listing(request)
+        },
       }),
     )
     await greeting()
@@ -1119,8 +1213,106 @@ describe('the page of a document (ui.md, section 6.4)', () => {
     await waitFor(() => expect(history.location.hash).toBe('#goals'))
   })
   test('a hash of the address that is no encoding is read as it is written: the page is shown, and nothing is scrolled to', async () => {
-    open(`${AT}#%E0%A4%A`, anApi())
-    await thePage()
+    const scrolls = recordedScrolls()
+    try {
+      open(`${AT}#%E0%A4%A`, anApi())
+      await thePage()
+      await Bun.sleep(100)
+      expect(scrolls.scrolled).toEqual([])
+    } finally {
+      scrolls.restore()
+    }
+  })
+  test('a part is found by the text of its heading as well as by its anchor', async () => {
+    // Found in Chrome 158 in the first review of P4 (2026-12-06): a fragment was looked up as it was written, so a
+    // link to `#Goals and non-goals`, as a wiki link writes it, moved the page nowhere, though the address came to
+    // name it. The headings are named by the rule that makes an anchor of a text (`anchorOf`).
+    const scrolls = recordedScrolls()
+    const wire = anApi({
+      [`/v1/documents/${IDs.prd}/content`]: () =>
+        new Response(
+          '# Title\n\nText.\n\n[by its text](<#Goals and non-goals>) and [in capitals](<#GOALS AND NON-GOALS>)\n\n## Goals and non-goals\n\nText.',
+        ),
+    })
+    const { history } = open(AT, wire)
+    /** Waits for the address to name the fragment, and gives how many scrolls were made by then. */
+    const reached = async (fragment: string): Promise<number> => {
+      await waitFor(() => expect(decodeURIComponent(history.location.hash)).toBe(fragment))
+      return scrolls.scrolled.length
+    }
+    try {
+      await thePage()
+      await screen.findByRole('link', { name: 'in capitals' })
+      fireEvent.click(screen.getByRole('link', { name: 'by its text' }))
+      const first = await reached('#Goals and non-goals')
+      // The link is followed at once, and the address brings the page there again: what was asked for is the part.
+      expect(first).toBeGreaterThan(0)
+      expect(scrolls.scrolled.slice(0, first).every((id) => id === 'goals-and-non-goals')).toBe(
+        true,
+      )
+      fireEvent.click(screen.getByRole('link', { name: 'in capitals' }))
+      const second = await reached('#GOALS AND NON-GOALS')
+      expect(second).toBeGreaterThan(first)
+      expect(
+        scrolls.scrolled.slice(first, second).every((id) => id === 'goals-and-non-goals'),
+      ).toBe(true)
+      // A fragment that names no heading, by its text or by its anchor, moves the page nowhere.
+      act(() => history.replace(`${AT}#elsewhere`))
+      await reached('#elsewhere')
+      await Bun.sleep(100)
+      expect(scrolls.scrolled).toHaveLength(second)
+    } finally {
+      scrolls.restore()
+    }
+  })
+  test('the page is brought back to its part while an image above it is shown, and is left alone once the person has scrolled', async () => {
+    // Found in Chrome 158 in the first review of P4 (2026-12-06): opened at its part with an image above it, the page
+    // stood 1,854 px above the part once the image was shown.
+    const scrolls = recordedScrolls()
+    const urls = { create: URL.createObjectURL, revoke: URL.revokeObjectURL }
+    URL.createObjectURL = (): string => 'blob:copy'
+    URL.revokeObjectURL = (): void => {}
+    const FILE = `/v1/documents/${IDs.prd}/assets/mark.png`
+    const wire = anApi({
+      [`/v1/documents/${IDs.prd}/content`]: () =>
+        new Response(`![one](${ORIGIN}${FILE})\n\n![two](${ORIGIN}${FILE})\n\n## Goals\n\nText.`),
+      [FILE]: () =>
+        new Response('<svg xmlns="http://www.w3.org/2000/svg"></svg>', {
+          headers: { 'Content-Type': 'image/svg+xml' },
+        }),
+    })
+    open(`${AT}#goals`, wire)
+    const images = () => [...document.querySelectorAll<HTMLImageElement>('article img')]
+    try {
+      await thePage()
+      await waitFor(() =>
+        expect(images().map((image) => image.getAttribute('src'))).toEqual([
+          'blob:copy',
+          'blob:copy',
+        ]),
+      )
+      await Bun.sleep(100)
+      // Opened at its part: the page was put there, and nowhere else.
+      const opened = scrolls.scrolled.length
+      expect(opened).toBeGreaterThan(0)
+      expect(scrolls.scrolled.every((id) => id === 'goals')).toBe(true)
+      // An image above the part is shown: the part is brought back to where the page was put for it.
+      fireEvent.load(images()[0] as HTMLElement)
+      expect(scrolls.scrolled).toHaveLength(opened + 1)
+      // The person scrolls from there: what is shown after does not move the page under them.
+      const own = Object.getOwnPropertyDescriptor(window, 'scrollY')
+      Object.defineProperty(window, 'scrollY', { configurable: true, get: () => 120 })
+      fireEvent.scroll(window)
+      if (own === undefined) Reflect.deleteProperty(window, 'scrollY')
+      else Object.defineProperty(window, 'scrollY', own)
+      fireEvent.load(images()[1] as HTMLElement)
+      await Bun.sleep(100)
+      expect(scrolls.scrolled).toHaveLength(opened + 1)
+    } finally {
+      URL.createObjectURL = urls.create
+      URL.revokeObjectURL = urls.revoke
+      scrolls.restore()
+    }
   })
   test('a revision with a note of its change says it', async () => {
     const wire = anApi({
@@ -1144,6 +1336,18 @@ describe('the page of a document (ui.md, section 6.4)', () => {
     expect(within(drawer).getByRole('navigation', { name: 'Outline' })).toBeTruthy()
     // The button that closes it is named, for a screen reader.
     fireEvent.click(within(drawer).getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(there(screen.queryByRole('dialog'))).toBe(false))
+  })
+  test('the panel of the rail closes when a line of its outline is followed', async () => {
+    // Found in Chrome 158 in the first review of P4 (2026-12-06), at 390 px: the panel stayed open over the part it
+    // was asked for.
+    const { history } = open(AT, anApi())
+    await thePage()
+    fireEvent.click(screen.getByRole('button', { name: 'On this page' }))
+    const drawer = await until(() => screen.findByRole('dialog'))
+    // The article of the fixtures has two headings named "Goals": the first is followed.
+    fireEvent.click(drawer.querySelector('.bp-outline a[href$="#goals"]') as HTMLElement)
+    await waitFor(() => expect(history.location.hash).toBe('#goals'))
     await waitFor(() => expect(there(screen.queryByRole('dialog'))).toBe(false))
   })
   test('on the wide screen the rail is shown beside the article, and there is no button for it', async () => {
@@ -1277,6 +1481,25 @@ describe('the page of a document (ui.md, section 6.4)', () => {
         fireEvent.click(screen.getByRole('link', { name: 'the spec' }))
         await waitFor(() => expect(history.location.pathname).toBe('/signin'))
         expect(readCredentials()).toBeUndefined()
+      } finally {
+        copies.restore()
+      }
+    })
+    test('an image the API refuses as it knows the credentials no longer: the person signs in again', async () => {
+      // Found in the first review of P4 (2026-12-06): the image was said to be one whose file could not be read,
+      // and the credentials were kept.
+      const copies = localCopies()
+      const MARK = `/v1/documents/${IDs.prd}/assets/mark.png`
+      const wire = anApi({
+        [`/v1/documents/${IDs.prd}/content`]: () => new Response(`![mark](${ORIGIN}${MARK})`),
+        [MARK]: () => problem(401, { title: 'Unauthorized' }),
+      })
+      const { history } = open(AT, wire)
+      try {
+        await thePage()
+        await waitFor(() => expect(history.location.pathname).toBe('/signin'))
+        expect(readCredentials()).toBeUndefined()
+        expect(there(document.querySelector('.bp-image-not-read'))).toBe(false)
       } finally {
         copies.restore()
       }
@@ -1595,4 +1818,39 @@ describe('the states every screen must handle (ui.md, section 8)', () => {
       })
     })
   }
+})
+
+describe('the link back to Home, on a page that has no page to show (ui.md, section 8)', () => {
+  // Found in the first review of P4 (2026-12-06): the two links had no `preload={false}`, as every other link to a
+  // screen has, and a pass of the pointer over either made the calls of Home: `GET /v1/whoami` and three listings.
+  test('on the page that says there is no page at this address: a pass of the pointer over it asks for nothing', async () => {
+    const wire = anApi()
+    open('/d/01a228c4-0000-7000-8000-00000000dead', wire)
+    const back = await screen.findByRole('link', { name: 'Back to the home page' })
+    await signedIn()
+    await Bun.sleep(200)
+    const before = wire.asked.length
+    fireEvent.mouseEnter(back)
+    await Bun.sleep(300)
+    expect(wire.asked.slice(before).map((asked) => asked.url)).toEqual([])
+    // Followed, Home is loaded: the link leads there.
+    fireEvent.click(back)
+    await greeting()
+  })
+  test(
+    'on the page of a refusal: the same',
+    failing(async () => {
+      const wire = anApi({
+        [`/v1/documents/${IDs.prd}`]: () =>
+          problem(500, { title: 'Internal Server Error', detail: 'The database is gone.' }),
+      })
+      open(`/d/${IDs.prd}`, wire)
+      const back = await screen.findByRole('link', { name: 'Back to the home page' })
+      await Bun.sleep(200)
+      const before = wire.asked.length
+      fireEvent.mouseEnter(back)
+      await Bun.sleep(300)
+      expect(wire.asked.slice(before).map((asked) => asked.url)).toEqual([])
+    }),
+  )
 })

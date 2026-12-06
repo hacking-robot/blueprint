@@ -7,7 +7,9 @@ Documents live in collections, and a collection is of one of three kinds: an ini
 1. In the side navigation, under **Browse**, choose a group: **Initiatives**, **Applications** or **Infrastructure**. The number beside the name is the number of its collections.
 2. The group opens. Choose a collection.
 
-You can also open the page of a kind by its address, `/c/applications` for the applications: they are shown as cards, with the name of each collection, its description and its owners. An archived collection is greyed out and says **archived**.
+The page of a kind is reached from the page of a collection as well: the first step of its path, **Applications** in `Applications › Checkout`, leads there.
+
+You can also open the page of a kind by its address, `/c/applications` for the applications. It shows the collections as cards, with the name of each, its description and its owners. An archived collection is greyed out and says **archived**.
 
 A group with no collection yet says so. Collections are created by an administrator; the screen for it comes with the next ones.
 

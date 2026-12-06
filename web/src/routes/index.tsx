@@ -14,24 +14,57 @@ import {
 import { IconPin, IconPinnedOff } from '@tabler/icons-react'
 import { createFileRoute, Link, useLoaderData } from '@tanstack/react-router'
 import { type ReactNode, useState } from 'react'
-import type { Collection, ListedDocument } from '../api/client'
+import type { ApiClient, Collection, ListedDocument } from '../api/client'
 import { StatusBadge, TypeIcon } from '../components/Badges'
 import { collectionOf, KINDS, needsMe } from '../documents'
 import { keepPins, pinsKept } from '../pins'
 import { ago } from '../time'
 
+/**
+ * The most documents in review that are read to find the ones that wait for
+ * the person: twenty pages of a hundred. Beyond them a document in review is
+ * not on Home.
+ */
+export const IN_REVIEW_READ = 2_000
+
+/**
+ * Every document in review, page after page, as far as `IN_REVIEW_READ`. The
+ * listing has no filter by reviewer in R1: asked for the documents in review
+ * that the person owns (`owner`), it left out a document that named them its
+ * reviewer and that somebody else owned (found in the first review of P4,
+ * 2026-12-06, on the API), so the documents that wait for the person are
+ * chosen from these (`needsMe`).
+ */
+export async function documentsInReview(
+  api: Pick<ApiClient, 'listDocuments'>,
+): Promise<ListedDocument[]> {
+  const documents: ListedDocument[] = []
+  let cursor: string | undefined
+  do {
+    const page = await api.listDocuments({
+      status: ['in-review'],
+      limit: 100,
+      ...(cursor === undefined ? {} : { cursor }),
+    })
+    documents.push(...page.documents)
+    cursor = page.next_cursor ?? undefined
+  } while (cursor !== undefined && documents.length < IN_REVIEW_READ)
+  return documents
+}
+
 export const Route = createFileRoute('/')({
-  // Home asks the API three times. A pass of the pointer over a link to it is not to ask them.
+  // Home asks the API three times, and once more for each page of the documents in review. A pass of the pointer
+  // over a link to it is not to ask them.
   loader: async ({ context }) => {
     const me = (await context.me()).name
-    const [inReview, recent, collections] = await Promise.all([
-      context.api.listDocuments({ status: ['in-review'], owner: [me], limit: 100 }),
+    const [reviewing, recent, collections] = await Promise.all([
+      documentsInReview(context.api),
       context.api.listDocuments({ sort: 'updated:desc', limit: 10, count: 'true' }),
       context.api.collections(),
     ])
     return {
       me,
-      needs: inReview.documents.filter((document) => needsMe(document, me)),
+      needs: reviewing.filter((document) => needsMe(document, me)),
       recent: recent.documents,
       // The count of every live document, which says whether the instance is empty. When the API gives none, what is listed.
       count: recent.count ?? recent.documents.length,

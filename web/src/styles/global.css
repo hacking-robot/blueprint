@@ -164,6 +164,13 @@ body,
       padding: 6px 12px;
     }
   }
+
+  /* The words of a cell stay whole: a column is never narrower than its longest word, and a table too wide for
+     its place scrolls in its frame. (Found in the first review of P4, 2026-12-06: with the article's
+     `overflow-wrap: anywhere` reaching the cells, a column was given 70 px and drew `Offset` and `s`.) */
+  .bp-table table {
+    overflow-wrap: break-word;
+  }
 }
 
 /* A list of tasks (ui.md, section 6.4): the box stands where the bullet would, and a task done is struck through. */
@@ -493,6 +500,15 @@ body,
   tbody td:first-child {
     min-width: 20rem;
   }
+}
+
+/* A badge of the table is never cut: its text is what says the status and the stage (ui.md, section 8), and a
+   column too narrow sends the table scrolling in its frame. Found in Chrome 158 in the first review of P4
+   (2026-12-06): a badge is an inline grid with its overflow hidden, so the table counted its least width as
+   nothing, and below 1536 px it drew `IMPLEME…`. */
+.bp-doc-table .bp-status,
+.bp-doc-table .bp-stage {
+  min-width: max-content;
 }
 
 .bp-sort {

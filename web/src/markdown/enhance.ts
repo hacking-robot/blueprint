@@ -50,16 +50,26 @@ export function nameHeadings(article: ArticleRoot): Heading[] {
   return outline
 }
 
-/** Tells where each link leads, and writes the address the portal gives it. */
+/**
+ * Tells where each link leads, and writes the address the portal gives it. A
+ * link of an article is an `a[href]`; a link of a drawing is an `a` of SVG,
+ * which names its address as `xlink:href`, and has that taken off when the
+ * portal's address is written for it.
+ */
 export function directLinks(article: ArticleRoot, documentPath: string): void {
-  for (const link of article.querySelectorAll<HTMLAnchorElement>('a[href]')) {
-    const target = targetOf(link.getAttribute('href') ?? '', documentPath)
+  for (const link of article.querySelectorAll<Element>('a')) {
+    const written = link.getAttribute('href') ?? link.getAttribute('xlink:href')
+    if (written === null) continue
+    const target = targetOf(written, documentPath)
     link.setAttribute(LINK, target.kind)
     link.setAttribute(TARGET, JSON.stringify(target))
     const address = addressOf(target)
-    if (address !== '') link.setAttribute('href', address)
+    if (address !== '') {
+      link.setAttribute('href', address)
+      link.removeAttribute('xlink:href')
+    }
     // A link to the outside opens in a tab of its own, and names nothing of the page it left (ui.md, section 7.8).
-    if (target.kind === 'outside' && /^(https?:)?\/\//i.test(link.getAttribute('href') ?? '')) {
+    if (target.kind === 'outside' && /^(https?:)?\/\//i.test(written)) {
       link.setAttribute('target', '_blank')
       link.setAttribute('rel', 'noopener noreferrer')
     }
@@ -81,6 +91,29 @@ export function followedOf(link: Element): LinkTarget | undefined {
 }
 
 /**
+ * Whether every candidate of a `srcset` is a picture written into the document.
+ * One that is not would be asked for as written, without the credentials. A
+ * candidate ends at a comma, as in the browser's own reading.
+ */
+const writtenIn = (srcset: string): boolean =>
+  srcset.split(',').every((candidate) => /^\s*data:/i.test(candidate))
+
+/**
+ * Takes the candidates off a picture unless all of them are written into the
+ * document, with the `sizes` that chose among them: the browser takes a
+ * candidate over `src`, and asks for it as written. Found in Chrome 158 in the
+ * first review of P4 (2026-12-06): an image written in HTML with a `srcset`
+ * kept it, and on a display of two device pixels by one the browser chose its
+ * candidate over the local copy of the file, asked the API for it without the
+ * credentials, and showed the image broken.
+ */
+function unofferCandidates(picture: Element): void {
+  if (writtenIn(picture.getAttribute('srcset') ?? '')) return
+  picture.removeAttribute('srcset')
+  picture.removeAttribute('sizes')
+}
+
+/**
  * Marks the images that show a file of the API, and takes their address off
  * them meanwhile: asked for as written, the API would answer to a request with
  * no credentials. An image that is not a file of the API is a link to where it
@@ -90,9 +123,10 @@ export function followedOf(link: Element): LinkTarget | undefined {
  * shown as it is.
  */
 export function markImages(article: ArticleRoot, documentPath: string): void {
-  for (const image of article.querySelectorAll<HTMLImageElement>('img[src]')) {
+  for (const image of article.querySelectorAll<HTMLImageElement>('img')) {
+    unofferCandidates(image)
     const source = image.getAttribute('src') ?? ''
-    if (source.startsWith('data:')) continue
+    if (source === '' || source.startsWith('data:')) continue
     const target = targetOf(source, documentPath)
     if (target.kind === 'asset') {
       image.setAttribute(IMAGE, target.path)
@@ -109,6 +143,24 @@ export function markImages(article: ArticleRoot, documentPath: string): void {
       image.replaceWith(link)
     }
   }
+  // A picture inside a drawing of SVG is asked for by the browser as written, which sends no credentials (found in
+  // Chrome 158 in the first review of P4, 2026-12-06: a 401 for each). One that is a file of the API is shown from a
+  // local copy, as an image is; another has its address taken off, for a drawing has no link to leave in its place.
+  for (const picture of article.querySelectorAll<SVGImageElement>('image')) {
+    const source = picture.getAttribute('href') ?? picture.getAttribute('xlink:href') ?? ''
+    if (source === '' || source.startsWith('data:')) continue
+    const target = targetOf(source, documentPath)
+    picture.removeAttribute('xlink:href')
+    if (target.kind !== 'asset') {
+      picture.removeAttribute('href')
+      continue
+    }
+    picture.setAttribute(IMAGE, target.path)
+    picture.setAttribute('href', WAITING)
+    picture.classList.add('bp-image-waiting')
+  }
+  // What a `picture` offers to its image is read the same way.
+  for (const source of article.querySelectorAll('source')) unofferCandidates(source)
 }
 
 /** Gives each table a frame, that a wide one scrolls instead of overflowing the page. */

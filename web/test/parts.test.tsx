@@ -1,5 +1,5 @@
 import { afterAll, afterEach, describe, expect, test } from 'bun:test'
-import type { AssetList, DocumentLinks } from '../src/api/client'
+import type { AssetList, DocumentLinks, FolderList } from '../src/api/client'
 import { registerDom } from './helpers/dom'
 import { drawIn } from './helpers/draw'
 import {
@@ -664,6 +664,57 @@ describe('the tree of folders (ui.md, sections 6.3 and 10)', () => {
     await waitFor(() => expect(tree.container.textContent).toContain('No folder under prd.'))
     expect(asked).toBe(2)
   })
+  test('two folders opened before either is answered both show what is under them', async () => {
+    // Found in the first review of P4 (2026-12-06): one number served every read of the tree, so the answer to the
+    // first folder asked was dropped when the second was asked, and that folder stood on "Loading…" until the page
+    // was loaded again.
+    const held: (() => void)[] = []
+    const drawn = await drawIn(
+      <FolderTree
+        api={{
+          listFolders: (query) =>
+            new Promise<FolderList>((resolve) =>
+              held.push(() => resolve(folders(query.path ?? '', [[`${query.path}/deep`, 2]]))),
+            ),
+        }}
+        collection={COLLECTION}
+        root={
+          folders(COLLECTION, [
+            ['applications/checkout/prd', 12],
+            ['applications/checkout/adr', 3],
+          ]).folders
+        }
+        selected=""
+        onSelect={() => {}}
+      />,
+    )
+    const twistOf = (name: string): HTMLElement => {
+      const line = [...drawn.container.querySelectorAll<HTMLElement>('.bp-tree-line')].find(
+        (one) => one.querySelector('.bp-tree-name')?.textContent === name,
+      )
+      if (line === undefined) throw new Error(`no line ${name}`)
+      return line.querySelector<HTMLElement>('.bp-tree-twist') as HTMLElement
+    }
+    fireEvent.click(twistOf('prd'))
+    fireEvent.click(twistOf('adr'))
+    await waitFor(() => expect(held).toHaveLength(2))
+    // The answers come in the order they were asked.
+    for (const answer of held) answer()
+    await waitFor(() =>
+      expect(
+        [...drawn.container.querySelectorAll('.bp-tree-name')].map((name) => name.textContent),
+      ).toEqual(['Every folder', 'prd', 'deep', 'adr', 'deep']),
+    )
+    expect(drawn.container.querySelectorAll('.bp-tree-under')).toHaveLength(0)
+  })
+  test('the API no longer knows the credentials: the person is sent to the sign-in page', async () => {
+    // Found in the first review of P4 (2026-12-06): the refusal was said under the folder, and the credentials kept.
+    keepCredentials({ authorization: ALICE })
+    const tree = await aTree('', { under: () => aRefusal(401, 'Unauthorized') })
+    fireEvent.click(tree.line('prd') as HTMLElement)
+    await waitFor(() => expect(tree.container.textContent).toContain('The sign-in page'))
+    expect(readCredentials()).toBeUndefined()
+  })
   test('the keys: the arrows walk among the lines, the right one opens a folder, the left one closes it or climbs', async () => {
     const tree = await aTree('', { under: (path) => folders(path, [[`${path}/arch`, 3]]) })
     const focused = () =>
@@ -903,6 +954,34 @@ describe('the table of documents (ui.md, section 6.3)', () => {
       expect(table.container.querySelectorAll('[data-document-id]')).toHaveLength(4),
     )
   })
+  test('the API no longer knows the credentials: the person is sent to the sign-in page', async () => {
+    // Found in the first review of P4 (2026-12-06): the 401 was shown as a refusal of the page after the one shown,
+    // with a Retry, and the credentials were kept.
+    keepCredentials({ authorization: ALICE })
+    await aTable({
+      first: aList(docs, { next: 'cursor-6' }),
+      more: () => {
+        throw aRefusal(401, 'Unauthorized')
+      },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
+    await waitFor(() => expect(screen.getByText('The sign-in page')).toBeTruthy())
+    expect(readCredentials()).toBeUndefined()
+  })
+  test('"Load more" is not offered, and asks for nothing, while the page is read again for other filters', async () => {
+    // Found in the first review of P4 (2026-12-06): asked then, it read the page after the cursor of the listing
+    // shown, under the filters being chosen, which are not those of that listing.
+    const table = await aTable({
+      busy: true,
+      first: aList(docs, { count: 6, next: 'cursor-busy' }),
+      more: () => aList([aListedDocument({ id: IDs.flow, title: 'A fourth' })]),
+    })
+    const more = screen.getByRole('button', { name: 'Load more' }) as HTMLButtonElement
+    expect(more.disabled).toBe(true)
+    fireEvent.click(more)
+    await Bun.sleep(50)
+    expect(table.asked).toEqual([])
+  })
   test('an empty collection, one whose documents are none of them active, and no match for the filters', async () => {
     const empty = await aTable({ first: aList([], { count: 0 }), live: 0 })
     expect(empty.container.textContent).toContain('No documents yet.')
@@ -955,6 +1034,19 @@ describe('the table of documents (ui.md, section 6.3)', () => {
     expect(items.map((item) => item.textContent)).toEqual(['Open'])
     fireEvent.click(itemNamed(items, 'Open'))
     await waitFor(() => expect(table.at()).toBe(`/d/${IDs.adr}`))
+  })
+  test('keeps a badge of the table whole, and a word of a cell of an article whole, by the style sheet', async () => {
+    // The DOM of the tests lays nothing out, so what is held is the rule. Measured in Chrome 158 in the first review
+    // of P4 (2026-12-06): a badge of the table was cut (`IMPLEME…`) below 1536 px, for a badge is an inline grid with
+    // its overflow hidden, which the table counts as nothing wide; and the `overflow-wrap: anywhere` of the article
+    // reached its tables, where `Offsets` was drawn `Offset` and `s`.
+    const sheet = await Bun.file(new URL('../src/styles/global.css', import.meta.url)).text()
+    expect(sheet).toMatch(
+      /\.bp-doc-table \.bp-status,\s*\.bp-doc-table \.bp-stage \{\s*min-width: max-content;/,
+    )
+    expect(sheet).toMatch(/\.bp-table table \{\s*overflow-wrap: break-word;/)
+    // The rest of the article wraps anywhere still.
+    expect(sheet).toMatch(/\.bp-article \{[^}]*overflow-wrap: anywhere;/)
   })
   test('while the route reads the page again, the table is marked busy', async () => {
     const table = await aTable({ busy: true })

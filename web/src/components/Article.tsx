@@ -1,7 +1,15 @@
 import { type MouseEvent, useEffect, useRef } from 'react'
 import type { ApiClient } from '../api/client'
+import { ApiProblemError } from '../api/problems'
 import { bodyOf } from '../markdown/body'
-import { codeBlocks, followedOf, type Heading, IMAGE, prepareArticle } from '../markdown/enhance'
+import {
+  codeBlocks,
+  directLinks,
+  followedOf,
+  type Heading,
+  IMAGE,
+  prepareArticle,
+} from '../markdown/enhance'
 import type { LinkTarget } from '../markdown/links'
 import { renderMarkdown } from '../markdown/render'
 import type { ArticleServices } from '../markdown/services'
@@ -11,6 +19,8 @@ export interface Composed {
   readonly html: string
   readonly outline: readonly Heading[]
   readonly rawHtml: boolean
+  /** The path of the document, as the links of what is drawn are directed by it: the article, and each drawing in it. */
+  readonly path: string
 }
 
 /**
@@ -29,7 +39,7 @@ export function compose(
   const page = document.createElement('template')
   page.innerHTML = services.sanitize(html)
   const outline = prepareArticle(page.content, path)
-  return { html: page.innerHTML, outline, rawHtml }
+  return { html: page.innerHTML, outline, rawHtml, path }
 }
 
 export interface ArticleProps {
@@ -42,6 +52,14 @@ export interface ArticleProps {
   readonly dark: boolean
   /** A link to a document, to a reference, to a part of the document or to a file was followed. A link to the outside is not: the browser opens it. */
   readonly onOpen: (target: LinkTarget) => void
+  /** The API no longer knows the credentials (a 401 of the file of an image): the person signs in again, as for any page. */
+  readonly onSignedOut?: () => void
+  /**
+   * The article changed its height: an image was shown or said not to be read, a
+   * diagram was drawn or said not to be, a block of code was coloured. A page
+   * brought to one of its parts is brought back to it (`routes/d/$.tsx`).
+   */
+  readonly onGrew?: () => void
 }
 
 /** Each drawing has an id of its own in the page, which its parts are named by: never one used before. */
@@ -56,8 +74,8 @@ function sayNotDrawn(before: HTMLElement): void {
   before.before(note)
 }
 
-/** What stands where the file of an image could not be read. */
-function sayNotRead(image: HTMLImageElement, path: string): void {
+/** What stands where the file of an image could not be read: an image, or a picture inside a drawing of SVG. */
+function sayNotRead(image: Element, path: string): void {
   const note = document.createElement('span')
   note.className = 'bp-image-not-read'
   note.textContent = `${image.getAttribute('alt') || path} (the file of this image could not be read)`
@@ -76,8 +94,20 @@ function sayNotRead(image: HTMLImageElement, path: string): void {
  * it in Blueprint, and one to the outside opens a tab of its own (ui.md,
  * section 7.8).
  */
-export function Article({ composed, api, services, dark, onOpen }: ArticleProps) {
+export function Article({
+  composed,
+  api,
+  services,
+  dark,
+  onOpen,
+  onSignedOut,
+  onGrew,
+}: ArticleProps) {
   const article = useRef<HTMLElement>(null)
+  // What the page wants to hear from the article, as it was given last: the effects below work on the page as
+  // composed, and are not begun again for another function that says the same thing.
+  const heard = useRef({ onSignedOut, onGrew })
+  heard.current = { onSignedOut, onGrew }
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: composed is what the page was drawn from; the effect works on that page, and is to run again for each new one
   useEffect(() => {
@@ -93,6 +123,7 @@ export function Article({ composed, api, services, dark, onOpen }: ArticleProps)
           if (!live || coloured === undefined) return
           code.innerHTML = coloured
           code.parentElement?.setAttribute('data-bp-coloured', language)
+          heard.current.onGrew?.()
         })
     }
     return () => {
@@ -100,7 +131,6 @@ export function Article({ composed, api, services, dark, onOpen }: ArticleProps)
     }
   }, [composed, services])
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: composed is what the page was drawn from; the effect works on that page, and is to run again for each new one
   useEffect(() => {
     const element = article.current
     if (element === null) return
@@ -122,16 +152,22 @@ export function Article({ composed, api, services, dark, onOpen }: ArticleProps)
         if (!live) return
         if (svg === undefined) {
           sayNotDrawn(block)
-          continue
+        } else {
+          const figure = document.createElement('figure')
+          figure.className = 'bp-diagram'
+          figure.setAttribute('role', 'img')
+          figure.setAttribute('aria-label', 'diagram')
+          figure.innerHTML = services.sanitizeDrawing(svg)
+          // The links of the drawing lead where the article's do: a document opens in Blueprint, and the outside
+          // opens a tab of its own (ui.md, section 7.8). Found in Chrome 158 in the first review of P4 (2026-12-06):
+          // left as they came, a link to the outside left the portal in the tab, and one written by a relative path
+          // landed on the page that says there is no page at this address.
+          directLinks(figure, composed.path)
+          // The block stays with its source, that the drawing can be made again.
+          block.replaceWith(figure)
+          figure.append(block)
         }
-        const figure = document.createElement('figure')
-        figure.className = 'bp-diagram'
-        figure.setAttribute('role', 'img')
-        figure.setAttribute('aria-label', 'diagram')
-        figure.innerHTML = services.sanitizeDrawing(svg)
-        // The block stays with its source, that the drawing can be made again.
-        block.replaceWith(figure)
-        figure.append(block)
+        heard.current.onGrew?.()
       }
     })()
     return () => {
@@ -146,7 +182,10 @@ export function Article({ composed, api, services, dark, onOpen }: ArticleProps)
     let live = true
     const controller = new AbortController()
     const made: string[] = []
-    for (const image of element.querySelectorAll<HTMLImageElement>(`img[${IMAGE}]`)) {
+    // An image, and a picture inside a drawing of SVG (`enhance.ts`, `markImages`).
+    for (const image of element.querySelectorAll<HTMLImageElement | SVGImageElement>(
+      `img[${IMAGE}], image[${IMAGE}]`,
+    )) {
       const path = image.getAttribute(IMAGE) ?? ''
       void api
         .file(path, { signal: controller.signal })
@@ -155,12 +194,27 @@ export function Article({ composed, api, services, dark, onOpen }: ArticleProps)
           if (!live) return
           const url = URL.createObjectURL(blob)
           made.push(url)
-          image.src = url
+          if (image instanceof HTMLImageElement) {
+            // The height changes when the picture is shown, not when its file is read.
+            image.addEventListener('load', () => heard.current.onGrew?.(), { once: true })
+            image.src = url
+          } else {
+            image.setAttribute('href', url)
+          }
           image.classList.remove('bp-image-waiting')
         })
-        .catch(() => {
+        .catch((error: unknown) => {
+          if (!live) return
+          // The API no longer knows the credentials: the person signs in again, as for any page.
+          if (error instanceof ApiProblemError && error.status === 401) {
+            heard.current.onSignedOut?.()
+            return
+          }
           // Asked no longer: the document changed, or the person went away.
-          if (live && !controller.signal.aborted) sayNotRead(image, path)
+          if (!controller.signal.aborted) {
+            sayNotRead(image, path)
+            heard.current.onGrew?.()
+          }
         })
     }
     return () => {

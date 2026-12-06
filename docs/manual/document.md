@@ -17,14 +17,14 @@ A document that is written in Markdown is shown as a page to read. Any other fil
   - **Facts**: the fields of the header that belong to the type of the document, as links to the collections and the documents they name.
   - **Links** and **Assets**: how many there are. They are counted once the document is indexed; until then a dash stands there.
 
-On a narrow screen the rail is a button, **On this page**, under the document. It opens the rail as a panel; **Close** shuts it.
+On a narrow screen the rail is a button, **On this page**, under the document. It opens the rail as a panel; **Close** shuts it, and so does a link to a part of the page.
 
 ## Follow a link in the document
 
 - A link to **another document** opens it in Blueprint.
 - A link to **a file of a document** downloads the file.
-- A link to **a part of the document** scrolls to it, and the address of the page comes to name that part: keep it to send the person there.
-- A link to **another site** opens it as the one who wrote the document made it.
+- A link to **a part of the document** scrolls to it, and the address of the page comes to name that part: keep it to send the person there. Write the part as its heading is written, `[[#Goals and non-goals]]`, or as the address names it, `#goals-and-non-goals`: both are found.
+- A link to **another site** opens a new tab.
 
 The first document with code or a diagram may take a moment to come: what colours the code and draws the diagrams is loaded then, and the browser keeps it for the next ones.
 
@@ -43,7 +43,9 @@ The page shows the latest revision. To read another one, add `/v/` and its numbe
 - when it is the latest, **This is the latest revision.**;
 - when it is not, **This is not the latest revision.**, with the note of its change when there is one, and **Open the latest**.
 
-While you read, if somebody changes the document, the page says **This document has changed**. Choose **Reload** to read the latest revision.
+While the document waits to be indexed, the page reads it again every few seconds. If somebody changes it then, the page says **This document has changed**. Choose **Reload** to read the latest revision.
+
+A document that is indexed already is not read again while you read it. To see a change, open the page again.
 
 ## When it does not work
 

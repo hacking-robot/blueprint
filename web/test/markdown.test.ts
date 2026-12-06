@@ -9,7 +9,7 @@ const { bodyOf } = await import('../src/markdown/body')
 const { labelOf, renderMarkdown, wikiLinkOf } = await import('../src/markdown/render')
 const { addressOf, targetOf } = await import('../src/markdown/links')
 const { ARTICLE_REFUSALS, createSanitizer } = await import('../src/markdown/sanitize')
-const { IMAGE, LINK, WAITING, codeBlocks, followedOf, prepareArticle } = await import(
+const { IMAGE, LINK, WAITING, codeBlocks, directLinks, followedOf, prepareArticle } = await import(
   '../src/markdown/enhance'
 )
 const { articleServices, portalWays, servicesOver } = await import('../src/markdown/services')
@@ -32,6 +32,8 @@ const textOf = (html?: string): string =>
 
 const PATH = 'applications/checkout/prd/checkout-v2.md'
 const API = 'https://api.example'
+/** The address the portal gives a reference to `outbox.md` beside the document. */
+const OUTBOX = /^\/d\/applications(%2F|\/)checkout(%2F|\/)prd(%2F|\/)outbox\.md$/
 
 /** Prepares an article as the article makes it: in the content of a template. */
 function prepared(html: string, path = PATH) {
@@ -399,6 +401,37 @@ describe('the article prepared', () => {
     expect(followedOf(links[2] as Element)).toBeUndefined()
   })
 
+  test("directs the links of a drawing as the article's, which name their address as `xlink:href`", () => {
+    // Found in Chrome 158 in the first review of P4 (2026-12-06): left as Mermaid gives them, a node that was a link
+    // to the outside left the portal in the tab, and one written by a relative path landed on the page that says
+    // there is no page at this address.
+    const page = parsed(
+      '<svg><a xlink:href="https://example.com/x"><text>outside</text></a><a xlink:href="./outbox.md"><text>inside</text></a><a xlink:href="#goals"><text>part</text></a><a><text>no address</text></a></svg>',
+    )
+    directLinks(page, PATH)
+    const links = [...page.querySelectorAll('a')]
+    expect(
+      links.map((link) => [
+        link.getAttribute(LINK),
+        link.getAttribute('href'),
+        link.getAttribute('xlink:href'),
+        link.getAttribute('target'),
+        link.getAttribute('rel'),
+      ]),
+    ).toEqual([
+      ['outside', null, 'https://example.com/x', '_blank', 'noopener noreferrer'],
+      // An `a` of SVG gives the `/` of its address back decoded, in a browser as in the DOM of the tests.
+      ['reference', expect.stringMatching(OUTBOX), null, null, null],
+      ['fragment', '#goals', null, null, null],
+      [null, null, null, null, null],
+    ])
+    expect(followedOf(links[1] as Element)).toEqual({
+      kind: 'reference',
+      reference: 'applications/checkout/prd/outbox.md',
+      hash: '',
+    })
+  })
+
   test('marks the images that are files of the API, and takes their address off meanwhile', () => {
     const source = `${API}/v1/documents/${IDs.prd}/assets/checkout-flow.svg`
     const { html } = prepared(
@@ -417,6 +450,68 @@ describe('the article prepared', () => {
     expect(images[0]?.alt).toBe('flow')
     // The smallest picture is a GIF of one pixel.
     expect(WAITING.startsWith('data:image/gif;base64,')).toBe(true)
+  })
+
+  test('takes the `srcset` off an image of the API, and off a picture written into the document that names one in its own', () => {
+    // Found in Chrome 158 in the first review of P4 (2026-12-06): left in place, the browser chose the candidate it
+    // names over the local copy on a display of two device pixels by one, and asked the API for it without the
+    // credentials: the image was broken there.
+    const source = `${API}/v1/documents/${IDs.prd}/assets/checkout-flow.svg`
+    const other = `/v1/documents/${IDs.prd}/assets/other.png`
+    const { html } = prepared(
+      `<p><img src="${source}" srcset="${source} 2x, ${API}${other} 3x" sizes="100vw" alt="set"></p>`,
+    )
+    const images = [...parsed(html).querySelectorAll('img')]
+    expect(images.map((image) => image.getAttribute('srcset'))).toEqual([null])
+    expect(images.map((image) => image.getAttribute('sizes'))).toEqual([null])
+    expect(images.map((image) => image.getAttribute('src'))).toEqual([WAITING])
+    // A picture written into the document is shown as it is, but a candidate of its own that is not would be asked
+    // for as written. (A comma ends a candidate, as in the browser: one inside a picture written into the document is
+    // written `%2C`.)
+    const written = prepared(
+      '<p><img src="data:image/png;base64,AA" srcset="data:image/png;base64%2CBB 2x, ' +
+        other +
+        ' 3x" sizes="50vw" alt="dot"> <img src="data:image/png;base64,AA" srcset="data:image/png;base64%2CBB 2x" alt="kept"></p>',
+    )
+    const dots = [...parsed(written.html).querySelectorAll('img')]
+    expect(dots.map((image) => image.getAttribute('srcset'))).toEqual([
+      null,
+      'data:image/png;base64%2CBB 2x',
+    ])
+    expect(dots.map((image) => image.getAttribute('sizes'))).toEqual([null, null])
+    expect(dots.map((image) => image.getAttribute('src'))).toEqual([
+      'data:image/png;base64,AA',
+      'data:image/png;base64,AA',
+    ])
+    // What a `picture` offers to its image is read the same way.
+    const picture = prepared(
+      `<picture><source srcset="${other} 2x"><img src="data:image/png;base64,AA" alt="in a picture"></picture>`,
+    )
+    expect(parsed(picture.html).querySelector('source')?.getAttribute('srcset')).toBeNull()
+  })
+
+  test('marks a picture inside a drawing of SVG as an image, and takes the address off one that is not a file of the API', () => {
+    // Found in Chrome 158 in the first review of P4 (2026-12-06): the browser asked for each as written, without
+    // the credentials, and the API answered 401.
+    const source = `${API}/v1/documents/${IDs.prd}/assets/mark.png`
+    const { html } = prepared(
+      `<svg><image href="${source}" width="10" height="10"></image><image xlink:href="${source}" width="10" height="10"></image><image href="/v1/documents/x/assets/y.png"></image><image href="https://elsewhere.example/a.png"></image><image href="data:image/png;base64,AA"></image></svg>`,
+    )
+    const pictures = [...parsed(html).querySelectorAll('image')]
+    expect(
+      pictures.map((picture) => [
+        picture.getAttribute(IMAGE),
+        picture.getAttribute('href'),
+        picture.getAttribute('xlink:href'),
+        picture.classList.contains('bp-image-waiting'),
+      ]),
+    ).toEqual([
+      [`/v1/documents/${IDs.prd}/assets/mark.png`, WAITING, null, true],
+      [`/v1/documents/${IDs.prd}/assets/mark.png`, WAITING, null, true],
+      [null, null, null, false],
+      [null, null, null, false],
+      [null, 'data:image/png;base64,AA', null, false],
+    ])
   })
 
   test('makes a link of an image that is not a file of the API', () => {
@@ -498,7 +593,7 @@ describe('the sanitiser, over the window of jsdom', () => {
   })
 
   test('refuses the styles and the names of an author, which would reach outside the article', () => {
-    expect(ARTICLE_REFUSALS.FORBID_ATTR).toEqual(['style', 'id', 'name'])
+    expect(ARTICLE_REFUSALS.FORBID_ATTR).toEqual(['style', 'id', 'name', 'background', 'poster'])
     expect(ARTICLE_REFUSALS.FORBID_TAGS).toEqual([
       'style',
       'form',
@@ -532,6 +627,18 @@ describe('the sanitiser, over the window of jsdom', () => {
     expect(clean).toContain('<p>t</p>')
     expect(clean).toContain('<a href="#z">l</a>')
     expect(clean).toContain('<h2>Goals</h2>')
+  })
+
+  test('refuses the attributes that would have the browser ask for a picture without the credentials', () => {
+    // Found in Chrome 158 in the first review of P4 (2026-12-06): a table written with `background` kept it, and the
+    // page asked for the picture as written. DOMPurify keeps `background` and `poster` by default; `ping`, `longdesc`
+    // and the rest it does not (measured the same day).
+    const clean = sanitize(
+      '<body background="a.png"><table background="b.png"><tr><td background="c.png">t</td></tr></table><img src="d.png" poster="e.png">',
+    )
+    expect(clean).not.toMatch(/background=|poster=/i)
+    expect(clean).toContain('<td>t</td>')
+    expect(clean).toContain('<img src="d.png">')
   })
 
   test('keeps what an article draws', () => {
@@ -654,7 +761,12 @@ describe('a document composed', () => {
   test('says nothing of raw HTML for a document that has none, and keeps an empty body empty', () => {
     const services = theServices({ highlight: async () => undefined, draw: async () => undefined })
     expect(compose('# Only Markdown', PATH, services).rawHtml).toBe(false)
-    expect(compose('', PATH, services)).toEqual({ html: '', outline: [], rawHtml: false })
+    expect(compose('', PATH, services)).toEqual({
+      html: '',
+      outline: [],
+      rawHtml: false,
+      path: PATH,
+    })
   })
 })
 

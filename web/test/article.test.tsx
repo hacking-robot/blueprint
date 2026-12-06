@@ -85,7 +85,14 @@ function recording(
 /** Draws an article over given ways and a wire, and gives what was opened. */
 function drawn(
   file = FILE,
-  options: { recording?: ReturnType<typeof recording>; wire?: FakeFetch; dark?: boolean } = {},
+  options: {
+    recording?: ReturnType<typeof recording>
+    wire?: FakeFetch
+    dark?: boolean
+    /** What the page does when the API no longer knows the credentials, and when the article changed its height. */
+    onSignedOut?: () => void
+    onGrew?: () => void
+  } = {},
 ) {
   const { ways, asked } = options.recording ?? recording()
   const made = theServices(ways)
@@ -107,6 +114,8 @@ function drawn(
     api,
     services,
     onOpen: (target: LinkTarget) => opened.push(target),
+    ...(options.onSignedOut === undefined ? {} : { onSignedOut: options.onSignedOut }),
+    ...(options.onGrew === undefined ? {} : { onGrew: options.onGrew }),
   }
   const view = render(<Article {...props} dark={options.dark ?? false} />)
   return {
@@ -341,6 +350,39 @@ describe('the diagrams in the article', () => {
     expect(figures()[0]?.querySelector(':scope pre')?.textContent).toBe('flowchart LR\n  a --> b\n')
     expect(asked.drawn.map(([, , dark]) => dark)).toEqual([false, true])
   })
+  test("are links that lead where the article's lead: the outside in a tab of its own, a document in Blueprint", async () => {
+    // Found in Chrome 158 in the first review of P4 (2026-12-06): the article left a link of a drawing to the
+    // browser, as Mermaid wrote it (`xlink:href`).
+    const record = recording({
+      draw: () =>
+        '<svg xmlns="http://www.w3.org/2000/svg"><a xlink:href="https://example.com/x"><text>outside</text></a><a xlink:href="./outbox.md"><text>inside</text></a></svg>',
+    })
+    const { opened } = drawn('# Title\n\n```mermaid\nflowchart LR\n  a --> b\n```\n', {
+      recording: record,
+    })
+    await waitFor(() => expect(figures()).toHaveLength(1))
+    const links = [...(figures()[0]?.querySelectorAll('a') ?? [])]
+    expect(links).toHaveLength(2)
+    expect(
+      links.map((link) => [
+        link.getAttribute('data-bp-link'),
+        link.getAttribute('href'),
+        link.getAttribute('target'),
+      ]),
+    ).toEqual([
+      ['outside', null, '_blank'],
+      // An `a` of SVG gives the `/` of its address back decoded, in a browser as in the DOM of the tests.
+      [
+        'reference',
+        expect.stringMatching(/^\/d\/applications(%2F|\/)checkout(%2F|\/)prd(%2F|\/)outbox\.md$/),
+        null,
+      ],
+    ])
+    fireEvent.click(links[1] as Element)
+    expect(opened).toEqual([
+      { kind: 'reference', reference: 'applications/checkout/prd/outbox.md', hash: '' },
+    ])
+  })
   test('are not put in the page once the article is gone', async () => {
     let give: (svg: string) => void = () => undefined
     const slow = recording({
@@ -354,21 +396,26 @@ describe('the diagrams in the article', () => {
   })
 })
 
-describe('the images of the article', () => {
-  /** Puts a `createObjectURL` and a `revokeObjectURL` of the test over the ones of the window, and gives what they got. */
-  function objectURLs() {
-    const made: Blob[] = []
-    const revoked: string[] = []
-    const before = { create: URL.createObjectURL, revoke: URL.revokeObjectURL }
-    URL.createObjectURL = (blob: Blob): string => {
-      made.push(blob)
-      return `blob:made-${made.length}`
-    }
-    URL.revokeObjectURL = (url: string): void => {
-      revoked.push(url)
-    }
-    return { made, revoked, restore: () => Object.assign(URL, before) }
+/** The image of the article whose alternative text is `alt`. */
+const image = (alt: string) =>
+  article().querySelector<HTMLImageElement>(`img[alt="${alt}"]`) as HTMLImageElement
+
+/** Puts a `createObjectURL` and a `revokeObjectURL` of the test over the ones of the window, and gives what they got. */
+function objectURLs() {
+  const made: Blob[] = []
+  const revoked: string[] = []
+  const before = { create: URL.createObjectURL, revoke: URL.revokeObjectURL }
+  URL.createObjectURL = (blob: Blob): string => {
+    made.push(blob)
+    return `blob:made-${made.length}`
   }
+  URL.revokeObjectURL = (url: string): void => {
+    revoked.push(url)
+  }
+  return { made, revoked, restore: () => Object.assign(URL, before) }
+}
+
+describe('the images of the article', () => {
   const image = (alt: string) =>
     article().querySelector<HTMLImageElement>(`img[alt="${alt}"]`) as HTMLImageElement
 
@@ -449,6 +496,32 @@ describe('the images of the article', () => {
     }
   })
 
+  test('show a picture inside a drawing of SVG from a local copy as well, asked for with the credentials', async () => {
+    // Found in Chrome 158 in the first review of P4 (2026-12-06): the browser asked for the picture as written,
+    // which sends no credentials, and the API answered 401.
+    const urls = objectURLs()
+    try {
+      const wire = fakeFetch(
+        () => new Response('<svg xmlns="http://www.w3.org/2000/svg"></svg>'),
+        ORIGIN,
+      )
+      drawn(
+        `# Title\n\n<svg width="10" height="10"><image href="${ORIGIN}${ASSET}" width="10" height="10"></image></svg>\n`,
+        { wire },
+      )
+      await waitFor(() =>
+        expect(article().querySelector('svg image')?.getAttribute('href')).toBe('blob:made-1'),
+      )
+      expect(wire.asked.map((asked) => [asked.url, asked.headers.authorization])).toEqual([
+        [`${ORIGIN}${ASSET}`, ALICE],
+      ])
+      // Nothing is left that the browser would ask for as written.
+      expect(article().querySelector('svg image')?.getAttribute('xlink:href')).toBeNull()
+    } finally {
+      urls.restore()
+    }
+  })
+
   test('ask for none where the document has no image of the API', () => {
     const { wire } = drawn('# Title\n\n![a picture](https://elsewhere.example/a.png)')
     expect(wire.asked).toHaveLength(0)
@@ -456,6 +529,69 @@ describe('the images of the article', () => {
     expect(article().querySelector('a.bp-image-outside')?.textContent).toBe(
       'a picture (an image that is not shown here)',
     )
+  })
+
+  test('what the API refuses as it knows the credentials no longer: the person is signed out, as for any page', async () => {
+    // Found in the first review of P4 (2026-12-06): the image was said to be one whose file could not be read, and
+    // the credentials were kept.
+    const urls = objectURLs()
+    try {
+      const signedOut: number[] = []
+      drawn(FILE, {
+        wire: fakeFetch(
+          (request) =>
+            new URL(request.url).pathname.endsWith('gone.png')
+              ? new Response('{"type":"about:blank","title":"Unauthorized","status":401}', {
+                  status: 401,
+                  headers: { 'Content-Type': 'application/problem+json' },
+                })
+              : new Response('<svg xmlns="http://www.w3.org/2000/svg"></svg>'),
+          ORIGIN,
+        ),
+        onSignedOut: () => signedOut.push(1),
+      })
+      await waitFor(() => expect(signedOut).toHaveLength(1))
+      await Bun.sleep(50)
+      // Said once; the image is not said to be one that could not be read.
+      expect(signedOut).toHaveLength(1)
+      expect(article().querySelector('.bp-image-not-read')).toBeNull()
+      expect(image('a flow').getAttribute('src')).toBe('blob:made-1')
+    } finally {
+      urls.restore()
+    }
+  })
+})
+
+describe('what says that the article changed its height', () => {
+  test('is said after an image is shown, after a diagram is drawn and after a block of code is coloured', async () => {
+    // The page brings the person back to the part they asked for while what stands above it comes later
+    // (`routes/d/$.tsx`). Found in Chrome 158 in the first review of P4 (2026-12-06).
+    const urls = objectURLs()
+    try {
+      const grew: number[] = []
+      drawn(FILE, {
+        recording: recording({
+          highlight: (code) => `<span class="hljs">${escaped(code)}</span>`,
+          draw: () => '<svg xmlns="http://www.w3.org/2000/svg"><text>a</text></svg>',
+        }),
+        wire: fakeFetch(
+          () => new Response('<svg xmlns="http://www.w3.org/2000/svg"></svg>'),
+          ORIGIN,
+        ),
+        onGrew: () => grew.push(1),
+      })
+      // The five blocks coloured, and the two diagrams drawn (the ways of the test draw both).
+      await waitFor(() => expect(article().querySelectorAll('[data-bp-coloured]')).toHaveLength(5))
+      await waitFor(() => expect(figures()).toHaveLength(2))
+      await waitFor(() => expect(urls.made).toHaveLength(2))
+      await waitFor(() => expect(grew).toHaveLength(7))
+      // The image is said when its picture is shown, not when its file is read.
+      const before = grew.length
+      fireEvent.load(image('a flow'))
+      expect(grew).toHaveLength(before + 1)
+    } finally {
+      urls.restore()
+    }
   })
 })
 

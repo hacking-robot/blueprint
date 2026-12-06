@@ -138,6 +138,12 @@ describe('the address of a document', () => {
   test('an id, v and a count from one name one revision', () => {
     expect(documentAt(`${IDs.prd}/v/2`)).toEqual({ kind: 'revision', id: IDs.prd, revision: 2 })
     expect(documentAt(`${IDs.prd}/v/12`)).toEqual({ kind: 'revision', id: IDs.prd, revision: 12 })
+    // As far as the API keeps a count: four bytes.
+    expect(documentAt(`${IDs.prd}/v/2147483647`)).toEqual({
+      kind: 'revision',
+      id: IDs.prd,
+      revision: 2147483647,
+    })
   })
   test('anything else is a reference, which the API resolves', () => {
     expect(documentAt('applications/checkout/prd/checkout-v2.md')).toEqual({
@@ -150,6 +156,16 @@ describe('the address of a document', () => {
       reference: `${IDs.prd}/v/02`,
     })
     expect(documentAt(`${IDs.prd}/v/x`)).toEqual({ kind: 'reference', reference: `${IDs.prd}/v/x` })
+    // Found in Chrome 158 in the first review of P4 (2026-12-06): a count beyond what the API keeps was asked of it
+    // as a revision, and the page said "Request validation failed", with a Retry.
+    expect(documentAt(`${IDs.prd}/v/2147483648`)).toEqual({
+      kind: 'reference',
+      reference: `${IDs.prd}/v/2147483648`,
+    })
+    expect(documentAt(`${IDs.prd}/v/99999999999999999999`)).toEqual({
+      kind: 'reference',
+      reference: `${IDs.prd}/v/99999999999999999999`,
+    })
     expect(documentAt(`${IDs.prd}/edit`)).toEqual({
       kind: 'reference',
       reference: `${IDs.prd}/edit`,

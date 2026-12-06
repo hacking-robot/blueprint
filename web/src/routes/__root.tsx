@@ -147,7 +147,8 @@ function PageError({ error, reset }: { error: unknown; reset: () => void }) {
     <Center mih="100vh" p="md">
       <Stack gap="md" maw={640} w="100%">
         <ErrorPanel error={error} onRetry={retry} />
-        <Link to="/" className="bp-link">
+        {/* A pass of the pointer over the link is not to load Home. */}
+        <Link to="/" className="bp-link" preload={false}>
           Back to the home page
         </Link>
       </Stack>

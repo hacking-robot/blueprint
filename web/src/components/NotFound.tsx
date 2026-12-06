@@ -10,7 +10,8 @@ export function NotFound() {
     <Stack gap="sm">
       <Title order={1}>There is no page at this address</Title>
       <Text>The address may be mistyped, or the page is not built yet.</Text>
-      <Link to="/" className="bp-link">
+      {/* A pass of the pointer over the link is not to load Home. */}
+      <Link to="/" className="bp-link" preload={false}>
         Back to the home page
       </Link>
     </Stack>
