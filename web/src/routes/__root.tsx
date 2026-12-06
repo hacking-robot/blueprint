@@ -79,9 +79,16 @@ function RootError({ error, reset }: { error: unknown; reset: () => void }) {
   latest.current = retry
   // Too many requests: the API says how long to wait, and the page tries again by itself when the time is
   // over (ui.md, section 8). Once for each answer that says so: the wait begins again with its error. Never
-  // asked of the timer for longer than it holds (waitOf).
+  // asked of the timer for longer than it holds (waitOf). On a 429 alone: until the fourth review any refusal
+  // that carried Retry-After had the page ask again, a 503 or a 500 among them, for as long as the tab stayed
+  // open, on a panel that offers Retry as if nothing went on by itself.
   useEffect(() => {
-    if (!(error instanceof ApiProblemError) || error.retryAfter === undefined) return
+    if (
+      !(error instanceof ApiProblemError) ||
+      error.status !== 429 ||
+      error.retryAfter === undefined
+    )
+      return
     const timer = setTimeout(() => void latest.current(), waitOf(error.retryAfter))
     return () => clearTimeout(timer)
   }, [error])

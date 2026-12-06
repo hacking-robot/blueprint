@@ -31,6 +31,10 @@ async function filesOfTheBuild(): Promise<string[]> {
 async function buildThePortal(): Promise<void> {
   const built = Bun.spawn(['bun', 'run', 'build'], {
     cwd: join(REPOSITORY, 'web'),
+    // For production, as the stage `portal` of the image builds it, where NODE_ENV is not set and Vite chooses
+    // production. `bun test` runs with NODE_ENV=test, and the build inherited it until the fourth review of P3:
+    // Vite bundled the portal as for development, and these tests read a build that no image serves.
+    env: { ...process.env, NODE_ENV: 'production' },
     stdout: 'pipe',
     stderr: 'pipe',
   })
@@ -108,6 +112,22 @@ describe('what the build of the portal gives the API', () => {
       expect(new Uint8Array(await response.arrayBuffer())).toEqual(
         new Uint8Array(await Bun.file(join(DIST, file)).arrayBuffer()),
       )
+    }
+  })
+
+  test('the build is one for production, as the stage of the image makes it', async () => {
+    // `bun test` runs with NODE_ENV=test, and a build that inherits it bundles the portal as for development
+    // (measured on 2026-12-05: 7,936 modules against 7,930, the file of the entry at 744 KB against 508 KB, every
+    // element written with the `jsxDEV` of React, which names the file of the checkout and its line). Until the
+    // fourth review of P3 these tests read that build, and the suite never saw the one the image serves, where
+    // NODE_ENV is not set and Vite builds for production.
+    const files = (await filesOfTheBuild()).filter((file) => file.startsWith('assets/'))
+    expect(files.length).toBeGreaterThan(1)
+    for (const file of files) {
+      const text = await Bun.file(join(DIST, file)).text()
+      // The runtime of React as it is in development, and the path of the checkout on the machine that built.
+      expect(text, file).not.toContain('jsxDEV')
+      expect(text, file).not.toContain(REPOSITORY)
     }
   })
 

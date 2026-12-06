@@ -433,6 +433,53 @@ describe('the portal', () => {
     }),
   )
 
+  test(
+    'tries again by itself on a 429 alone: a 503 with Retry-After waits for Retry',
+    failing(async () => {
+      // ui.md, section 8 asks for the automatic retry in the row of the 429 alone. The wait the third review gave the
+      // frame was armed by any refusal that carried Retry-After: a 503 with Retry-After: 1 had the page ask again
+      // three times in 3.5 s, for as long as the tab stayed open, on a page that offers Retry as if nothing went on
+      // by itself.
+      keepCredentials({ authorization: ALICE })
+      const wire = fakeFetch(() =>
+        problem(503, { title: 'Service Unavailable', retryAfter: '1', requestId: 'req_503' }),
+      )
+      open('/', wire)
+      await screen.findByText('Blueprint is not ready')
+      expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
+      // Long enough for two retries that are not to come.
+      await new Promise((done) => setTimeout(done, 3_000))
+      expect(wire.asked).toHaveLength(1)
+      // And Retry does what it says.
+      wire.answerWith(() => principal('alice'))
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+      await screen.findByText(/You are signed in as/)
+      expect(wire.asked).toHaveLength(2)
+    }),
+    10_000,
+  )
+
+  test(
+    'and on no other refusal either: a 500 with Retry-After waits for Retry',
+    failing(async () => {
+      keepCredentials({ authorization: ALICE })
+      const wire = fakeFetch(() =>
+        problem(500, {
+          title: 'Internal Server Error',
+          detail: 'It broke.',
+          retryAfter: '1',
+          requestId: 'req_500',
+        }),
+      )
+      open('/', wire)
+      await screen.findByText('It broke.')
+      await new Promise((done) => setTimeout(done, 3_000))
+      expect(wire.asked).toHaveLength(1)
+      expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
+    }),
+    10_000,
+  )
+
   test('says a page is loading, and never leaves it blank', () => {
     render(
       <MantineProvider>
