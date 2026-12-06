@@ -94,6 +94,25 @@ export function problem(
   )
 }
 
+/**
+ * What the browser's `fetch` answers when it is told to follow no redirection
+ * and the server sends one: an opaque answer, with no status, no header and no
+ * body (measured in Chrome 158 on 2026-12-05, for a 301, a 302, a 307 and a
+ * 308, to the same origin and to another). A `Response` cannot be made without
+ * a status, so one is made to read as that.
+ */
+export function opaqueredirect(): Response {
+  const response = new Response(null)
+  for (const [name, value] of [
+    ['type', 'opaqueredirect'],
+    ['status', 0],
+    ['ok', false],
+  ] as const) {
+    Object.defineProperty(response, name, { value })
+  }
+  return response
+}
+
 /** Every scope the API knows, as an account of a person holds them. */
 export const EVERY_SCOPE = [
   'docs:read',

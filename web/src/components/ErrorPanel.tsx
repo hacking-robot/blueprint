@@ -1,7 +1,12 @@
 import { Alert, Button, Stack, Text } from '@mantine/core'
 import { IconAlertTriangle, IconRefresh } from '@tabler/icons-react'
 import type { ReactNode } from 'react'
-import { ApiProblemError, ApiProtocolError, ApiUnreachableError } from '../api/problems'
+import {
+  ApiProblemError,
+  ApiProtocolError,
+  ApiRedirectedError,
+  ApiUnreachableError,
+} from '../api/problems'
 
 export interface ErrorPanelProps {
   /** What was thrown: a refusal of the API, an API that did not answer, or a fault of the page. */
@@ -13,14 +18,16 @@ export interface ErrorPanelProps {
 
 /**
  * What failed, for the title of the panel: what the API called its refusal,
- * and, in words of their own, an API that did not answer and an answer that
- * is not what the document of the API says. Until the review the last two
- * were titled with the name of the class of their error. A fault of the page
- * keeps the name of its error, which is what a report of it needs.
+ * and, in words of their own, an API that did not answer, one that sent the
+ * call elsewhere, and an answer that is not what the document of the API says.
+ * Until the first review of P3 the first and the last of those three were
+ * titled with the name of the class of their error. A fault of the page keeps
+ * the name of its error, which is what a report of it needs.
  */
 function titleOf(error: unknown): string {
   if (error instanceof ApiProblemError) return error.problem.title
   if (error instanceof ApiUnreachableError) return 'The API could not be reached'
+  if (error instanceof ApiRedirectedError) return 'The API sent the call elsewhere'
   if (error instanceof ApiProtocolError) return 'Blueprint could not read what the API answered'
   return error instanceof Error ? error.name : 'Something went wrong'
 }

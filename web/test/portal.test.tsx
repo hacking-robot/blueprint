@@ -1,7 +1,7 @@
 import { afterAll, afterEach, describe, expect, test } from 'bun:test'
 import type { Root } from 'react-dom/client'
 import { registerDom, unregisterDom } from './helpers/dom'
-import { type FakeFetch, fakeFetch, principal, problem } from './helpers/fake-fetch'
+import { type FakeFetch, fakeFetch, opaqueredirect, principal, problem } from './helpers/fake-fetch'
 import { writeRouteTree } from './helpers/route-tree'
 
 // The DOM, then the route tree as the plugin of Vite writes it, then what reads the window.
@@ -354,6 +354,82 @@ describe('the portal', () => {
       )
       await screen.findByText('It broke.')
       expect(document.body.textContent).toContain('Request id: req_1')
+    }),
+  )
+
+  test(
+    'does not call a redirection a refusal when the API sends the call elsewhere',
+    failing(async () => {
+      // The client follows no redirection, and the browser gives it nothing of that answer to read. Until the third
+      // review the frame said "The API refused the request", with no request id.
+      keepCredentials({ authorization: ALICE })
+      open(
+        '/',
+        fakeFetch(() => opaqueredirect()),
+      )
+      await screen.findByText('The API sent the call elsewhere')
+      expect(document.body.textContent).toContain(ORIGIN)
+      expect(screen.queryByText('The API refused the request')).toBeNull()
+      expect(screen.queryByText(/Request id:/)).toBeNull()
+    }),
+  )
+
+  test(
+    'says how long to wait when the API answers 429 to the person signed in, with the request id, and tries again by itself',
+    failing(async () => {
+      // ui.md, section 8: a message with the seconds to wait, then an automatic retry. Until the third review the frame
+      // showed the red panel of a refusal, titled with what the API called it and with a Retry to press; the sign-in
+      // page did as the section says.
+      keepCredentials({ authorization: ALICE })
+      const wire = fakeFetch(() =>
+        problem(429, { title: 'Too Many Requests', retryAfter: '1', requestId: 'req_429' }),
+      )
+      const { history } = open('/', wire)
+      await screen.findByText('Too many requests. This page tries again in 1 second.')
+      expect(document.body.textContent).toContain('Request id: req_429')
+      expect(screen.queryByText('Too Many Requests')).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+      expect(wire.asked).toHaveLength(1)
+      // The page asks nothing until the second is over, then goes on by itself.
+      wire.answerWith(() => principal('alice'))
+      await screen.findByText(/You are signed in as/, {}, { timeout: 4_000 })
+      expect(wire.asked).toHaveLength(2)
+      expect(history.location.href).toBe('/')
+    }),
+    10_000,
+  )
+
+  test(
+    'waits again for each 429 the API answers, and asks no sooner',
+    failing(async () => {
+      keepCredentials({ authorization: ALICE })
+      const wire = fakeFetch(() => problem(429, { retryAfter: '1' }))
+      open('/', wire)
+      await screen.findByText('Too many requests. This page tries again in 1 second.')
+      // Not one call more in the second that is waited.
+      await new Promise((done) => setTimeout(done, 600))
+      expect(wire.asked).toHaveLength(1)
+      // Two more refusals, each waited for in its turn.
+      await waitFor(() => expect(wire.asked).toHaveLength(3), { timeout: 4_000 })
+      expect(screen.getByText('Too many requests. This page tries again in 1 second.')).toBeTruthy()
+      wire.answerWith(() => principal('alice'))
+      await screen.findByText(/You are signed in as/, {}, { timeout: 4_000 })
+      expect(wire.asked).toHaveLength(4)
+    }),
+    10_000,
+  )
+
+  test(
+    'shows a 429 with no seconds to wait as a refusal with a Retry',
+    failing(async () => {
+      keepCredentials({ authorization: ALICE })
+      open(
+        '/',
+        fakeFetch(() => problem(429)),
+      )
+      await screen.findByText('A refusal')
+      expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
+      expect(document.body.textContent).not.toContain('tries again')
     }),
   )
 

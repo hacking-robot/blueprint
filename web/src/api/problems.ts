@@ -46,13 +46,21 @@ export function problemOf(value: unknown): Problem | undefined {
   }
 }
 
+/** A count of seconds as RFC 9110, 10.2.3 allows it in `Retry-After`: digits alone, and neither a date nor another way of writing a number. */
+const SECONDS = /^\d+$/
+
 /** The API refused a request, and said why. */
 export class ApiProblemError extends Error {
   override readonly name = 'ApiProblemError'
   readonly problem: Problem
   /** The id of the request in the logs of the service, from the header or from the document. */
   readonly requestId: string | undefined
-  /** The seconds the API asks to wait, when it answers 429 (RFC 9110, 10.2.3). */
+  /**
+   * The seconds the API asks to wait, when it answers 429 (RFC 9110, 10.2.3). A field that is
+   * not a count of seconds is as none, as the standard says to ignore it. Until the third review
+   * it was read with `Number()`: `5.7` and `1e5` were seconds to wait, and an empty field was 0,
+   * which had the sign-in page try again at once.
+   */
   readonly retryAfter: number | undefined
 
   constructor(
@@ -62,12 +70,35 @@ export class ApiProblemError extends Error {
     super(problem.detail ?? problem.title)
     this.problem = problem
     this.requestId = options.requestId ?? problem.request_id
-    const seconds = options.retryAfter === undefined ? Number.NaN : Number(options.retryAfter)
-    this.retryAfter = Number.isFinite(seconds) && seconds >= 0 ? seconds : undefined
+    const seconds =
+      options.retryAfter !== undefined && SECONDS.test(options.retryAfter)
+        ? Number(options.retryAfter)
+        : Number.NaN
+    this.retryAfter = Number.isFinite(seconds) ? seconds : undefined
   }
 
   get status(): number {
     return this.problem.status
+  }
+}
+
+/**
+ * The API sent the call to another address: it answered with a redirection.
+ * The portal follows none, since it sends the credentials to the address of the
+ * API alone, and a browser then gives it an answer it can read nothing of: no
+ * status, no header and no body. So there is no request id to report, and what
+ * is known is the address that was asked.
+ */
+export class ApiRedirectedError extends Error {
+  override readonly name = 'ApiRedirectedError'
+  /** The origin the call was sent to. */
+  readonly apiOrigin: string
+
+  constructor(apiOrigin: string) {
+    super(
+      `The API at ${apiOrigin} sent the call to another address. The portal follows no redirection, since it sends the credentials to the address of the API alone.`,
+    )
+    this.apiOrigin = apiOrigin
   }
 }
 

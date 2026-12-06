@@ -8,12 +8,14 @@ import {
   useMatchRoute,
   useRouter,
 } from '@tanstack/react-router'
+import { useEffect, useRef } from 'react'
 import { ApiProblemError } from '../api/problems'
 import { ErrorPanel } from '../components/ErrorPanel'
 import { Frame } from '../components/Frame'
 import { Loading } from '../components/Loading'
 import { NotFound } from '../components/NotFound'
 import { NotReady } from '../components/NotReady'
+import { TooManyRequests, waitOf } from '../components/TooManyRequests'
 import { clearCredentials, hasCredentials } from '../credentials'
 import type { PortalContext } from '../router'
 import { isTheSignInPage, SIGN_IN, signInSearch } from '../sign-in'
@@ -72,12 +74,33 @@ function RootError({ error, reset }: { error: unknown; reset: () => void }) {
     reset()
     void router.invalidate()
   }
+  // The retry as it is now: the page is drawn again while a wait goes on.
+  const latest = useRef(retry)
+  latest.current = retry
+  // Too many requests: the API says how long to wait, and the page tries again by itself when the time is
+  // over (ui.md, section 8). Once for each answer that says so: the wait begins again with its error. Never
+  // asked of the timer for longer than it holds (waitOf).
+  useEffect(() => {
+    if (!(error instanceof ApiProblemError) || error.retryAfter === undefined) return
+    const timer = setTimeout(() => void latest.current(), waitOf(error.retryAfter))
+    return () => clearTimeout(timer)
+  }, [error])
   // The service is not ready: a plain page that says so (ui.md, section 8). No link to Home, which is not ready either.
   if (error instanceof ApiProblemError && error.status === 503) {
     return (
       <Center mih="100vh" p="md">
         <Box w="100%" maw={480}>
           <NotReady onRetry={retry} requestId={error.requestId} />
+        </Box>
+      </Center>
+    )
+  }
+  // Too many requests: the seconds to wait and the request id, and no Retry to press.
+  if (error instanceof ApiProblemError && error.status === 429 && error.retryAfter !== undefined) {
+    return (
+      <Center mih="100vh" p="md">
+        <Box w="100%" maw={480}>
+          <TooManyRequests noun="requests" seconds={error.retryAfter} requestId={error.requestId} />
         </Box>
       </Center>
     )

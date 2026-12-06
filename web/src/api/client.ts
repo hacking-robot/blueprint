@@ -10,7 +10,7 @@
  */
 import createClient from 'openapi-fetch'
 import type { PortalFetch } from '../fetch'
-import { ApiProtocolError, ApiUnreachableError, refusalOf } from './problems'
+import { ApiProtocolError, ApiRedirectedError, ApiUnreachableError, refusalOf } from './problems'
 import type { components, paths } from './schema'
 
 /** Who the API takes the caller for: a human account or a service client, with its scopes. */
@@ -143,6 +143,10 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
           parseAs: 'text',
         }),
       )
+      // A redirection is not followed (above), and the browser then answers with nothing to read: an opaque answer
+      // of no status, no header and no body. It is not a refusal of the API, which it was made into until the third
+      // review: "The API refused the request", with the status 0 and no request id.
+      if (response.type === 'opaqueredirect') throw new ApiRedirectedError(apiOrigin)
       if (!response.ok) return refused(response, error)
       return principalOf(documentOf(data, response.status), response.status)
     },

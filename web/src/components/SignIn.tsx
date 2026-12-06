@@ -14,12 +14,13 @@ import {
 import { IconBook2, IconRefresh } from '@tabler/icons-react'
 import { type FormEvent, useEffect, useRef, useState } from 'react'
 import type { ApiClient, Principal } from '../api/client'
-import { ApiProblemError, ApiUnreachableError } from '../api/problems'
+import { ApiProblemError, ApiRedirectedError, ApiUnreachableError } from '../api/problems'
 import { basicCredentials, keepCredentials } from '../credentials'
 import { SIGNING_IN } from '../links'
 import { ErrorPanel } from './ErrorPanel'
 import { Logo } from './Logo'
 import { NotReady } from './NotReady'
+import { TooManyRequests, waitOf } from './TooManyRequests'
 
 /** After this many attempts the API did not recognise, the page also says who to ask (ui.md, section 8). */
 export const WHO_TO_ASK_AFTER = 3
@@ -31,18 +32,24 @@ export type SignInFailure =
   | { readonly kind: 'colon' }
   | { readonly kind: 'not-recognised' }
   | { readonly kind: 'unreachable' }
+  | { readonly kind: 'redirected' }
   | { readonly kind: 'not-ready'; readonly requestId: string | undefined }
-  | { readonly kind: 'rate-limited'; readonly seconds: number }
+  | {
+      readonly kind: 'rate-limited'
+      readonly seconds: number
+      readonly requestId: string | undefined
+    }
   | { readonly kind: 'refused'; readonly error: Error }
 
 /** Reads what an attempt ran into. What is left is a refusal the API explains, shown with its request id. */
 export function failureOf(error: unknown): SignInFailure {
   if (error instanceof ApiUnreachableError) return { kind: 'unreachable' }
+  if (error instanceof ApiRedirectedError) return { kind: 'redirected' }
   if (error instanceof ApiProblemError) {
     if (error.status === 401) return { kind: 'not-recognised' }
     if (error.status === 503) return { kind: 'not-ready', requestId: error.requestId }
     if (error.status === 429 && error.retryAfter !== undefined) {
-      return { kind: 'rate-limited', seconds: error.retryAfter }
+      return { kind: 'rate-limited', seconds: error.retryAfter, requestId: error.requestId }
     }
   }
   return { kind: 'refused', error: error instanceof Error ? error : new Error(String(error)) }
@@ -50,7 +57,10 @@ export function failureOf(error: unknown): SignInFailure {
 
 export interface SignInProps {
   readonly api: ApiClient
-  /** The origin the calls go to, for the message when the API does not answer (ui.md, section 8). */
+  /**
+   * The origin the calls go to, for the message when the API does not answer
+   * (ui.md, section 8) and when it sends the call elsewhere.
+   */
   readonly apiOrigin: string
   /** The API knows the credentials, and they are kept: the page goes on to what was asked for. */
   readonly onSignedIn: (principal: Principal) => void
@@ -110,10 +120,11 @@ export function SignIn({ api, apiOrigin, onSignedIn, schedule = withTimers }: Si
   const latest = useRef(attempt)
   latest.current = attempt
 
-  // Too many attempts: the API says how long to wait, and the page tries again by itself then.
+  // Too many attempts: the API says how long to wait, and the page tries again by itself then. Never asked of
+  // the timer for longer than it holds (waitOf).
   useEffect(() => {
     if (failure?.kind !== 'rate-limited') return
-    return schedule(() => void latest.current(), failure.seconds * 1_000)
+    return schedule(() => void latest.current(), waitOf(failure.seconds))
   }, [failure, schedule])
 
   const said = (() => {
@@ -159,13 +170,34 @@ export function SignIn({ api, apiOrigin, onSignedIn, schedule = withTimers }: Si
             </Stack>
           </Alert>
         )
+      case 'redirected':
+        return (
+          <Alert color="orange" title="The API sent the call elsewhere">
+            <Stack gap="xs" align="flex-start">
+              <Text>
+                Blueprint asked its API at <code>{apiOrigin}</code>, and was sent to another
+                address. It does not follow a redirection: it sends the password to the address of
+                the API alone. That address is set in <code>config.json</code>.
+              </Text>
+              <Button
+                variant="outline"
+                leftSection={<IconRefresh />}
+                onClick={() => void latest.current()}
+              >
+                Retry
+              </Button>
+            </Stack>
+          </Alert>
+        )
       case 'not-ready':
         return <NotReady onRetry={() => void latest.current()} requestId={failure.requestId} />
       case 'rate-limited':
         return (
-          <Text role="alert" size="sm">
-            Too many attempts. This page tries again in {failure.seconds} seconds.
-          </Text>
+          <TooManyRequests
+            noun="attempts"
+            seconds={failure.seconds}
+            requestId={failure.requestId}
+          />
         )
       case 'refused':
         return <ErrorPanel error={failure.error} onRetry={() => void latest.current()} />

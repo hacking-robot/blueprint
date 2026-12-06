@@ -6,7 +6,7 @@ registerDom()
 const { cleanup, fireEvent, render, screen } = await import('@testing-library/react')
 const { MantineProvider } = await import('@mantine/core')
 const { ErrorPanel } = await import('../src/components/ErrorPanel')
-const { ApiProblemError, ApiProtocolError, ApiUnreachableError } = await import(
+const { ApiProblemError, ApiProtocolError, ApiRedirectedError, ApiUnreachableError } = await import(
   '../src/api/problems'
 )
 
@@ -62,6 +62,18 @@ describe('the panel of an error', () => {
     expect(screen.getByText('Blueprint could not read what the API answered')).toBeTruthy()
     expect(screen.getByText(odd.message)).toBeTruthy()
     expect(screen.queryByText('ApiProtocolError')).toBeNull()
+  })
+
+  test('names an API that sent the call elsewhere in words, with no request id', () => {
+    // The browser gives nothing of that answer to read: no status, no header and no body. Until the third review it
+    // was shown as a refusal, "The API refused the request".
+    const redirected = new ApiRedirectedError(ORIGIN)
+    draw(redirected, () => {})
+    expect(screen.getByText('The API sent the call elsewhere')).toBeTruthy()
+    expect(screen.getByText(redirected.message)).toBeTruthy()
+    expect(screen.queryByText('ApiRedirectedError')).toBeNull()
+    expect(screen.queryByText('The API refused the request')).toBeNull()
+    expect(screen.queryByText(/Request id:/)).toBeNull()
   })
 
   test('does not say a refusal twice: with no detail, the title is all the API said', () => {

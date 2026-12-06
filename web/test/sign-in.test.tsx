@@ -1,7 +1,7 @@
 import { afterAll, afterEach, describe, expect, test } from 'bun:test'
 import type { Principal } from '../src/api/client'
 import { registerDom, unregisterDom } from './helpers/dom'
-import { type FakeFetch, fakeFetch, principal, problem } from './helpers/fake-fetch'
+import { type FakeFetch, fakeFetch, opaqueredirect, principal, problem } from './helpers/fake-fetch'
 
 registerDom()
 const { MantineProvider } = await import('@mantine/core')
@@ -237,6 +237,79 @@ describe('the sign-in page', () => {
       timer.last().run()
     })
     expect(wire.asked).toHaveLength(2)
+  })
+
+  test('shows the request id with the seconds to wait on a 429', async () => {
+    // Every error carries the request id (ui.md, section 8). Until the third review the sign-in page said the
+    // seconds and not the id.
+    const wire = fakeFetch(() => problem(429, { retryAfter: '7', requestId: 'req_429' }))
+    page(wire)
+    asAlice()
+    submit()
+    await screen.findByText('Too many attempts. This page tries again in 7 seconds.')
+    expect(document.body.textContent).toContain('Request id: req_429')
+  })
+
+  test('says one second, and waits as the API asks up to what the timer of a browser holds', async () => {
+    // The longest wait the timer of a browser holds is 2,147,483,647 ms. Measured in Chrome 158 on 2026-12-05: held;
+    // asked for one millisecond more, the timer fires at once, and larger asks wrap to another wait. The API asking
+    // for 30 days here, until the third review the page said so and asked the timer for 2,592,000,000 ms: it tried
+    // again at once, as fast as the API answered.
+    for (const [retryAfter, ms] of [
+      ['1', 1_000],
+      ['2147483', 2_147_483_000],
+      ['2592000', 2_147_483_647],
+    ] as const) {
+      const timer = waits()
+      page(
+        fakeFetch(() => problem(429, { retryAfter })),
+        { schedule: timer.schedule },
+      )
+      asAlice()
+      submit()
+      await screen.findByText(
+        `Too many attempts. This page tries again in ${retryAfter} ${retryAfter === '1' ? 'second' : 'seconds'}.`,
+      )
+      expect(timer.last().ms, retryAfter).toBe(ms)
+      expect(timer.count(), retryAfter).toBe(1)
+      cleanup()
+      clearCredentials()
+    }
+  })
+
+  test('does not try again at once on a 429 whose Retry-After is not a count of seconds', async () => {
+    // An empty field was read as 0 seconds until the third review: the page said it would try again in 0 seconds
+    // and did, at once. The standard says to ignore such a field (RFC 9110, 10.2.3): it is a refusal with a Retry.
+    const timer = waits()
+    const wire = fakeFetch(() => problem(429, { retryAfter: '' }))
+    const signedIn = page(wire, { schedule: timer.schedule })
+    asAlice()
+    submit()
+    await screen.findByText('A refusal')
+    expect(timer.count()).toBe(0)
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
+    expect(document.body.textContent).not.toContain('tries again')
+    wire.answerWith(() => principal('alice'))
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(signedIn.calls).toHaveLength(1))
+  })
+
+  test('says the API sent the call elsewhere when it answers with a redirection, and tries again', async () => {
+    // The browser gives the client nothing of that answer to read (no status, no header, no body). Until the third
+    // review the page said "The API refused the request": the API refused nothing, it (or a server before it) sent
+    // the call to another address.
+    const wire = fakeFetch(() => opaqueredirect())
+    const signedIn = page(wire)
+    asAlice()
+    submit()
+    await screen.findByText('The API sent the call elsewhere')
+    expect(screen.getByText(ORIGIN)).toBeTruthy()
+    expect(screen.queryByText('The API refused the request')).toBeNull()
+    expect(signedIn.calls).toHaveLength(0)
+    expect(readCredentials()).toBeUndefined()
+    wire.answerWith(() => principal('alice'))
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(signedIn.calls).toHaveLength(1))
   })
 
   test('shows what the API said of another refusal, with its request id, and tries again', async () => {

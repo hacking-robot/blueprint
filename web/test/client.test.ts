@@ -1,7 +1,19 @@
 import { describe, expect, test } from 'bun:test'
 import { createApiClient, ifMatch, type Principal, principalOf } from '../src/api/client'
-import { ApiProblemError, ApiProtocolError, ApiUnreachableError } from '../src/api/problems'
-import { type Answer, EVERY_SCOPE, fakeFetch, principal, problem } from './helpers/fake-fetch'
+import {
+  ApiProblemError,
+  ApiProtocolError,
+  ApiRedirectedError,
+  ApiUnreachableError,
+} from '../src/api/problems'
+import {
+  type Answer,
+  EVERY_SCOPE,
+  fakeFetch,
+  opaqueredirect,
+  principal,
+  problem,
+} from './helpers/fake-fetch'
 
 const ORIGIN = 'https://api.example'
 const ALICE = 'Basic YWxpY2U6d29uZGVybGFuZA=='
@@ -119,6 +131,48 @@ describe('the client of the API', () => {
     await expect(client.whoami()).rejects.toMatchObject({ status: 429, retryAfter: 12 })
     const { client: without } = over(() => problem(429))
     await expect(without.whoami()).rejects.toMatchObject({ status: 429, retryAfter: undefined })
+  })
+
+  test('reads Retry-After as the standard allows: a count of seconds in digits, and nothing else', async () => {
+    // RFC 9110, 10.2.3: the field is a date or a count of seconds, and a recipient ignores it when it is neither.
+    // Read with Number() until the third review, "5.7", "1e5" and "0x10" were seconds to wait, and an empty field was
+    // 0: the sign-in page said it would try again in 0 seconds and did, at once.
+    for (const retryAfter of ['0', '7', '2147483', '2592000']) {
+      const { client } = over(() => problem(429, { retryAfter }))
+      await expect(client.whoami(), retryAfter).rejects.toMatchObject({
+        status: 429,
+        retryAfter: Number(retryAfter),
+      })
+    }
+    for (const retryAfter of ['', '5.7', '1e5', '0x10', 'Wed, 21 Oct 2026 07:28:00 GMT']) {
+      const { client } = over(() => problem(429, { retryAfter }))
+      await expect(client.whoami(), JSON.stringify(retryAfter)).rejects.toMatchObject({
+        status: 429,
+        retryAfter: undefined,
+      })
+    }
+  })
+
+  test('names an API that sent the call elsewhere, and does not call that a refusal', async () => {
+    // The client follows no redirection, and the browser then gives it an opaque answer: no status, no header and no
+    // body (Chrome 158, 2026-12-05). Read as a refusal without a document until the third review, this was
+    // "The API refused the request", with the status 0: it sends whoever reads a report to the logs of the API to
+    // look for a refusal that is not there, where a server before the API, or an address answered with a move to
+    // another, sent the call elsewhere.
+    const { wire, client } = over(() => opaqueredirect())
+    let thrown: unknown
+    try {
+      await client.whoami()
+    } catch (error) {
+      thrown = error
+    }
+    expect(thrown).toBeInstanceOf(ApiRedirectedError)
+    const redirected = thrown as ApiRedirectedError
+    expect(redirected.name).toBe('ApiRedirectedError')
+    expect(redirected.apiOrigin).toBe(ORIGIN)
+    expect(redirected.message).toContain(ORIGIN)
+    expect(thrown).not.toBeInstanceOf(ApiProblemError)
+    expect(wire.asked[0]?.redirect).toBe('manual')
   })
 
   test('makes a refusal with no document into one, naming its status', async () => {
