@@ -229,7 +229,8 @@ describe('packages/schemas: browser compatibility', () => {
       )
       // The same answers as the API gives from Bun: the issue, at its place; accepted, with the actor as author.
       expect(answers).toEqual({
-        names: 51,
+        // 51, and the two of the anchors since P4 (`anchorOf`, `headingSlugger`): what draws a document names them.
+        names: 53,
         issue: [
           {
             path: 'ownres',

@@ -5,6 +5,7 @@ import { createApiClient } from './api/client'
 import { ConfigurationMissing } from './components/ConfigurationMissing'
 import { type ConfigRead, type ReadConfigOptions, readPortalConfig } from './config'
 import { readCredentials } from './credentials'
+import { articleServices } from './markdown/services'
 import { createPortalRouter, type PortalRouter } from './router'
 
 export type PrepareOptions = ReadConfigOptions
@@ -29,7 +30,9 @@ export async function preparePortal(options: PrepareOptions = {}): Promise<Prepa
   })
   return {
     kind: 'app',
-    router: createPortalRouter({ context: { api, config: read.config } }),
+    router: createPortalRouter({
+      context: { api, config: read.config, articles: articleServices() },
+    }),
   }
 }
 

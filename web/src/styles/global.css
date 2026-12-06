@@ -18,6 +18,11 @@ body,
   }
 }
 
+/* The link to the user manual: its words on one line, where they are shown. */
+.bp-manual {
+  white-space: nowrap;
+}
+
 /* The product name, which is a link to Home. */
 .bp-brand {
   display: inline-flex;
@@ -45,4 +50,717 @@ body,
   font-family:
     -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   line-height: 1.5;
+}
+
+/* The article of a document (ui.md, sections 6.4 and 9): read at 16 px, a line of at most 80 characters. */
+.bp-article {
+  max-width: 80ch;
+  font-size: 16px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+
+  > :first-child {
+    margin-top: 0;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4,
+  h5,
+  h6 {
+    margin: 1.6em 0 0.5em;
+    line-height: 1.25;
+    /* A link to a heading lands under it, clear of the top bar, which is 56 px. */
+    scroll-margin-top: 72px;
+  }
+
+  h1 {
+    font-size: 1.75em;
+  }
+
+  h2 {
+    font-size: 1.4em;
+  }
+
+  h3 {
+    font-size: 1.17em;
+  }
+
+  p,
+  ul,
+  ol,
+  blockquote,
+  pre,
+  figure,
+  .bp-table {
+    margin: 0 0 1em;
+  }
+
+  ul,
+  ol {
+    padding-left: 1.6em;
+  }
+
+  blockquote {
+    border-left: 3px solid var(--mantine-color-default-border);
+    padding-left: 1em;
+    color: var(--mantine-color-dimmed);
+  }
+
+  a {
+    color: var(--mantine-anchor-color);
+
+    &:hover {
+      text-decoration: none;
+    }
+  }
+
+  /* A wiki link as the author wrote it, which no index has resolved yet (ui.md, section 7.3). */
+  .bp-wiki {
+    text-decoration-style: dotted;
+  }
+
+  img {
+    max-width: 100%;
+  }
+
+  hr {
+    border: 0;
+    border-top: 1px solid var(--mantine-color-default-border);
+    margin: 1.5em 0;
+  }
+
+  code {
+    font-family: var(--mantine-font-family-monospace);
+    font-size: 0.9em;
+  }
+
+  :not(pre) > code {
+    background: var(--mantine-color-gray-light);
+    padding: 1px 5px;
+    border-radius: 4px;
+  }
+
+  pre {
+    padding: 12px 16px;
+    border: 1px solid var(--mantine-color-default-border);
+    border-radius: var(--mantine-radius-sm);
+    background: var(--mantine-color-default);
+    overflow-x: auto;
+  }
+
+  /* A table scrolls in its frame (`.bp-table`) instead of overflowing the page. */
+  .bp-table {
+    overflow-x: auto;
+  }
+
+  table {
+    border-collapse: collapse;
+
+    th,
+    td {
+      border: 1px solid var(--mantine-color-default-border);
+      padding: 6px 12px;
+    }
+  }
+}
+
+/* A list of tasks (ui.md, section 6.4): the box stands where the bullet would, and a task done is struck through. */
+.bp-article li.bp-task {
+  list-style: none;
+  margin-left: -1.4em;
+}
+
+/* The box of a task: an element with the role of a box, drawn here. */
+.bp-article .bp-task-box {
+  display: inline-block;
+  width: 13px;
+  height: 13px;
+  margin-right: 0.4em;
+  border: 1px solid var(--mantine-color-gray-6);
+  border-radius: 3px;
+  vertical-align: middle;
+
+  &[aria-checked="true"] {
+    background: var(--mantine-primary-color-filled);
+    border-color: var(--mantine-primary-color-filled);
+
+    &::after {
+      content: "✓";
+      display: block;
+      color: var(--mantine-color-white);
+      font-size: 11px;
+      line-height: 11px;
+      text-align: center;
+    }
+  }
+}
+
+.bp-article li.bp-task-done > .bp-task-text {
+  text-decoration: line-through;
+  color: var(--mantine-color-dimmed);
+}
+
+/* An alert, as GitHub draws one: a colour by its kind, and its kind in words. */
+.bp-article .bp-alert {
+  border-left-width: 4px;
+  padding: 8px 16px;
+  color: var(--mantine-color-text);
+}
+
+.bp-article .bp-alert-kind {
+  display: block;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.bp-article .bp-alert-note {
+  border-left-color: var(--mantine-color-blue-filled);
+}
+
+.bp-article .bp-alert-tip {
+  border-left-color: var(--mantine-color-teal-filled);
+}
+
+.bp-article .bp-alert-important {
+  border-left-color: var(--mantine-color-violet-filled);
+}
+
+.bp-article .bp-alert-warning {
+  border-left-color: var(--mantine-color-yellow-filled);
+}
+
+.bp-article .bp-alert-caution {
+  border-left-color: var(--mantine-color-red-filled);
+}
+
+/* The colour of code, for the scheme of the page: Shiki writes the light colour and the dark one in a variable. */
+[data-mantine-color-scheme="dark"] .bp-article pre[data-bp-coloured] code span {
+  color: var(--shiki-dark);
+  font-style: var(--shiki-dark-font-style);
+  font-weight: var(--shiki-dark-font-weight);
+  text-decoration: var(--shiki-dark-text-decoration);
+}
+
+/* A drawing of Mermaid. Its block stays inside, out of sight, with the source of the drawing. */
+.bp-diagram {
+  overflow-x: auto;
+
+  svg {
+    max-width: 100%;
+  }
+
+  > pre {
+    display: none;
+  }
+}
+
+/* What says that a drawing or a file of an image did not come. */
+.bp-diagram-not-drawn,
+.bp-image-not-read {
+  color: var(--mantine-color-dimmed);
+  font-size: var(--mantine-font-size-sm);
+}
+
+/* The notice above a document whose author wrote HTML (ui.md, section 6.4). */
+.bp-raw-html {
+  margin: 0 0 var(--mantine-spacing-sm);
+  color: var(--mantine-color-dimmed);
+  font-size: var(--mantine-font-size-sm);
+}
+
+/* The side navigation (ui.md, section 5): Home and Browse, each entry a link or a group that opens. */
+.bp-navigation {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 4px;
+}
+
+.bp-nav-link {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: var(--mantine-radius-sm);
+  color: var(--mantine-color-text);
+  font-size: var(--mantine-font-size-sm);
+  text-decoration: none;
+
+  &:hover {
+    background-color: var(--mantine-color-default-hover);
+    text-decoration: none;
+  }
+}
+
+.bp-nav-heading {
+  padding: 10px 8px 4px;
+  letter-spacing: 0.04em;
+}
+
+.bp-nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-left: 24px;
+}
+
+.bp-nav-count {
+  margin-left: auto;
+  color: var(--mantine-color-dimmed);
+}
+
+.bp-nav-empty {
+  padding: 4px 8px;
+}
+
+/* An archived collection is greyed out in the navigation (ui.md, section 5). */
+.bp-nav-collection[data-archived],
+.bp-menu-item[data-archived] {
+  color: var(--mantine-color-dimmed);
+}
+
+/* The type of a document: its icon and its name on one line. */
+.bp-type {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+/* A document on a list (ui.md, section 6.1): its type, its title, under it its collection and the time, and its status. */
+.bp-documents {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.bp-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+
+  > .bp-type-icon {
+    flex: none;
+    margin-top: 3px;
+  }
+}
+
+.bp-row-text {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.bp-row-title {
+  overflow-wrap: anywhere;
+}
+
+/* Home: two lists side by side where there is room, and one under the other where there is not. */
+.bp-home-columns > .bp-panel {
+  flex: 1 1 20rem;
+  /* Never narrower than the basis, that the two lists stand one under the other where two do not fit. */
+  min-width: min(100%, 20rem);
+}
+
+.bp-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding-left: 1.4em;
+}
+
+/* What is there for a screen reader and for the pointer of a keyboard, and not for the eye. */
+.bp-visually-hidden {
+  position: absolute;
+  overflow: hidden;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The path of a page, each step a link but the last (ui.md, section 5). */
+.bp-crumbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0 0 var(--mantine-spacing-sm);
+  padding: 0;
+  font-size: var(--mantine-font-size-sm);
+  list-style: none;
+
+  > li {
+    display: inline-flex;
+    gap: 4px;
+    align-items: baseline;
+  }
+
+  /* What stands between two steps. */
+  > li + li::before {
+    content: "›";
+    color: var(--mantine-color-dimmed);
+  }
+}
+
+/* The empty state of a screen (ui.md, section 8): a short sentence, the action that fixes it, and a note. */
+.bp-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: flex-start;
+  padding: var(--mantine-spacing-md);
+  border: 1px dashed var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-md);
+}
+
+/* The collections of a kind (ui.md, section 12): cards, three where there is room. */
+.bp-kind-card[data-archived],
+.bp-row-deprecated .bp-row-title {
+  color: var(--mantine-color-dimmed);
+}
+
+.bp-row-deprecated .bp-row-title {
+  text-decoration: line-through;
+}
+
+.bp-card-title {
+  font-weight: 600;
+}
+
+/* The page of a collection: the pin, the banner of an archived one, and its three tabs. */
+.bp-superseded {
+  color: var(--mantine-color-dimmed);
+  font-weight: 400;
+}
+
+.bp-folder-chip {
+  max-width: 100%;
+}
+
+/* The filters above the table of documents (ui.md, section 6.3). */
+.bp-filter {
+  padding: 4px 6px;
+  border-radius: var(--mantine-radius-sm);
+  color: var(--mantine-color-text);
+  font-size: var(--mantine-font-size-sm);
+
+  &:hover {
+    background-color: var(--mantine-color-default-hover);
+  }
+}
+
+/* The place of what is not checked in a menu of checkboxes, that the labels line up. */
+.bp-filter-space {
+  display: inline-block;
+  width: 14px;
+}
+
+.bp-table-wrap {
+  overflow-x: auto;
+}
+
+/* While the route reads the page again, the table is marked busy, and is not pointed at. */
+.bp-table-wrap.is-busy {
+  opacity: 0.6;
+  transition: opacity 0.15s;
+}
+
+.bp-doc-table {
+  min-width: 48rem;
+
+  /* Named by their row as well, that these hold over the table of an article (`.bp-article .bp-table th`). */
+  thead th {
+    white-space: nowrap;
+  }
+
+  tbody td {
+    vertical-align: top;
+  }
+
+  /* The title column takes what is left. */
+  thead th:first-child,
+  tbody td:first-child {
+    min-width: 20rem;
+  }
+}
+
+.bp-sort {
+  padding: 0;
+  color: inherit;
+  font: inherit;
+}
+
+.bp-owners {
+  overflow-wrap: anywhere;
+}
+
+/* The tree of folders (ui.md, section 6.3): its lines are drawn flat, each at the place of its level. */
+.bp-tree {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.bp-tree-line {
+  margin: 0;
+  padding: 0;
+}
+
+.bp-tree-item {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding: 4px 8px 4px calc(var(--bp-depth) * 18px + 6px);
+  border-radius: var(--mantine-radius-sm);
+  cursor: default;
+
+  &:hover {
+    background-color: var(--mantine-color-default-hover);
+  }
+
+  &:focus-visible,
+  &:focus-within {
+    outline: 2px solid var(--mantine-primary-color-filled);
+    outline-offset: -2px;
+  }
+}
+
+.bp-tree-item.is-selected {
+  background-color: var(--mantine-color-blueprint-light);
+}
+
+.bp-tree-twist {
+  display: inline-flex;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  color: var(--mantine-color-dimmed);
+  cursor: pointer;
+}
+
+/* A folder under which no document lies cannot be opened: its mark is not for the pointer. */
+.bp-tree-twist.is-leaf {
+  visibility: hidden;
+}
+
+.bp-tree-chevron {
+  transition: transform 0.1s;
+}
+
+.bp-tree-chevron.is-open {
+  transform: rotate(90deg);
+}
+
+.bp-tree-name {
+  overflow-wrap: anywhere;
+}
+
+.bp-tree-under {
+  margin: 2px 0 6px calc(var(--bp-depth, 0) * 18px + 30px);
+}
+
+/* The page of a document (ui.md, section 6.4): the article, and at its right the rail from 1280 px. */
+.bp-document-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--mantine-spacing-lg);
+
+  @media (min-width: 80em) {
+    grid-template-columns: minmax(0, 1fr) 16rem;
+  }
+}
+
+.bp-document-main {
+  min-width: 0;
+}
+
+.bp-band-text {
+  min-width: 0;
+}
+
+.bp-title {
+  text-wrap: pretty;
+}
+
+.bp-meta {
+  margin-top: 4px;
+}
+
+.bp-doc-path {
+  overflow-wrap: anywhere;
+}
+
+.bp-document-actions {
+  flex: none;
+}
+
+/* What came of an action of the menu, told under the band. */
+.bp-outcome {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin: 8px 0 0;
+  font-size: var(--mantine-font-size-sm);
+
+  p {
+    margin: 0;
+  }
+
+  input {
+    flex: 1 1 12rem;
+    min-width: 0;
+    padding: 2px 6px;
+    border: 1px solid var(--mantine-color-default-border);
+    border-radius: var(--mantine-radius-sm);
+    font-family: var(--mantine-font-family-monospace);
+    font-size: var(--mantine-font-size-xs);
+  }
+}
+
+/* The mark of the index state next to the revision (ui.md, sections 7.4 and 8). */
+.bp-index {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  white-space: nowrap;
+  color: var(--mantine-color-dimmed);
+}
+
+.bp-index.is-failed {
+  color: var(--mantine-color-red-text);
+}
+
+.bp-index-error {
+  overflow-wrap: anywhere;
+}
+
+.bp-rail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mantine-spacing-md);
+  min-width: 0;
+}
+
+.bp-rail-button {
+  margin-top: var(--mantine-spacing-md);
+}
+
+.bp-rail-heading {
+  margin-bottom: 4px;
+}
+
+/* The outline of a document: one line for each heading, at the place of its level. */
+.bp-outline-2 {
+  padding-left: 12px;
+}
+
+.bp-outline-3 {
+  padding-left: 24px;
+}
+
+.bp-outline-4 {
+  padding-left: 36px;
+}
+
+.bp-outline-5 {
+  padding-left: 48px;
+}
+
+.bp-outline-6 {
+  padding-left: 60px;
+}
+
+.bp-outline-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--mantine-font-size-sm);
+}
+
+.bp-facts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  font-size: var(--mantine-font-size-sm);
+}
+
+.bp-fact {
+  display: grid;
+  grid-template-columns: minmax(5rem, 40%) 1fr;
+  gap: 8px;
+
+  dt {
+    color: var(--mantine-color-dimmed);
+  }
+
+  dd {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+}
+
+.bp-counts {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  font-size: var(--mantine-font-size-sm);
+  list-style: none;
+}
+
+/* A document that is not Markdown (ui.md, section 6.4): the card of its file. */
+.bp-file-card {
+  max-width: 36rem;
+}
+
+.bp-file-name {
+  overflow-wrap: anywhere;
+}
+
+/* Home: the collections a person pinned. */
+.bp-pins {
+  padding-top: var(--mantine-spacing-xs);
+  border-top: 1px solid var(--mantine-color-default-border);
+}
+
+/* A chip that takes a filter off when pressed (ui.md, section 6.3). */
+.bp-chip {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  padding: 4px 10px;
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: 16px;
+  background-color: var(--mantine-color-default);
+  color: var(--mantine-color-text);
+  font: inherit;
+  font-size: var(--mantine-font-size-sm);
+  line-height: 1;
+  cursor: pointer;
+
+  &:hover {
+    background-color: var(--mantine-color-default-hover);
+  }
 }

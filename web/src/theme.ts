@@ -38,6 +38,11 @@ export const theme: MantineThemeOverride = createTheme({
     textWrap: 'balance',
   },
   defaultRadius: 'md',
+  // Where the three regions of the frame stand, and where the right rail of a document shows (ui.md, section 10):
+  // wide is 1280 px and more. Mantine puts `lg` at 1200 px; the portal puts it where the specification does.
+  breakpoints: {
+    lg: '80em',
+  },
   autoContrast: true,
   fontSmoothing: true,
 })

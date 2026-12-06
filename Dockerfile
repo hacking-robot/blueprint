@@ -41,6 +41,10 @@ COPY packages/schemas/package.json ./packages/schemas/
 COPY web/package.json ./web/
 # The dependencies of the portal alone: its devDependencies, Vite among them.
 RUN bun install --frozen-lockfile --filter @blueprint/portal
+# The shared schemas, which the portal reads for two things it draws a document with: the anchor of a
+# heading and the scan of the front matter (P4). The install made the link to the package; its sources
+# are copied here, as `web/` is.
+COPY packages/schemas ./packages/schemas
 COPY web ./web
 RUN bun run --cwd web build
 

@@ -33,7 +33,16 @@ function put(key: string | symbol, value: unknown): void {
  */
 export function registerDom(): void {
   const first = pane === undefined
-  if (pane === undefined) pane = new GlobalWindow({ console: globalThis.console })
+  if (pane === undefined) {
+    pane = new GlobalWindow({ console: globalThis.console })
+    // The page of the tests goes nowhere. A click on a link that the page does not keep the browser from following,
+    // a link to the outside for one, had the DOM of the tests open its address: a call to the network from a test
+    // (measured on 2026-12-05: a lookup of the name of another host, in happy-dom 21.0.4, with the three settings
+    // off; none with them on).
+    pane.happyDOM.settings.navigation.disableMainFrameNavigation = true
+    pane.happyDOM.settings.navigation.disableChildFrameNavigation = true
+    pane.happyDOM.settings.navigation.disableChildPageNavigation = true
+  }
   for (const key of [...Object.getOwnPropertyNames(pane), ...Object.getOwnPropertySymbols(pane)]) {
     if (typeof key === 'string' && NOT_GLOBALS.has(key)) continue
     const ofTheWindow = Object.getOwnPropertyDescriptor(pane, key)
@@ -61,6 +70,16 @@ export function registerDom(): void {
     (pane.document as unknown as Record<symbol, unknown>)[PropertySymbol.defaultView] = globalThis
   // Tells React that state may change outside `act`, without the warning.
   put('IS_REACT_ACT_ENVIRONMENT', true)
+}
+
+/**
+ * Puts the window of the tests at an address, as a browser that had opened the
+ * portal there: the router of a portal started by `start` reads it. The window
+ * is at no address otherwise, which matches no page of the portal (measured on
+ * 2026-12-05: the page that says there is none, inside the frame).
+ */
+export function atAddress(url: string): void {
+  pane?.happyDOM.setURL(url)
 }
 
 /** Takes the window off the globals, and empties the page: the next file starts from a blank one. */

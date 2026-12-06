@@ -360,6 +360,11 @@ function withTheNonceOfThePage(res: ServerResponse): void {
     if (typeof chunk === 'string' && chunk.includes(NONCE_PLACEHOLDER)) {
       const nonce = nonceOfPage()
       res.setHeader('Content-Security-Policy', contentSecurityPolicy({ nonce }))
+      // A page with a nonce is not kept by a browser: Vite sends it with `no-cache`, and a browser that asked
+      // whether its copy stood was answered 304 with the policy of every other answer, which has no nonce, and
+      // kept that policy with the copy it had (found by hand on 2026-12-06: on every load after the first, in
+      // Chrome, the inline script of Vite was refused and the page stayed empty).
+      res.setHeader('Cache-Control', 'no-store')
       chunk = chunk.replaceAll(NONCE_PLACEHOLDER, nonce)
     }
     return end.call(res, chunk, ...rest)
@@ -460,6 +465,10 @@ export async function startPortalDevServer(options: PortalDevServerOptions): Pro
       return
     }
     withTheNonceOfThePage(res)
+    // A browser that kept a page asks whether its copy stands, with the ETag of Vite. It is not answered 304, for
+    // the reason `withTheNonceOfThePage` writes: the page is sent whole, with a nonce of its own. A browser asks
+    // so for a page alone, and says it with what it accepts.
+    if (req.headers.accept?.includes('text/html')) delete req.headers['if-none-match']
     // A request in absolute form is answered as the path of its URL, as an origin server takes it (RFC 9112,
     // 3.2.2): given the absolute form, the stack of Vite finds no file in it, and answered the entry page.
     if (req.url !== undefined && !req.url.startsWith('/')) req.url = url.pathname + url.search

@@ -1,3 +1,4 @@
+export { anchorOf, headingSlugger } from './anchors'
 export {
   findHeader,
   type HeaderBlock,

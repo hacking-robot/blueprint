@@ -30,6 +30,28 @@ function over(answer: Answer) {
 }
 
 describe('the client of the API', () => {
+  test('reads a file with the fetch of the browser when it is given none of its own', async () => {
+    const before = globalThis.fetch
+    const asked: { url: string; init: RequestInit | undefined }[] = []
+    const browser = async (input: URL | RequestInfo, init?: RequestInit): Promise<Response> => {
+      asked.push({ url: input instanceof Request ? input.url : new URL(String(input)).href, init })
+      return new Response('%PDF-1.4 the file')
+    }
+    globalThis.fetch = browser as typeof fetch
+    try {
+      const client = createApiClient({ apiOrigin: ORIGIN, authorization: signedIn })
+      const file = await client.file('/v1/documents/one/assets/spec.pdf')
+      expect(await file.text()).toBe('%PDF-1.4 the file')
+      expect(asked).toEqual([
+        {
+          url: `${ORIGIN}/v1/documents/one/assets/spec.pdf`,
+          init: { redirect: 'manual', headers: { Authorization: ALICE } },
+        },
+      ])
+    } finally {
+      globalThis.fetch = before
+    }
+  })
   test('calls GET /v1/whoami at the origin of the API, with the credentials of the person signed in', async () => {
     const { wire, client } = over(() => principal('alice'))
     expect(await client.whoami()).toEqual({

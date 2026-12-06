@@ -1,4 +1,5 @@
 import type { NavigateOptions } from '@tanstack/react-router'
+import { clearCredentials } from './credentials'
 import type { PortalRouter } from './router'
 
 /**
@@ -94,4 +95,18 @@ export function redirectOf(address: unknown): string {
 /** The search the sign-in page is opened with, to come back to `href` afterwards. */
 export function signInSearch(href: string): SignInSearch {
   return { redirect: redirectOf(href) }
+}
+
+/**
+ * The API answered 401 to the page of a person signed in (ui.md, section 8):
+ * it no longer knows the credentials. They are cleared, and the person signs
+ * in again and comes back to the page shown.
+ */
+export function signOutOf(router: Pick<PortalRouter, 'navigate' | 'state'>): void {
+  clearCredentials()
+  void router.navigate({
+    to: SIGN_IN,
+    search: signInSearch(router.state.location.href),
+    replace: true,
+  })
 }

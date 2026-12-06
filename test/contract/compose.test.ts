@@ -131,16 +131,19 @@ describe('the Compose file of the local stack', () => {
     // whatever version was the latest, and as root; with no network it did not start (the review of P2).
     // The image of the service holds no devDependency (it is built with `--production`), so the dev
     // server has an image of its own, which it builds: one builder per image.
+    // The command is a source, which is mounted: the image holds dependencies alone. The shared schemas are
+    // mounted as the portal's sources are (P4): it reads the anchor of a heading and the scan of the front matter
+    // from the package, which the image holds by its manifest alone.
     const all = await services()
     expect(all.web?.image).toBe('blueprint:portal-dev')
     expect(all.web?.image).not.toBe(all.api?.image)
     expect(all.web?.build).toEqual({ context: '.', target: 'portal-dev' })
-    // The command is a source, which is mounted: the image holds dependencies alone.
     expect(all.web?.command).toEqual(['bun', 'scripts/portal-dev.ts'])
     expect(all.web?.volumes?.map((volume) => volume.split(':')[0])).toEqual([
       './web',
       './scripts',
       './src',
+      './packages/schemas/src',
     ])
     // The stage is in the Dockerfile, on the dependencies of the service, and runs as the service does.
     const dockerfile = await Bun.file('Dockerfile').text()
@@ -148,8 +151,11 @@ describe('the Compose file of the local stack', () => {
     expect(dockerfile).toMatch(
       /AS portal-dev\n(?:.*\n)*?USER bun\nCMD \["bun", "scripts\/portal-dev.ts"\]/,
     )
-    // The files the service serves are built in the image, from `web/`.
+    // The files the service serves are built in the image, from `web/` and from the shared schemas the portal reads.
     expect(dockerfile).toMatch(/AS portal\n(?:.*\n)*?RUN bun run --cwd web build/)
+    expect(dockerfile).toMatch(
+      /AS portal\n(?:.*\n)*?COPY packages\/schemas \.\/packages\/schemas\n(?:.*\n)*?RUN bun run --cwd web build/,
+    )
   })
 
   test('reads an account entry of a .env file as written in single quotes, or in double quotes with a backslash', async () => {

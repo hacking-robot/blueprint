@@ -1,4 +1,4 @@
-import { Stack, Text, Title } from '@mantine/core'
+import { Container, Stack, Text, Title } from '@mantine/core'
 import { Link } from '@tanstack/react-router'
 
 /**
@@ -14,5 +14,22 @@ export function NotFound() {
         Back to the home page
       </Link>
     </Stack>
+  )
+}
+
+/**
+ * The same page inside the frame, where the route that was followed to ends
+ * in no page. Each route of a screen declares it, and does not leave it to the
+ * root: with TanStack Router 1.170.46 (router-core 1.171.39) a not-found is
+ * lost on a change of page when the nearest page of "no page" is the root's,
+ * which stays matched from page to page (measured on 2026-12-06: the route
+ * was settled as a success without its data, and the page stayed on its
+ * skeleton); declared by the route itself, it is shown.
+ */
+export function NotFoundPage() {
+  return (
+    <Container size="xl">
+      <NotFound />
+    </Container>
   )
 }

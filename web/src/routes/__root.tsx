@@ -9,6 +9,7 @@ import {
   useRouter,
 } from '@tanstack/react-router'
 import { useEffect, useRef } from 'react'
+import type { Principal } from '../api/client'
 import { ApiProblemError } from '../api/problems'
 import { ErrorPanel } from '../components/ErrorPanel'
 import { Frame } from '../components/Frame'
@@ -18,14 +19,20 @@ import { NotReady } from '../components/NotReady'
 import { TooManyRequests, waitOf } from '../components/TooManyRequests'
 import { clearCredentials, hasCredentials } from '../credentials'
 import type { PortalContext } from '../router'
-import { isTheSignInPage, SIGN_IN, signInSearch } from '../sign-in'
+import { isTheSignInPage, SIGN_IN, signInSearch, signOutOf } from '../sign-in'
 
 export const Route = createRootRouteWithContext<PortalContext>()({
-  beforeLoad: ({ location }) => {
+  beforeLoad: ({ context, location }) => {
     // Who is not signed in is sent to the sign-in page, which brings them back to what they asked for. That page is
     // matched by the router however its address is spelled, and is told here as the router tells it.
-    if (hasCredentials() || isTheSignInPage(location.pathname)) return
-    throw redirect({ to: SIGN_IN, search: signInSearch(location.href), replace: true })
+    if (!hasCredentials() && !isTheSignInPage(location.pathname)) {
+      throw redirect({ to: SIGN_IN, search: signInSearch(location.href), replace: true })
+    }
+    // Who is signed in is asked once for a change of page: the loader of the root route and the loader of a screen
+    // (Home, which needs the name) share one answer.
+    let asked: Promise<Principal> | undefined
+    const me = (): Promise<Principal> => (asked ??= context.api.whoami())
+    return { ...context, me }
   },
   // The root route stays matched from page to page, and a route that stays matched does not run
   // its loader again unless it asks to. It asks: the person may have signed in or out since.
@@ -38,7 +45,7 @@ export const Route = createRootRouteWithContext<PortalContext>()({
     // once for every link the pointer crossed. The change of page asks.
     if (!hasCredentials() || preload) return undefined
     try {
-      return await context.api.whoami()
+      return await context.me()
     } catch (error) {
       if (!(error instanceof ApiProblemError) || error.status !== 401) throw error
       // The API no longer knows them: they are cleared, and the person signs in again.
@@ -56,19 +63,43 @@ export const Route = createRootRouteWithContext<PortalContext>()({
 /** The frame around every page but the sign-in page, which stands alone. */
 function RootLayout() {
   const onSignIn = useMatchRoute()({ to: SIGN_IN })
+  const { api } = Route.useRouteContext()
   const principal = useLoaderData({ from: '__root__' })
   if (onSignIn) return <Outlet />
   // Signed in, and the API not answered yet: the page is not left blank.
   if (principal === undefined) return <Loading />
   return (
-    <Frame principal={principal}>
+    <Frame principal={principal} api={api}>
       <Outlet />
     </Frame>
   )
 }
 
-/** What a page could not be given: what failed, the request id, and a Retry button (ui.md, section 8). */
-function RootError({ error, reset }: { error: unknown; reset: () => void }) {
+/**
+ * A call of a screen the API refused with 401 (ui.md, section 8): the API no
+ * longer knows the credentials. They are cleared, and the person signs in
+ * again and comes back to what they asked for, as when `GET /v1/whoami` says
+ * so. Until P4 a screen showed it as a refusal of its own, titled
+ * `Unauthorized`, and kept the credentials.
+ */
+function SignedOut() {
+  const router = useRouter()
+  useEffect(() => signOutOf(router), [router])
+  return <Loading what="the sign-in page" />
+}
+
+/**
+ * What a page could not be given: what failed, the request id, and a Retry
+ * button (ui.md, section 8). A 401 of a person signed in is not a page's
+ * error: they are signed out of what the API no longer knows.
+ */
+function RootError(props: { readonly error: unknown; readonly reset: () => void }) {
+  if (props.error instanceof ApiProblemError && props.error.status === 401 && hasCredentials())
+    return <SignedOut />
+  return <PageError {...props} />
+}
+
+function PageError({ error, reset }: { error: unknown; reset: () => void }) {
   const router = useRouter()
   const retry = () => {
     reset()

@@ -167,11 +167,12 @@ services:
       - "5173:5173"
     volumes:
       # The portal's files as they are edited, and what its dev server reads: the script and the
-      # code of the API that serves the portal, which the server shares. The dependencies are not
-      # mounted: they are the image's.
+      # code of the API that serves the portal, which the server shares, and the shared schemas the
+      # portal draws a document with (P4). The dependencies are not mounted: they are the image's.
       - ./web:/app/web
       - ./scripts:/app/scripts:ro
       - ./src:/app/src:ro
+      - ./packages/schemas/src:/app/packages/schemas/src:ro
     # As for `api`, Bun's recommendation for running in a container. Without it the script is
     # PID 1, and the kernel gives SIGTERM to no process of that number which has no handler for
     # it: on Ctrl-C every other container stopped and this one was killed a second later (137).

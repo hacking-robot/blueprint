@@ -1,8 +1,9 @@
 import { afterAll, afterEach, describe, expect, test } from 'bun:test'
 import type { Root } from 'react-dom/client'
-import { registerDom, unregisterDom } from './helpers/dom'
+import { atAddress, registerDom } from './helpers/dom'
 import { type FakeFetch, fakeFetch, opaqueredirect, principal, problem } from './helpers/fake-fetch'
 import { writeRouteTree } from './helpers/route-tree'
+import { noWays, takeThePageDown, theServices } from './helpers/services'
 
 // The DOM, then the route tree as the plugin of Vite writes it, then what reads the window.
 registerDom()
@@ -18,6 +19,7 @@ const { USER_MANUAL } = await import('../src/links')
 const { createPortalRouter } = await import('../src/router')
 const { preparePortal, start } = await import('../src/start')
 
+import type { PortalFetch } from '../src/fetch'
 import type { Prepared } from '../src/start'
 
 const PAGE = 'https://blueprint.example'
@@ -25,24 +27,50 @@ const ORIGIN = 'https://api.example'
 const ALICE = 'Basic YWxpY2U6d29uZGVybGFuZA=='
 const CONFIG = { apiBaseUrl: ORIGIN, apiOrigin: ORIGIN }
 
-afterAll(unregisterDom)
+afterAll(takeThePageDown)
 afterEach(() => {
   cleanup()
   clearCredentials()
 })
+
+/**
+ * What the frame and Home ask for, where a test of the sign-in and of the
+ * frame says nothing of it: the collections of the navigation, the lists of
+ * Home, and what a reference leads to. Answered as an instance with no
+ * collection and no document, and recorded nowhere. What they ask is held in
+ * `screens.test.tsx`.
+ */
+function quiet(wire: FakeFetch): PortalFetch {
+  return async (input, init) => {
+    const path = new URL(input instanceof Request ? input.url : String(input), 'http://localhost')
+      .pathname
+    if (path === '/v1/collections') return Response.json({ collections: [] })
+    if (path === '/v1/documents') {
+      return Response.json({ documents: [], next_cursor: null, count: 0 })
+    }
+    if (path === '/v1/resolve') return problem(404)
+    return wire.fetch(input, init)
+  }
+}
 
 /** A client over the wire of a test, sending the credentials of the tab. */
 const apiOver = (wire: FakeFetch) =>
   createApiClient({
     apiOrigin: ORIGIN,
     authorization: () => readCredentials()?.authorization,
-    fetch: wire.fetch,
+    fetch: quiet(wire),
   })
+
+/** Home greets the person by the hour of the day: the greeting is not what a test waits for, the name is. */
+const homeOf = (name: string): RegExp => new RegExp(`^Good (morning|afternoon|evening), ${name}$`)
 
 /** Opens the portal at an address, as a browser would, with a history in memory. */
 function open(at: string, wire: FakeFetch) {
   const history = createMemoryHistory({ initialEntries: [at] })
-  const router = createPortalRouter({ context: { api: apiOver(wire), config: CONFIG }, history })
+  const router = createPortalRouter({
+    context: { api: apiOver(wire), config: CONFIG, articles: theServices(noWays()) },
+    history,
+  })
   render(<App router={router} />)
   return { router, history }
 }
@@ -106,6 +134,7 @@ describe('the portal', () => {
     const { history } = open('/d/abc?tab=versions', wire)
     await signInForm()
     signInAs()
+    // Not an id of a document, and no reference the API knows: the page that says there is no page there.
     await screen.findByText('There is no page at this address')
     expect(history.location.href).toBe('/d/abc?tab=versions')
     // The second is read behind the page that is shown: waited for.
@@ -120,14 +149,14 @@ describe('the portal', () => {
     expect(screen.getByRole('button', { name: 'Account of alice' })).toBeTruthy()
   })
 
-  test('says on the home page who is signed in', async () => {
+  test('says on the home page who is signed in, by their name', async () => {
     keepCredentials({ authorization: ALICE })
     open(
       '/',
       fakeFetch(() => principal('alice')),
     )
-    await screen.findByText(/You are signed in as/)
-    expect(document.body.textContent).toContain('You are signed in as alice.')
+    await screen.findByText(homeOf('alice'))
+    expect(readCredentials()).toEqual({ authorization: ALICE })
   })
 
   test('links to the user manual from the frame, in a tab of its own', async () => {
@@ -146,6 +175,25 @@ describe('the portal', () => {
     // And the product name is a link to Home.
     const brand = screen.getByRole('link', { name: /Blueprint/ })
     expect(brand.getAttribute('href')).toBe('/')
+  })
+
+  test('keeps the names of the link to the manual and of the button of the account where a narrow screen hides their words', async () => {
+    // Found by hand on 2026-12-06, at 390 px: the words of the manual broke onto two lines beside the name of the
+    // product, which is always shown (ui.md, section 5). Under `xs` the words and the name of the person are hidden;
+    // the link and the button keep their names. The style of Mantine is not loaded here: what is held is the class.
+    keepCredentials({ authorization: ALICE })
+    open(
+      '/',
+      fakeFetch(() => principal('alice')),
+    )
+    const manual = (await screen.findByRole('link', { name: 'User manual' })) as HTMLAnchorElement
+    expect(manual.getAttribute('aria-label')).toBe('User manual')
+    expect(manual.querySelector('.mantine-visible-from-xs')?.textContent).toBe('User manual')
+    const account = screen.getByRole('button', { name: 'Account of alice' })
+    expect(account.querySelector('.mantine-visible-from-xs')?.textContent).toBe('alice')
+    // The name of the product is hidden nowhere.
+    const brand = screen.getByRole('link', { name: /Blueprint/ })
+    expect(brand.querySelector('[class*="visible-from"]')).toBeNull()
   })
 
   test('signs out: the credentials are cleared, and the sign-in page opens', async () => {
@@ -168,7 +216,7 @@ describe('the portal', () => {
     const { history } = open('/signin?redirect=//another.example', wire)
     await signInForm()
     signInAs()
-    await screen.findByText(/You are signed in as/)
+    await screen.findByText(homeOf('alice'))
     expect(history.location.href).toBe('/')
   })
 
@@ -197,7 +245,7 @@ describe('the portal', () => {
       const { history } = open(at, wire)
       await signInForm()
       signInAs()
-      await screen.findByText(/You are signed in as/)
+      await screen.findByText(homeOf('alice'))
       expect(history.location.href, at).toBe('/')
       cleanup()
       clearCredentials()
@@ -231,7 +279,7 @@ describe('the portal', () => {
       const { history } = open(at, wire)
       await signInForm()
       signInAs()
-      await screen.findByText(/You are signed in as/)
+      await screen.findByText(homeOf('alice'))
       expect(history.location.href, at).toBe('/')
       cleanup()
       clearCredentials()
@@ -283,7 +331,7 @@ describe('the portal', () => {
       expect(document.body.textContent).toContain('Request id: req_503')
       wire.answerWith(() => principal('alice'))
       fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-      await screen.findByText(/You are signed in as/)
+      await screen.findByText(homeOf('alice'))
       cleanup()
       // With no document, as a server between the portal and the API answers: the page, and no refusal invented.
       open(
@@ -312,7 +360,7 @@ describe('the portal', () => {
       expect(screen.queryByRole('button', { name: 'Account of alice' })).toBeNull()
       wire.answerWith(() => principal('alice'))
       fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-      await screen.findByText(/You are signed in as/)
+      await screen.findByText(homeOf('alice'))
     }),
   )
 
@@ -392,7 +440,7 @@ describe('the portal', () => {
       expect(wire.asked).toHaveLength(1)
       // The page asks nothing until the second is over, then goes on by itself.
       wire.answerWith(() => principal('alice'))
-      await screen.findByText(/You are signed in as/, {}, { timeout: 4_000 })
+      await screen.findByText(homeOf('alice'), {}, { timeout: 4_000 })
       expect(wire.asked).toHaveLength(2)
       expect(history.location.href).toBe('/')
     }),
@@ -413,7 +461,7 @@ describe('the portal', () => {
       await waitFor(() => expect(wire.asked).toHaveLength(3), { timeout: 4_000 })
       expect(screen.getByText('Too many requests. This page tries again in 1 second.')).toBeTruthy()
       wire.answerWith(() => principal('alice'))
-      await screen.findByText(/You are signed in as/, {}, { timeout: 4_000 })
+      await screen.findByText(homeOf('alice'), {}, { timeout: 4_000 })
       expect(wire.asked).toHaveLength(4)
     }),
     10_000,
@@ -453,7 +501,7 @@ describe('the portal', () => {
       // And Retry does what it says.
       wire.answerWith(() => principal('alice'))
       fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-      await screen.findByText(/You are signed in as/)
+      await screen.findByText(homeOf('alice'))
       expect(wire.asked).toHaveLength(2)
     }),
     10_000,
@@ -528,19 +576,32 @@ describe('starting the portal', () => {
 
   test('draws the application with the person the tab already knows, whom the API answers for', async () => {
     keepCredentials({ authorization: ALICE })
-    const wire = fakeFetch((request) =>
-      new URL(request.url).pathname === '/config.json' ? Response.json(CONFIG) : principal('alice'),
-    )
+    // The window of the tests is at no address, which is the page that says there is none: Home is where this starts.
+    atAddress(`${PAGE}/`)
+    // The configuration, then the API: who the person is, and the collections and the lists that the frame and Home ask for.
+    const wire = fakeFetch((request) => {
+      const path = new URL(request.url).pathname
+      if (path === '/config.json') return Response.json(CONFIG)
+      if (path === '/v1/collections') return Response.json({ collections: [] })
+      if (path === '/v1/documents') {
+        return Response.json({ documents: [], next_cursor: null, count: 0 })
+      }
+      return principal('alice')
+    })
     const prepared = await preparePortal({ origin: PAGE, fetch: wire.fetch })
     const container = await startAtThePlaceholder(prepared)
-    // The configuration, then who the API takes the signed-in person for, with what the tab kept.
-    await waitFor(() => expect(wire.asked).toHaveLength(2))
-    expect(
-      wire.asked.map((asked) => [new URL(asked.url).pathname, asked.headers.authorization]),
-    ).toEqual([
+    // The configuration, then who the API takes the signed-in person for, with what the tab kept; then, as the frame
+    // and Home are drawn, the collections of the navigation and the lists of Home, with the credentials as well.
+    await waitFor(() => expect(wire.asked.length).toBeGreaterThanOrEqual(6))
+    const asked = wire.asked.map((asked) => [
+      new URL(asked.url).pathname,
+      asked.headers.authorization,
+    ])
+    expect(asked.slice(0, 2)).toEqual([
       ['/config.json', undefined],
       ['/v1/whoami', ALICE],
     ])
+    expect(asked.slice(1).every(([, authorization]) => authorization === ALICE)).toBe(true)
     expect(screen.getAllByLabelText('Account of alice')).toHaveLength(1)
     expect(container.querySelector('[aria-label="Account of alice"]')).not.toBeNull()
   })

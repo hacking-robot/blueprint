@@ -444,6 +444,33 @@ describe('the dev server of the portal', () => {
     expect(again.get('script-src')?.[1]).not.toBe(`'nonce-${nonce}'`)
   })
 
+  test('sends the page whole every time, and tells a browser not to keep it: a copy of it has a nonce of the past', async () => {
+    // Found by hand on 2026-12-06, in Chrome against the dev server of a copy of the stack: the page went out
+    // with `no-cache` and the ETag of Vite, a browser that asked whether its copy stood was answered 304 with
+    // the policy of every other answer, which has no nonce, and it kept that policy with the copy it had. On
+    // every load after the first the inline script of Vite was refused, and the page stayed empty.
+    const first = await fetch(`${dev.url}/`, { headers: { accept: 'text/html' } })
+    expect(first.headers.get('Cache-Control')).toBe('no-store')
+    const etag = first.headers.get('ETag')
+    expect(etag).not.toBeNull()
+    // What a browser that kept a copy sends, whatever the page said.
+    const again = await fetch(`${dev.url}/`, {
+      headers: { accept: 'text/html', 'if-none-match': etag ?? '' },
+    })
+    expect(again.status).toBe(200)
+    const policy = directivesOf(again.headers.get('Content-Security-Policy') ?? '')
+    const nonce = /^'nonce-(.+)'$/.exec(policy.get('script-src')?.[1] ?? '')?.[1]
+    expect(nonce, 'the page sent again allows a nonce').toBeDefined()
+    for (const tag of (await again.text()).match(/<script[^>]*>/g) ?? [])
+      expect(/nonce="([^"]*)"/.exec(tag)?.[1], tag).toBe(nonce)
+    // Anything else is answered from a copy as before: a script is sent once.
+    const script = await fetch(`${dev.url}/app.js`)
+    const copy = await fetch(`${dev.url}/app.js`, {
+      headers: { 'if-none-match': script.headers.get('ETag') ?? '' },
+    })
+    expect(copy.status).toBe(304)
+  })
+
   test('keeps what Vite makes for the browser in a directory of its own, which it removes when it stops', async () => {
     // Left to Vite, its cache (the dependencies it bundles anew for the browser) is under the `node_modules`
     // of the portal. In the container of the local stack that is the one of the image, where the server may

@@ -206,6 +206,7 @@ jobs:
           rm -rf web/src/routeTree.gen.ts web/.tanstack
           docker run -d --name blueprint-web --init --user "$(id -u):$(id -g)" --network none \
             -v "$PWD/web:/app/web" -v "$PWD/scripts:/app/scripts:ro" -v "$PWD/src:/app/src:ro" \
+            -v "$PWD/packages/schemas/src:/app/packages/schemas/src:ro" \
             -e PORTAL_DEV_DIRECTORY=/app/web -e PORTAL_DEV_API_URL=http://api:3000 \
             blueprint:portal-dev
           # Asked from inside the container, which is on no network.
@@ -239,6 +240,12 @@ jobs:
           for (const path of ["/src/routeTree.gen.ts", "/src/main.tsx"]) {
             const served = await fetch(`${base}${path}`)
             if (served.status !== 200 || (await served.text()).includes('<div id="root">')) throw new Error(`${path} is not served as a module`)
+          }
+          // The shared schemas are mounted as the sources of the portal are, since P4: the portal reads the scan of the
+          // front matter and the anchor of a heading from the package, through the two paths its manifest exports.
+          for (const path of ["/@fs/app/packages/schemas/src/frontmatter.ts", "/@fs/app/packages/schemas/src/anchors.ts"]) {
+            const served = await fetch(`${base}${path}`)
+            if (served.status !== 200 || !(await served.text()).includes("export")) throw new Error(`${path} is not served as a module`)
           }
           JS
           # The generator wrote the tree of the routes into the checkout.
